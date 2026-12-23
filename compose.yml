@@ -28,18 +28,15 @@ services:
     mem_limit: 1g
     volumes:
       - ./config.yaml:/data/config.yaml:ro
-      - ff-corpus:/data/corpus
     environment:
       FF_PG_PASSWORD: ${FF_PG_PASSWORD}
       LLM_API_KEY: ${LLM_API_KEY:-}
-      FF_GITHUB_PAT: ${FF_GITHUB_PAT:-}
       FF_SECRETS_DIR: /run/secrets
       GOMEMLIMIT: 900MiB
     secrets:
       - llm-api-key
       - fantasypros-api
       - fantasypros-cookies
-      - fantasy-github-pat
     depends_on:
       ff-pg:
         condition: service_healthy
@@ -49,7 +46,6 @@ services:
 
 volumes:
   ff-pg-data:
-  ff-corpus:
 
 networks:
   homelab-shared:
@@ -62,5 +58,3 @@ secrets:
     file: ./secrets/fantasypros-api
   fantasypros-cookies:
     file: ./secrets/fantasypros-cookies
-  fantasy-github-pat:
-    file: ./secrets/fantasy-github-pat

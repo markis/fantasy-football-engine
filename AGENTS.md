@@ -16,7 +16,7 @@ No Makefile/Taskfile. CI (`.github/workflows/lint.yml`) only runs golangci-lint.
 ## Lint conventions that will bite you
 
 - Errors from outside `ff-engine/internal/*` must be wrapped (`wrapcheck`); internal errors may pass through.
-- JSON/YAML struct tags must be camelCase (`tagliatelle`), **except** `internal/sleeper/` (mirrors Sleeper's snake_case API) and `internal/corpus/documents.go` (mirrors the corpus JSON schemas in `schemas/`).
+- JSON/YAML struct tags must be camelCase (`tagliatelle`), **except** `internal/sleeper/` (mirrors Sleeper's snake_case API).
 - `//nolint` directives require a specific linter name and an explanation.
 - Formatter is gofumpt + goimports with local prefix `ff-engine` (own imports grouped last).
 - Line limit 140; cyclomatic complexity max 15.
@@ -31,14 +31,13 @@ Authoritative migrations are embedded in **`internal/db/migrations/`** (via `go:
 - `internal/scheduler` — robfig/cron; schedules use **6-field (seconds) cron** in the configured timezone (see `scheduler.jobs` in `config.example.yaml`).
 - `internal/pipeline` — RSS fetch → enrich → embed → dedup (simhash) → cluster → facts → stories.
 - `internal/sync` — players/rankings/leaguemates/FantasyPros syncs.
-- `internal/corpus` — publishes documents to a separate git repo (go-git push); `schemas/*.schema.json` are the contract for corpus output.
 - `internal/mcp` — MCP tool server on `:3100` (compose maps host `3102`).
 - `internal/llm`, `internal/embed` — Ollama Cloud + llama-server clients.
 - `internal/db` — pgx pool (max 20 conns, pgvector types registered, otel tracing).
 
 ## Config & secrets
 
-`config.yaml` is gitignored (contains secrets); copy from `config.example.yaml`. Secrets resolve in order: env var → docker secret file via `FF_SECRETS_DIR` (see `compose.yml`). Required env for local compose: `FF_PG_PASSWORD`, plus `LLM_API_KEY`/`FF_GITHUB_PAT` or files under `./secrets/`.
+`config.yaml` is gitignored (contains secrets); copy from `config.example.yaml`. Secrets resolve in order: env var → docker secret file via `FF_SECRETS_DIR` (see `compose.yml`). Required env for local compose: `FF_PG_PASSWORD`, plus `LLM_API_KEY` or files under `./secrets/`.
 
 ## Conventions
 
