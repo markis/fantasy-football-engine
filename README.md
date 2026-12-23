@@ -14,10 +14,9 @@ and exposes it as an MCP server.
 
 ```
 fantasy-football-engine (Go daemon)
- ├── internal cron scheduler (20 jobs)
+ ├── internal cron scheduler (17 jobs)
  ├── pipeline workers (RSS, enrich, embed, dedup, cluster, facts, stories)
  ├── sync workers (players, rankings, fantasycalc, leaguemates, FP)
- ├── corpus publisher (render → validate → go-git push)
  ├── MCP server (Streamable HTTP, :3100)
  ├── Postgres (ff-pg, pgvector)
  └── HTTP clients: RSS, Sleeper API, Ollama Cloud, llama-server
@@ -26,7 +25,7 @@ fantasy-football-engine (Go daemon)
 ## Quick start
 
 1. Copy `config.example.yaml` to `config.yaml` and adjust
-2. Set environment variables: `FF_PG_PASSWORD`, `LLM_API_KEY`, `FF_GITHUB_PAT`
+2. Set environment variables: `FF_PG_PASSWORD`, `LLM_API_KEY`
 3. `docker compose up -d`
 4. Connect an MCP client to `http://localhost:3102/mcp`
 
