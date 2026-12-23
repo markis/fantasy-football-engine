@@ -32,12 +32,14 @@ fantasy-football-engine (Go daemon)
 ## MCP tools
 
 ### News & stories
+
 - `search_news` — semantic search over news items
 - `get_stories` — top story clusters by time window
 - `search_facts` — semantic search over extracted facts
 - `get_recent_news` — latest N news items
 
 ### Players & valuations
+
 - `search_players` — by name, position, team
 - `get_player` — full player profile
 - `get_rankings` — dynasty trade values (1QB / SF)
@@ -45,14 +47,17 @@ fantasy-football-engine (Go daemon)
 - `get_free_agents` — best ranked available players in a league
 
 ### Leagues
+
 - `get_nfl_state` — current week, season
 
 ### Team & assessment
+
 - `evaluate_roster` — structured roster data with trade values
 - `evaluate_trade` — trade proposal data (both sides' values, delta)
 - `get_study_material` — digest for agent self-study
 
 ### Pipeline control
+
 - `trigger_pipeline` — manually trigger a named step
 
 ## Configuration
