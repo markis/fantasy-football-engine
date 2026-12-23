@@ -1,4 +1,5 @@
-// Package sleeper provides a client for the Sleeper Fantasy Football REST API
+// Package sleeper provides clients for the Sleeper Fantasy Football REST API
+// and GraphQL API.
 package sleeper
 
 // --- User / League / Roster (league-level objects) ---

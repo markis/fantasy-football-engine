@@ -60,10 +60,29 @@ fantasy-football-engine (Go daemon)
 
 - `trigger_pipeline` — manually trigger a named step
 
+### Sleeper GraphQL
+
+These use the GraphQL API behind the Sleeper apps (`sleeper.graphqlUrl`).
+
+- `sleeper_my_leagues` — the leagues of the configured account
+- `sleeper_league_transactions` — a league's transactions, with optional filters
+- `sleeper_player_stats` — one player's season totals, or one week's game
+- `sleeper_season_stats` — players ranked by a season stat
+- `sleeper_weekly_stats` — players ranked by a stat for one week
+- `sleeper_scores` — NFL games with teams, scores and game state
+- `sleeper_create_transaction` — add and drop players on your roster; this changes the league at once
+
 ## Configuration
 
 See `config.example.yaml` for all options. Secrets can be provided via
 environment variables or `pass` (the password store).
+
+The Sleeper GraphQL token is optional. Stats and scores work without it;
+the league, transaction and roster tools need a session token for your
+account. Copy the `authorization` header value from a logged-in Sleeper
+browser session into the secret file named by `sleeper.tokenSecret`
+(`secrets/sleeper-token` by default), and list that secret in `compose.yml`
+when running under compose.
 
 ## Development
 

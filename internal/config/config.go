@@ -70,6 +70,16 @@ type SleeperConfig struct {
 	BaseURL         string `default:"https://api.sleeper.app/v1" yaml:"baseUrl"`
 	RateLimitPerMin int    `default:"1000"                       yaml:"rateLimitPerMin"`
 	Seasons         []int  `default:"[2026]"                     yaml:"seasons"`
+
+	// GraphqlURL is the GraphQL endpoint behind the Sleeper apps. It serves
+	// player stats and scores without a token.
+	GraphqlURL string `default:"https://api.sleeper.app/graphql" yaml:"graphqlUrl"`
+
+	// Token is the account's session token for the GraphQL API, read from
+	// the secret file named by TokenSecret. Without one the account-scoped
+	// tools (my leagues, transactions, roster moves) are unavailable.
+	Token       string `yaml:"token"`
+	TokenSecret string `default:"sleeper-token" yaml:"tokenSecret"`
 }
 
 type SourceConfig struct {
@@ -156,6 +166,18 @@ func (c *Config) resolveSecrets() {
 		}
 	}
 	c.LLM.APIKey = expandEnv(c.LLM.APIKey)
+
+	// Sleeper GraphQL token: config value, or docker secret <tokenSecret>.
+	// It is optional; without it the account-scoped GraphQL tools are
+	// unavailable, so its absence is not a warning.
+	if c.Sleeper.Token == "" {
+		if token, err := readSecret(c.Sleeper.TokenSecret); err == nil {
+			c.Sleeper.Token = token
+		} else {
+			slog.Info("Sleeper GraphQL token not configured; account-scoped tools disabled",
+				"secret", c.Sleeper.TokenSecret, "err", err)
+		}
+	}
 }
 
 // expandEnv replaces ${VAR} with the environment variable value.

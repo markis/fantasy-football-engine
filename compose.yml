@@ -37,6 +37,7 @@ services:
       - llm-api-key
       - fantasypros-api
       - fantasypros-cookies
+      - sleeper-token
     depends_on:
       ff-pg:
         condition: service_healthy
@@ -58,3 +59,5 @@ secrets:
     file: ./secrets/fantasypros-api
   fantasypros-cookies:
     file: ./secrets/fantasypros-cookies
+  sleeper-token:
+    file: ./secrets/sleeper-token

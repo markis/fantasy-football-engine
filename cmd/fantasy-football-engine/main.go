@@ -114,6 +114,7 @@ func run() int {
 	embedClient := embed.New(cfg.Embeddings.URL, cfg.Embeddings.Model)
 	llmClient := llm.New(cfg.LLM.Provider, cfg.LLM.URL, cfg.LLM.Model, cfg.LLM.APIKey, cfg.LLMTimeout())
 	sleeperClient := sleeper.New(cfg.Sleeper.BaseURL)
+	sleeperGraphQL := sleeper.NewGraphQL(cfg.Sleeper.GraphqlURL, cfg.Sleeper.Token)
 
 	// Initialize pipeline components
 	rssFetcher := pipeline.NewRSSFetcher(pool, evergreenPatterns(cfg.Evergreen))
@@ -140,6 +141,7 @@ func run() int {
 
 	// Initialize query service
 	queryService := query.New(pool, embedClient, sleeperClient)
+	queryService.SetSleeperGraphQL(sleeperGraphQL)
 
 	// Initialize MCP server
 	mcpServer := mcp.New(cfg.Server.MCPAddr, queryService)

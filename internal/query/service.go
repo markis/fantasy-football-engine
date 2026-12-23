@@ -48,6 +48,7 @@ type Service struct {
 	pool    *db.Pool
 	embed   *embed.Client
 	sleeper *sleeper.Client
+	gql     *sleeper.GraphQLClient
 }
 
 // New creates a new query service.
