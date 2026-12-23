@@ -67,9 +67,15 @@ environment variables or `pass` (the password store).
 
 ## Development
 
+Tool versions are pinned in `.config/mise.toml` and installed with
+[mise](https://mise.jdx.dev).
+
 ```bash
-go build ./cmd/fantasy-football-engine
-./fantasy-football-engine -config config.yaml
+make setup-dev   # install pinned tools and download modules
+make build       # build the binary
+make run         # run with config.yaml
+make check-all   # format, lint and test
+make             # list all targets
 ```
 
 ## In-place upgrade
