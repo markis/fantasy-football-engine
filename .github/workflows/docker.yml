@@ -2,6 +2,12 @@
 name: "build images"
 
 on:
+  # Manual safety valve: pushes made with the workflow GITHUB_TOKEN (which is
+  # how the Dependabot auto-merge path lands commits on main) do not trigger
+  # workflows at all, so main builds can silently go stale. A manual dispatch
+  # rebuilds the current main as latest + sha; version tags still only come
+  # from the push-to-main release job.
+  workflow_dispatch:
   push:
     branches:
       - main
