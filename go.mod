@@ -4,9 +4,9 @@ go 1.26.5
 
 require (
 	github.com/PuerkitoBio/goquery v1.14.0
-	github.com/creasty/defaults v1.11.0
+	github.com/creasty/defaults v1.11.1
 	github.com/exaring/otelpgx v0.14.0
-	github.com/go-git/go-git/v5 v5.19.4
+	github.com/go-git/go-git/v5 v5.19.5
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/mmcdole/gofeed v1.7.0
