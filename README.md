@@ -68,13 +68,14 @@ environment variables or `pass` (the password store).
 ## Development
 
 Tool versions are pinned in `.config/mise.toml` and installed with
-[mise](https://mise.jdx.dev).
+[mise](https://mise.jdx.dev). Checks are defined in `.config/hk.pkl` and run by
+[hk](https://hk.jdx.dev), both locally and in CI.
 
 ```bash
-make setup-dev   # install pinned tools and download modules
+make setup-dev   # install pinned tools, modules and the pre-commit hook
 make build       # build the binary
 make run         # run with config.yaml
-make check-all   # format, lint and test
+make check-all   # format, then lint and test
 make             # list all targets
 ```
 
