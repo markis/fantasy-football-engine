@@ -1,0 +1,75 @@
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+
+  // Renovate handles:
+  //   - Go modules (go.mod / go.sum)
+  //   - GitHub Actions refs (.github/workflows/*)
+  //   - Base images (Containerfile)
+  //   - mise tool pins (.config/mise.toml)
+  extends: ["config:recommended"],
+
+  // Self-hosted via .github/workflows/renovate.yml with a personal token.
+  // Commits carry this identity instead of the Renovate bot's.
+  gitAuthor: "Markis Taylor <m@rkis.net>",
+  platformCommit: "disabled",
+
+  // PR titles drive the release automation in .github/workflows/docker.yml
+  // (the squash commit subject is the PR title), so commit types matter:
+  //   - Go modules and base images ship in the image -> fix(deps) -> patch release
+  //   - Actions and mise pins are build infra -> chore(deps) -> no release
+  semanticCommits: "enabled",
+  semanticCommitScope: "deps",
+
+  // Use GitHub's native auto-merge: Renovate arms each PR and GitHub merges
+  // it once the checks required by the "main" ruleset (lint, test, docker) pass.
+  platformAutomerge: true,
+
+  packageRules: [
+    {
+      description: "Updates that ship in the image cut a patch release",
+      matchManagers: ["gomod", "dockerfile"],
+      semanticCommitType: "fix",
+    },
+    {
+      description: "Build infrastructure updates do not cut a release",
+      matchManagers: ["github-actions", "mise"],
+      semanticCommitType: "chore",
+    },
+    {
+      description: "Automerge minor/patch updates when CI is green; major bumps stay manual",
+      matchUpdateTypes: ["minor", "patch", "pin", "digest"],
+      automerge: true,
+      automergeType: "pr",
+      // The repository is squash-merge only.
+      automergeStrategy: "squash",
+    },
+    {
+      description: "Automerge all mise tool pin updates when CI is green",
+      matchManagers: ["mise"],
+      automerge: true,
+      automergeType: "pr",
+      automergeStrategy: "squash",
+    },
+    {
+      description: "Group Go module minor/patch updates to keep PR noise down",
+      matchManagers: ["gomod"],
+      matchUpdateTypes: ["minor", "patch"],
+      groupName: "go minor/patch",
+    },
+    {
+      description: "Group GitHub Actions updates to keep PR noise down",
+      matchManagers: ["github-actions"],
+      groupName: "github actions",
+    },
+    {
+      description: "Group base image updates to keep PR noise down",
+      matchManagers: ["dockerfile"],
+      groupName: "base images",
+    },
+    {
+      description: "Postgres in compose.yml holds data; upgrade it by hand",
+      matchManagers: ["docker-compose"],
+      enabled: false,
+    },
+  ],
+}

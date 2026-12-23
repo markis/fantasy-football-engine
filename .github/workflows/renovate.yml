@@ -1,0 +1,33 @@
+---
+name: "renovate"
+
+# Self-hosted Renovate. RENOVATE_TOKEN is a personal access token, so PRs and
+# merges come from its owner, and merges to main trigger the release workflow
+# (merges made with the workflow GITHUB_TOKEN would not).
+# Rules live in .github/renovate.json5, read from the default branch.
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  renovate:
+    name: renovate
+    runs-on: ubuntu-latest
+    if: github.repository == 'markis/fantasy-football-engine'
+    steps:
+      - name: Run Renovate
+        # Pinned to a commit SHA because this step receives a personal token.
+        uses: renovatebot/github-action@1c0cf989c02653fba0efe7ca5772338860ca71dc # v46.3.12
+        with:
+          token: ${{ secrets.RENOVATE_TOKEN }}
+        env:
+          RENOVATE_REPOSITORIES: ${{ github.repository }}
