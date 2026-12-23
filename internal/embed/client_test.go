@@ -20,7 +20,9 @@ func stubEmbedServer(t *testing.T, status int, body string) *httptest.Server {
 			return
 		}
 		resp := embedResponse{Data: []embedEntry{{Embedding: []float32{0.1, 0.2, 0.3}}}}
-		_ = json.NewEncoder(w).Encode(resp)
+		if err := json.NewEncoder(w).Encode(resp); err != nil {
+			t.Errorf("encode response: %v", err)
+		}
 	}))
 }
 
@@ -68,7 +70,9 @@ func TestEmbed_RetriesOnContextSizeError(t *testing.T) {
 			return
 		}
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(embedResponse{Data: []embedEntry{{Embedding: []float32{0.5, 0.6}}}})
+		if err := json.NewEncoder(w).Encode(embedResponse{Data: []embedEntry{{Embedding: []float32{0.5, 0.6}}}}); err != nil {
+			t.Errorf("encode response: %v", err)
+		}
 	}))
 	defer srv.Close()
 
@@ -109,7 +113,9 @@ func TestEmbedBatch_FallbackToIndividual(t *testing.T) {
 			return
 		}
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(embedResponse{Data: []embedEntry{{Embedding: []float32{0.7, 0.8, 0.9}}}})
+		if err := json.NewEncoder(w).Encode(embedResponse{Data: []embedEntry{{Embedding: []float32{0.7, 0.8, 0.9}}}}); err != nil {
+			t.Errorf("encode response: %v", err)
+		}
 	}))
 	defer srv.Close()
 
@@ -136,7 +142,9 @@ func TestEmbedBatch_OK(t *testing.T) {
 			resp.Data = append(resp.Data, embedEntry{Embedding: []float32{0.1, 0.2}})
 		}
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(resp)
+		if err := json.NewEncoder(w).Encode(resp); err != nil {
+			t.Errorf("encode response: %v", err)
+		}
 	}))
 	defer srv.Close()
 
