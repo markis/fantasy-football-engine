@@ -1,0 +1,11 @@
+# Tool pins for local development and CI.
+#
+# Single source of truth: `jdx/mise-action` in .github/workflows/ installs
+# exactly these versions, so `make lint` and CI run the same golangci-lint
+# build. Bump the versions here only, never in a workflow. Renovate opens the
+# bump PRs (see .github/renovate.json5).
+[tools]
+# Keep on the same minor as the builder image in Containerfile. The `go`
+# directive in go.mod is the minimum supported version and may be lower.
+go = "1.27.5"
+golangci-lint = "2.16.0"
