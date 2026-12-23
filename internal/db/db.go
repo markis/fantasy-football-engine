@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/exaring/otelpgx"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -22,8 +23,20 @@ type Pool struct {
 	*pgxpool.Pool
 }
 
+// connectRetryWindow bounds how long New waits for Postgres to accept
+// connections. The daemon is rolled alongside its database (and both restart
+// together on a node reboot), so a cold start can find Postgres still replaying
+// WAL; without this the daemon exits and lets the kubelet restart it, which is
+// what crash-looped it on the 2026-12-20 reboot.
+const connectRetryWindow = 90 * time.Second
+
 // New creates a new connection pool with pgvector types registered.
 func New(ctx context.Context, dsn string) (*Pool, error) {
+	return newWithRetryWindow(ctx, dsn, connectRetryWindow)
+}
+
+// newWithRetryWindow is New with an explicit retry window, so tests can bound it.
+func newWithRetryWindow(ctx context.Context, dsn string, retryWindow time.Duration) (*Pool, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("parse dsn: %w", err)
@@ -35,11 +48,45 @@ func New(ctx context.Context, dsn string) (*Pool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create pool: %w", err)
 	}
-	if err := pool.Ping(ctx); err != nil {
-		return nil, fmt.Errorf("ping db: %w", err)
+	if err := waitForPostgres(ctx, pool, retryWindow); err != nil {
+		pool.Close()
+		return nil, err
 	}
 	slog.Info("database connected", "dsn", redactDSN(dsn))
 	return &Pool{pool}, nil
+}
+
+// waitForPostgres pings the pool until Postgres answers or retryWindow elapses.
+func waitForPostgres(ctx context.Context, pool *pgxpool.Pool, retryWindow time.Duration) error {
+	const (
+		pingTimeout = 5 * time.Second
+		maxBackoff  = 10 * time.Second
+	)
+
+	backoff := 500 * time.Millisecond
+	deadline := time.Now().Add(retryWindow)
+
+	for {
+		pingCtx, cancel := context.WithTimeout(ctx, pingTimeout)
+		err := pool.Ping(pingCtx)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		if time.Now().Add(backoff).After(deadline) {
+			return fmt.Errorf("ping db: %w", err)
+		}
+
+		slog.Warn("database not ready — retrying", "err", err, "backoff", backoff)
+
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("ping db: %w", ctx.Err())
+		case <-time.After(backoff):
+		}
+
+		backoff = min(backoff*2, maxBackoff)
+	}
 }
 
 func instrumentPool(cfg *pgxpool.Config) {

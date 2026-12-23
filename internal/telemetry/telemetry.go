@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.opentelemetry.io/otel"
@@ -163,9 +165,35 @@ func (p *Provider) PrometheusHandler() http.HandlerFunc {
 	return promhttp.Handler().ServeHTTP
 }
 
+// otlpGRPCEndpoint rewrites an OTLP-style gRPC endpoint URL into the form the
+// OTLP gRPC exporters understand.
+//
+// Since otel v1.46 the gRPC exporters interpret WithEndpointURL themselves:
+// only the http, https and scheme-less forms are reduced to a host:port target,
+// while any other scheme is handed to the gRPC dialer verbatim. A "grpc://"
+// endpoint therefore reaches the dialer intact, gets its port defaulted, and
+// fails with "too many colons in address". Map grpc/grpcs onto http/https — the
+// exporters derive transport security from the scheme (https → TLS) and ignore
+// the path for gRPC.
+func otlpGRPCEndpoint(endpoint string) string {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Host == "" {
+		return endpoint
+	}
+
+	switch strings.ToLower(u.Scheme) {
+	case "grpc":
+		u.Scheme = "http"
+	case "grpcs":
+		u.Scheme = "https"
+	}
+
+	return u.String()
+}
+
 func newTraceExporter(protocol, endpoint string) (sdktrace.SpanExporter, error) {
 	if protocol == protocolGRPC {
-		exp, err := otlptracegrpc.New(context.Background(), otlptracegrpc.WithEndpointURL(endpoint))
+		exp, err := otlptracegrpc.New(context.Background(), otlptracegrpc.WithEndpointURL(otlpGRPCEndpoint(endpoint)))
 		if err != nil {
 			return nil, fmt.Errorf("trace grpc exporter: %w", err)
 		}
@@ -180,7 +208,7 @@ func newTraceExporter(protocol, endpoint string) (sdktrace.SpanExporter, error) 
 
 func newMetricExporter(protocol, endpoint string) (sdkmetric.Exporter, error) {
 	if protocol == protocolGRPC {
-		exp, err := otlpmetricgrpc.New(context.Background(), otlpmetricgrpc.WithEndpointURL(endpoint))
+		exp, err := otlpmetricgrpc.New(context.Background(), otlpmetricgrpc.WithEndpointURL(otlpGRPCEndpoint(endpoint)))
 		if err != nil {
 			return nil, fmt.Errorf("metric grpc exporter: %w", err)
 		}
@@ -195,7 +223,7 @@ func newMetricExporter(protocol, endpoint string) (sdkmetric.Exporter, error) {
 
 func newLogExporter(protocol, endpoint string) (sdklog.Exporter, error) {
 	if protocol == protocolGRPC {
-		exp, err := otlploggrpc.New(context.Background(), otlploggrpc.WithEndpointURL(endpoint))
+		exp, err := otlploggrpc.New(context.Background(), otlploggrpc.WithEndpointURL(otlpGRPCEndpoint(endpoint)))
 		if err != nil {
 			return nil, fmt.Errorf("log grpc exporter: %w", err)
 		}
