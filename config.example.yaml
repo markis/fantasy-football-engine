@@ -32,6 +32,9 @@ sleeper:
   baseUrl: "https://api.sleeper.app/v1"
   rateLimitPerMin: 1000
   seasons: [2026]
+  graphqlUrl: "https://api.sleeper.app/graphql"
+  token: ""                    # GraphQL session token, or the docker secret named by tokenSecret
+  tokenSecret: "sleeper-token" # file name under /run/secrets (or FF_SECRETS_DIR); optional
 
 sources:
   - name: "Rotowire Fantasy News"

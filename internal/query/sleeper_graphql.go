@@ -1,0 +1,435 @@
+package query
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"time"
+
+	"ff-engine/internal/sleeper"
+)
+
+// The Sleeper GraphQL tools back onto the GraphQL client in internal/sleeper.
+// This file holds their service layer: filling omitted arguments from the
+// sport's current state, trimming the responses to what an agent reads, and
+// guarding the one mutation.
+
+var (
+	errGraphQLNotConfigured = errors.New("sleeper GraphQL client is not configured")
+	errGraphQLLeagueID      = errors.New("league_id is required")
+	errGraphQLPlayerID      = errors.New("player_id is required")
+	errGraphQLWeek          = errors.New("week is required: the sport has no current week")
+	errConfirmRequired      = errors.New("confirm must be true to create a transaction")
+	errTransactionEmpty     = errors.New("a transaction needs at least one add or one drop")
+	errTransactionOverlap   = errors.New("a player cannot be both added and dropped")
+)
+
+const (
+	sportNFL          = "nfl"
+	seasonTypeRegular = "regular"
+	txnTypeFreeAgent  = "free_agent"
+
+	defaultStatLimit = 25
+	maxStatLimit     = 100
+	defaultTxnLimit  = 50
+	maxTxnLimit      = 500
+)
+
+// SetSleeperGraphQL wires the client behind the Sleeper GraphQL tools.
+func (s *Service) SetSleeperGraphQL(gql *sleeper.GraphQLClient) {
+	s.gql = gql
+}
+
+// TransactionRequest is one add/drop transaction for CreateLeagueTransaction.
+type TransactionRequest struct {
+	LeagueID string
+	Type     string // "free_agent" when empty
+	Adds     []string
+	Drops    []string
+	RosterID int  // 0 uses the roster the account owns in the league
+	Confirm  bool // must be true
+}
+
+// MyLeagues lists every Sleeper league of the configured account.
+func (s *Service) MyLeagues(ctx context.Context) ([]sleeper.League, error) {
+	client, err := s.graphqlClient(true)
+	if err != nil {
+		return nil, withGraphQLErrorHint(err)
+	}
+	leagues, err := client.MyLeagues(ctx)
+	if err != nil {
+		return nil, withGraphQLErrorHint(err)
+	}
+	return leagues, nil
+}
+
+// LeagueTransactions lists a league's transactions. It needs the account
+// token; the REST-backed GetLeagueTransactions needs none but covers a single week.
+func (s *Service) LeagueTransactions(
+	ctx context.Context,
+	leagueID string,
+	opts sleeper.TransactionOptions,
+) ([]sleeper.Transaction, error) {
+	if leagueID == "" {
+		return nil, errGraphQLLeagueID
+	}
+	client, err := s.graphqlClient(true)
+	if err != nil {
+		return nil, withGraphQLErrorHint(err)
+	}
+	if opts.Limit <= 0 {
+		opts.Limit = defaultTxnLimit
+	}
+	opts.Limit = min(opts.Limit, maxTxnLimit)
+	txns, err := client.LeagueTransactions(ctx, leagueID, opts)
+	if err != nil {
+		return nil, withGraphQLErrorHint(err)
+	}
+	return txns, nil
+}
+
+// PlayerStats returns one player's season totals, or the game rows of one
+// week when StatQuery.Week is set.
+func (s *Service) PlayerStats(ctx context.Context, playerID string, q *sleeper.StatQuery) ([]map[string]any, error) {
+	if playerID == "" {
+		return nil, errGraphQLPlayerID
+	}
+	client, err := s.graphqlClient(false)
+	if err != nil {
+		return nil, withGraphQLErrorHint(err)
+	}
+	if defErr := fillStatDefaults(ctx, client, q, false); defErr != nil {
+		return nil, defErr
+	}
+	rows, err := client.PlayerStats(ctx, playerID, q)
+	if err != nil {
+		return nil, withGraphQLErrorHint(err)
+	}
+	return statViews(rows), nil
+}
+
+// SeasonStats returns season totals for a season's players, best first.
+func (s *Service) SeasonStats(ctx context.Context, q *sleeper.StatQuery) ([]map[string]any, error) {
+	client, err := s.graphqlClient(false)
+	if err != nil {
+		return nil, withGraphQLErrorHint(err)
+	}
+	if defErr := fillStatDefaults(ctx, client, q, false); defErr != nil {
+		return nil, defErr
+	}
+	rows, err := client.SeasonStats(ctx, q)
+	if err != nil {
+		return nil, withGraphQLErrorHint(err)
+	}
+	return statViews(rows), nil
+}
+
+// WeeklyStats returns the game rows of one week across the league, best first.
+func (s *Service) WeeklyStats(ctx context.Context, q *sleeper.StatQuery) ([]map[string]any, error) {
+	client, err := s.graphqlClient(false)
+	if err != nil {
+		return nil, withGraphQLErrorHint(err)
+	}
+	if defErr := fillStatDefaults(ctx, client, q, true); defErr != nil {
+		return nil, defErr
+	}
+	if q.Week <= 0 {
+		return nil, errGraphQLWeek
+	}
+	rows, err := client.WeeklyStats(ctx, q)
+	if err != nil {
+		return nil, withGraphQLErrorHint(err)
+	}
+	return statViews(rows), nil
+}
+
+// Scores returns the games of a week, or one game when gameID is set.
+func (s *Service) Scores(
+	ctx context.Context,
+	sport, season, seasonType string,
+	week int,
+	gameID string,
+) ([]map[string]any, error) {
+	client, err := s.graphqlClient(false)
+	if err != nil {
+		return nil, withGraphQLErrorHint(err)
+	}
+	sport = orDefault(sport, sportNFL)
+	if season, week, err = resolveSeason(ctx, client, sport, season, week, true); err != nil {
+		return nil, err
+	}
+	rows, err := client.Scores(ctx, sport, season, orDefault(seasonType, seasonTypeRegular), week, gameID)
+	if err != nil {
+		return nil, withGraphQLErrorHint(err)
+	}
+	games := make([]map[string]any, 0, len(rows))
+	for i := range rows {
+		games = append(games, scoreView(&rows[i]))
+	}
+	return games, nil
+}
+
+// CreateLeagueTransaction adds and drops players on a roster through Sleeper's
+// "Add / Drop Player" mutation. It takes effect at once on a real league.
+// When RosterID is unset the roster the account owns in the league is used, so
+// a caller that only names players cannot move another team's.
+func (s *Service) CreateLeagueTransaction(ctx context.Context, req *TransactionRequest) (sleeper.Transaction, error) {
+	if req == nil || !req.Confirm {
+		return sleeper.Transaction{}, errConfirmRequired
+	}
+	if req.LeagueID == "" {
+		return sleeper.Transaction{}, errGraphQLLeagueID
+	}
+	adds := uniqueNonEmpty(req.Adds)
+	drops := uniqueNonEmpty(req.Drops)
+	if len(adds) == 0 && len(drops) == 0 {
+		return sleeper.Transaction{}, errTransactionEmpty
+	}
+	for _, pid := range drops {
+		if slices.Contains(adds, pid) {
+			return sleeper.Transaction{}, fmt.Errorf("%w: %s", errTransactionOverlap, pid)
+		}
+	}
+	client, err := s.graphqlClient(true)
+	if err != nil {
+		return sleeper.Transaction{}, withGraphQLErrorHint(err)
+	}
+	rosterID := req.RosterID
+	if rosterID == 0 {
+		if rosterID, err = client.MyRosterID(ctx, req.LeagueID); err != nil {
+			return sleeper.Transaction{}, withGraphQLErrorHint(err)
+		}
+	}
+	txnType := orDefault(req.Type, txnTypeFreeAgent)
+	slog.Info("sleeper: creating transaction",
+		"league_id", req.LeagueID, "type", txnType, "roster_id", rosterID, "adds", adds, "drops", drops)
+	txn, err := client.CreateLeagueTransaction(
+		ctx, req.LeagueID, txnType, rosterMap(adds, rosterID), rosterMap(drops, rosterID))
+	if err != nil {
+		slog.Warn("sleeper: transaction not created", "league_id", req.LeagueID, "err", err)
+		return sleeper.Transaction{}, withGraphQLErrorHint(err)
+	}
+	slog.Info("sleeper: transaction created",
+		"league_id", req.LeagueID, "transaction_id", txn.TxnID, "status", txn.Status)
+	return txn, nil
+}
+
+// graphqlClient returns the GraphQL client. accountScoped asks for one that
+// holds a session token.
+func (s *Service) graphqlClient(accountScoped bool) (*sleeper.GraphQLClient, error) {
+	if s.gql == nil {
+		return nil, errGraphQLNotConfigured
+	}
+	if accountScoped && !s.gql.Authorized() {
+		return nil, sleeper.ErrGraphQLTokenMissing
+	}
+	return s.gql, nil
+}
+
+// withGraphQLErrorHint adds the way out of the errors a caller can fix.
+func withGraphQLErrorHint(err error) error {
+	switch {
+	case errors.Is(err, sleeper.ErrGraphQLTokenMissing):
+		return fmt.Errorf("%w: set sleeper.token, or store the token in the file named by sleeper.tokenSecret", err)
+	case errors.Is(err, sleeper.ErrGraphQLUnauthorized):
+		return fmt.Errorf("%w: copy the authorization header value from a logged-in Sleeper browser session", err)
+	case errors.Is(err, sleeper.ErrGraphQLNoSeason):
+		return fmt.Errorf("%w: pass season", err)
+	default:
+		return err
+	}
+}
+
+// resolveSeason fills an omitted season, and an omitted week when wantWeek is
+// set, from the sport's current state at Sleeper. Nothing is fetched when both
+// values needed are already given.
+func resolveSeason(
+	ctx context.Context,
+	client *sleeper.GraphQLClient,
+	sport, season string,
+	week int,
+	wantWeek bool,
+) (string, int, error) {
+	if season != "" && (week > 0 || !wantWeek) {
+		return season, week, nil
+	}
+	info, err := client.SportInfo(ctx, sport)
+	if err != nil {
+		return "", 0, withGraphQLErrorHint(err)
+	}
+	if season == "" {
+		season = info.Season
+	}
+	if wantWeek && week <= 0 && info.Week != nil && info.Season == season {
+		week = *info.Week
+	}
+	return season, week, nil
+}
+
+// fillStatDefaults fills sport and season of a stat query, the week when the
+// query is for one week (wantWeek), and bounds the row limit of a list query.
+func fillStatDefaults(ctx context.Context, client *sleeper.GraphQLClient, q *sleeper.StatQuery, wantWeek bool) error {
+	q.Sport = orDefault(q.Sport, sportNFL)
+	season, week, err := resolveSeason(ctx, client, q.Sport, q.Season, q.Week, wantWeek)
+	if err != nil {
+		return err
+	}
+	q.Season, q.Week = season, week
+	q.Limit = min(orDefaultPositive(q.Limit, defaultStatLimit), maxStatLimit)
+	return nil
+}
+
+// --- Response views ---
+
+// statView trims a stat row to who, which game and the stat map.
+func statView(row *sleeper.PlayerStat) map[string]any {
+	item := map[string]any{
+		colPlayerID: row.PlayerID,
+		"stats":     orEmptyMap(row.Stats),
+	}
+	if name := playerName(row.Player); name != "" {
+		item[colName] = name
+	}
+	if pos := mapString(row.Player, "position"); pos != "" {
+		item[colPosition] = pos
+	}
+	if status := mapString(row.Player, "injury_status"); status != "" {
+		item["injury_status"] = status
+	}
+	putIfSet(item, colTeam, row.Team)
+	putIfSet(item, "opponent", row.Opponent)
+	putIfSet(item, "week", row.Week)
+	putIfSet(item, "game_id", row.GameID)
+	return item
+}
+
+// statViews converts stat rows.
+func statViews(rows []sleeper.PlayerStat) []map[string]any {
+	items := make([]map[string]any, 0, len(rows))
+	for i := range rows {
+		items = append(items, statView(&rows[i]))
+	}
+	return items
+}
+
+// scoreParts are the metadata keys that add up to a team's score.
+var scoreParts = [...]string{"quarter1", "quarter2", "quarter3", "quarter4", "overtime"}
+
+// scoreView flattens a game to its teams, total score and state. The raw
+// metadata blob also carries betting lines, the stadium and chat ids.
+func scoreView(row *sleeper.GameScore) map[string]any {
+	md := orEmptyMap(row.Metadata)
+	item := map[string]any{
+		"game_id":    row.GameID,
+		"status":     row.Status,
+		"home_team":  mapString(md, "home_team"),
+		"away_team":  mapString(md, "away_team"),
+		"home_score": totalScore(md, "home"),
+		"away_score": totalScore(md, "away"),
+	}
+	putIfSet(item, "week", row.Week)
+	putIfSet(item, "date", row.Date)
+	if row.StartTime != nil && !time.Time(*row.StartTime).IsZero() {
+		item["start_time"] = time.Time(*row.StartTime).UTC().Format(time.RFC3339)
+	}
+	for _, key := range [...]string{"home_record", "away_record"} {
+		if record := mapString(md, key); record != "" {
+			item[key] = record
+		}
+	}
+	for _, key := range [...]string{"has_started", "is_in_progress", "is_over"} {
+		item[key] = mapBool(md, key)
+	}
+	for _, key := range [...]string{"is_overtime", "canceled"} {
+		if mapBool(md, key) {
+			item[key] = true
+		}
+	}
+	return item
+}
+
+// totalScore sums a team's quarter and overtime scores in a game's metadata.
+func totalScore(md map[string]any, side string) int {
+	total := 0
+	for _, part := range scoreParts {
+		if v, ok := md[side+"_score_"+part].(float64); ok {
+			total += int(v)
+		}
+	}
+	return total
+}
+
+// playerName joins the embedded player summary's name parts.
+func playerName(player map[string]any) string {
+	if name := strings.TrimSpace(mapString(player, "first_name") + " " + mapString(player, "last_name")); name != "" {
+		return name
+	}
+	return mapString(player, "full_name")
+}
+
+// --- Small helpers ---
+
+// putIfSet stores v under key when the pointer is non-nil.
+func putIfSet[T any](m map[string]any, key string, v *T) {
+	if v != nil {
+		m[key] = *v
+	}
+}
+
+func mapString(m map[string]any, key string) string {
+	if s, ok := m[key].(string); ok {
+		return s
+	}
+	return ""
+}
+
+func mapBool(m map[string]any, key string) bool {
+	if b, ok := m[key].(bool); ok {
+		return b
+	}
+	return false
+}
+
+func orDefault(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
+}
+
+func orDefaultPositive(i, def int) int {
+	if i <= 0 {
+		return def
+	}
+	return i
+}
+
+func orEmptyMap(m map[string]any) map[string]any {
+	if m == nil {
+		return map[string]any{}
+	}
+	return m
+}
+
+// uniqueNonEmpty trims values and drops empties and repeats, keeping order.
+func uniqueNonEmpty(values []string) []string {
+	out := make([]string, 0, len(values))
+	for _, v := range values {
+		if v = strings.TrimSpace(v); v != "" && !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// rosterMap maps every player id to one roster id.
+func rosterMap(playerIDs []string, rosterID int) map[string]int {
+	m := make(map[string]int, len(playerIDs))
+	for _, pid := range playerIDs {
+		m[pid] = rosterID
+	}
+	return m
+}

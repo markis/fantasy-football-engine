@@ -310,7 +310,11 @@ type FPNoteCheck struct {
 	HasNote       bool      `db:"has_note"        json:"hasNote"`
 }
 
-// NFLState is the current Sleeper NFL state.
+// NFLState is the current Sleeper NFL state, as returned by GetNFLState.
+// SeasonType is "pre", "post" or "regular". The JSON keys are camelCase like
+// the rest of this package: Sleeper's payload names two of the fields
+// differently (season_type, league_season), so the Sleeper client decodes the
+// payload and builds this struct rather than unmarshaling into it directly.
 type NFLState struct {
 	Week       int    `json:"week"`
 	Season     string `json:"season"`
