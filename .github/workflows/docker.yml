@@ -42,7 +42,7 @@ jobs:
         uses: jdx/mise-action@v5
 
       - name: Run unit tests
-        run: mise exec -- go test -race ./...
+        run: mise exec -- hk check --all --step go-test
 
   tag:
     # Cut the next version tag from the squash-merged PR title (main pushes
@@ -80,7 +80,7 @@ jobs:
           patch_re='^(fix|perf)(\([^)]*\))?:'
 
           bump=''
-          if printf '%s' "$COMMIT_MESSAGE" | grep -q '^BREAKING CHANGE:'; then
+          if grep -q '^BREAKING CHANGE:' <<< "$COMMIT_MESSAGE"; then
             bump='major'
           elif [[ "$title" =~ $major_re ]]; then
             bump='major'
