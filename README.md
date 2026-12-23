@@ -79,6 +79,20 @@ make check-all   # format, then lint and test
 make             # list all targets
 ```
 
+## Backfilling trades
+
+The leaguemate-trades job scans only the three most recent weeks of each
+league. To catch up on older trades, run the sync once over every week of the
+season so far, wherever the daemon runs, with the same image, config and
+secrets as the daemon:
+
+```bash
+docker compose run --rm ff-engine backfill-trades -config /data/config.yaml
+```
+
+`-weeks N` limits the run to the most recent `N` weeks. Scanning a week again
+does not duplicate trades: a trade is stored once per transaction.
+
 ## In-place upgrade
 
 The daemon supports an **in-place upgrade**: point it at the existing `ff-pg`

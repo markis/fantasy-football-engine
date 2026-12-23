@@ -48,6 +48,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "health" {
 		os.Exit(runHealthCheck(os.Args[2:]))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "backfill-trades" {
+		os.Exit(runTradesBackfill(os.Args[2:]))
+	}
 
 	os.Exit(run())
 }
@@ -465,4 +468,67 @@ func runHealthCheck(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// backfillWeeksFallback is how many weeks the trades backfill scans when the
+// NFL state gives no current week (the off-season, or the state could not be
+// read): the regular season and the first playoff week.
+const backfillWeeksFallback = 18
+
+// runTradesBackfill implements the `backfill-trades` subcommand: one run of
+// the leaguemate-trades sync over a span of weeks. The scheduled job only
+// scans the three most recent weeks, so this is how trades from earlier weeks
+// are caught up. With no -weeks it scans every week of the season so far.
+// Scanning a week again is safe: a trade is stored once per transaction id.
+// It returns the process exit code.
+func runTradesBackfill(args []string) int {
+	fs := flag.NewFlagSet("backfill-trades", flag.ExitOnError)
+	configPath := fs.String("config", "config.yaml", "Path to config file")
+	weeks := fs.Int("weeks", 0, "Most recent weeks to scan, up to the current one; 0 scans every week so far")
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "load config: %v\n", err)
+		return 1
+	}
+
+	// Like the daemon: connect, make sure the schema is current, then sync.
+	ctx := context.Background()
+	pool, err := db.New(ctx, cfg.Database.DSN)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "database connection: %v\n", err)
+		return 1
+	}
+	defer pool.Close()
+	if migrErr := pool.RunMigrations(ctx); migrErr != nil {
+		fmt.Fprintf(os.Stderr, "migrations: %v\n", migrErr)
+		return 1
+	}
+
+	sleeperClient := sleeper.New(cfg.Sleeper.BaseURL)
+	currentWeek := sleeperClient.CurrentWeek(ctx)
+	scan := *weeks
+	if scan <= 0 {
+		scan = backfillWeeks(currentWeek)
+	}
+	fmt.Fprintf(os.Stdout, "scanning the most recent %d weeks (current week %d)\n", scan, currentWeek)
+
+	result, err := ffsync.NewLeaguemateTradesSyncer(pool, sleeperClient).Sync(ctx, scan)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "trades sync: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(os.Stdout, "leagues scanned: %d, trades stored: %d\n", result.LeaguesScanned, result.TradesStored)
+	return 0
+}
+
+// backfillWeeks returns how many recent weeks cover the whole season so far.
+func backfillWeeks(currentWeek int) int {
+	if currentWeek > 0 {
+		return currentWeek
+	}
+	return backfillWeeksFallback
 }
