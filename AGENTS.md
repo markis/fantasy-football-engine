@@ -29,7 +29,7 @@ Authoritative migrations are embedded in **`internal/db/migrations/`** (via `go:
 
 ## Architecture
 
-- `cmd/fantasy-football-engine` — entrypoint; also has a `health` subcommand (Docker HEALTHCHECK on distroless; probes `/readyz`).
+- `cmd/fantasy-football-engine` — entrypoint; also has a `health` subcommand (Docker HEALTHCHECK on distroless; probes `/readyz`) and `backfill-trades` (a one-off leaguemate-trades sync over older weeks, defaulting to the whole season so far).
 - `internal/scheduler` — robfig/cron; schedules use **6-field (seconds) cron** in the configured timezone (see `scheduler.jobs` in `config.example.yaml`).
 - `internal/pipeline` — RSS fetch → enrich → embed → dedup (simhash) → cluster → facts → stories.
 - `internal/sync` — players/rankings/leaguemates/FantasyPros syncs.

@@ -159,13 +159,29 @@ func (c *Client) doGet(ctx context.Context, path string) (*http.Response, error)
 	return nil, fmt.Errorf("sleeper GET %s failed after 3 attempts: %w", path, lastErr)
 }
 
+// nflState mirrors the /state/<sport> payload. Sleeper names these keys in
+// snake_case; models.NFLState keeps the repo's camelCase JSON, so it is built
+// field by field rather than decoded straight from the payload. SeasonType is
+// "pre", "post" or "regular", and the league year is sent as a string ("2026").
+type nflState struct {
+	Week       int     `json:"week"`
+	Season     string  `json:"season"`
+	SeasonType string  `json:"season_type"`
+	LeagueYear FlexInt `json:"league_season"`
+}
+
 // GetNFLState returns the current NFL state.
 func (c *Client) GetNFLState(ctx context.Context) (*models.NFLState, error) {
-	var state models.NFLState
+	var state nflState
 	if err := c.get(ctx, "state/nfl", &state); err != nil {
 		return nil, err
 	}
-	return &state, nil
+	return &models.NFLState{
+		Week:       state.Week,
+		Season:     state.Season,
+		SeasonType: state.SeasonType,
+		LeagueYear: int(state.LeagueYear),
+	}, nil
 }
 
 // GetUserInfo returns user info by username or user ID.
