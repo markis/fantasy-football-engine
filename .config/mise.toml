@@ -9,3 +9,10 @@
 # directive in go.mod is the minimum supported version and may be lower.
 go = "1.27.5"
 golangci-lint = "2.16.0"
+
+# hk runs every check from .config/hk.pkl. When bumping it, also bump the
+# package version at the top of that file.
+hk = "2.11.1"
+actionlint = "1.7.12"
+shellcheck = "0.11.0"
+editorconfig-checker = "4.0.2"

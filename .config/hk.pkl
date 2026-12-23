@@ -1,0 +1,42 @@
+/// hk config: the Makefile, the pre-commit hook and CI all run these steps,
+/// with tool versions pinned in .config/mise.toml. See https://hk.jdx.dev.
+amends "package://github.com/jdx/hk/releases/download/v2.11.1/hk@2.11.1#/Config.pkl"
+import "package://github.com/jdx/hk/releases/download/v2.11.1/hk@2.11.1#/Builtins.pkl"
+
+local linters = new Mapping {
+  // `run` also reports formatting problems (see formatters in .golangci.yml).
+  ["golangci-lint"] = (Builtins.golangci_lint) {
+    glob = List("**/*.go", "go.mod", "go.sum", ".golangci.yml")
+  }
+
+  // Formatting alone, so `make fmt` doesn't apply lint fixes.
+  ["golangci-lint-fmt"] = Builtins.golangci_lint_fmt
+
+  // Uses shellcheck for `run:` scripts.
+  ["actionlint"] = Builtins.actionlint
+
+  // Go is excluded because gofumpt owns its formatting and raw strings hold
+  // space-indented SQL and JSON. Migrations that have shipped stay untouched.
+  ["editorconfig-checker"] = (Builtins.editorconfig_checker) {
+    exclude = List("**/*.go", "**/migrations/*.sql")
+  }
+}
+
+steps {
+  ...linters
+
+  // Embedded migrations are compiled in, so they count as test inputs.
+  ["go-test"] {
+    glob = List("**/*.go", "go.mod", "go.sum", "internal/db/migrations/*.sql")
+    check = "go test -race ./..."
+  }
+}
+
+// Checks only: the hook reports problems and changes nothing. Tests are left
+// to `make test` and CI to keep commits fast. Run `make lint-fix` to fix.
+hooks {
+  ["pre-commit"] {
+    fix = false
+    steps = linters
+  }
+}
