@@ -5,15 +5,15 @@ Go 1.26 daemon (module `ff-engine`). Single binary: internal cron scheduler + pi
 ## Commands
 
 ```bash
-make setup-dev                           # install pinned tools (mise) and download modules
+make setup-dev                           # install pinned tools (mise), modules and the pre-commit hook
 make build                               # build
 make test                                # all tests with -race (pure unit tests; no DB/services needed)
 go test ./internal/pipeline -run TestX   # single test
-make lint                                # lint; config is very strict (make lint-fix to auto-fix)
+make lint                                # all linters; golangci-lint config is very strict (make lint-fix to auto-fix)
 make check-all                           # fmt + lint + test
 ```
 
-Go and golangci-lint versions are pinned in `.config/mise.toml`, which the Makefile and CI both use; bump them there only. CI (`.github/workflows/lint.yml`) only runs golangci-lint. `docker.yml` gates on `go test -race`, then on main auto-tags a release from the squash-merged PR title (`feat:` → minor, `fix:`/`perf:` → patch, `!:` or a `BREAKING CHANGE:` footer → major) and builds/pushes to ghcr.io on main and `v*` tags (latest + sha on PRs too). Renovate (`.github/renovate.json5`) titles Go module and base image bumps `fix(deps):` (patch release) and Actions/mise bumps `chore(deps):` (no release). Run `make lint` before pushing — with 80+ linters enabled, `go vet` alone is not enough.
+Checks are defined in `.config/hk.pkl` and run by [hk](https://hk.jdx.dev); the Makefile, the pre-commit hook and CI all use it. Tool versions are pinned in `.config/mise.toml`; bump them there only (for hk, also the package version in `hk.pkl`). CI (`.github/workflows/lint.yml`) runs every step except `go-test` (golangci-lint, actionlint, editorconfig-checker). `docker.yml` gates on the `go-test` step (`go test -race`), then on main auto-tags a release from the squash-merged PR title (`feat:` → minor, `fix:`/`perf:` → patch, `!:` or a `BREAKING CHANGE:` footer → major) and builds/pushes to ghcr.io on main and `v*` tags (latest + sha on PRs too). Renovate (`.github/renovate.json5`) titles Go module and base image bumps `fix(deps):` (patch release) and Actions/mise bumps `chore(deps):` (no release). Run `make lint` before pushing — with 80+ linters enabled, `go vet` alone is not enough.
 
 ## Lint conventions that will bite you
 
