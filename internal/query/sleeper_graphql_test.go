@@ -1,0 +1,353 @@
+package query
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"ff-engine/internal/sleeper"
+)
+
+// graphqlCall is one request received by the fake GraphQL server.
+type graphqlCall struct {
+	query     string
+	variables map[string]any
+}
+
+// fakeGraphQL is an in-process GraphQL server that answers each request from
+// respond, which gets the request's query.
+type fakeGraphQL struct {
+	client *sleeper.GraphQLClient
+	mu     sync.Mutex
+	calls  []graphqlCall
+}
+
+func newFakeGraphQL(t *testing.T, token string, respond func(query string) string) *fakeGraphQL {
+	t.Helper()
+	fake := &fakeGraphQL{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var req struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		fake.mu.Lock()
+		fake.calls = append(fake.calls, graphqlCall{query: req.Query, variables: req.Variables})
+		fake.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, respond(req.Query))
+	}))
+	t.Cleanup(server.Close)
+	fake.client = sleeper.NewGraphQL(server.URL, token)
+	return fake
+}
+
+func (f *fakeGraphQL) recorded() []graphqlCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]graphqlCall(nil), f.calls...)
+}
+
+func TestStatViewTrimsRow(t *testing.T) {
+	row := sleeper.PlayerStat{
+		PlayerID: "12502",
+		Team:     new("TEN"),
+		Opponent: new("HOU"),
+		GameID:   new("202611605"),
+		Week:     new(16),
+		Stats:    map[string]any{"pts_ppr": 12.4},
+		Player: map[string]any{
+			"first_name": "Gunnar", "last_name": "Helm", "position": "TE",
+			"injury_status": nil, "metadata": map[string]any{"channel_id": "1"},
+		},
+	}
+	got := statView(&row)
+	want := map[string]any{
+		colPlayerID: "12502", colName: "Gunnar Helm", colPosition: "TE", colTeam: "TEN",
+		"opponent": "HOU", "week": 16, "game_id": "202611605",
+		"stats": map[string]any{"pts_ppr": 12.4},
+	}
+	assertSameJSON(t, "statView", got, want)
+
+	season := sleeper.PlayerStat{PlayerID: "TEAM_CAR", Stats: nil}
+	got = statView(&season)
+	for key, value := range got {
+		if value == "" || value == nil {
+			t.Errorf("statView emitted empty %q: %v", key, got)
+		}
+		if key == colName || key == "week" {
+			t.Errorf("statView emitted %q for a row without it: %v", key, got)
+		}
+	}
+	if stats, ok := got["stats"].(map[string]any); !ok || len(stats) != 0 {
+		t.Errorf("stats: got %v, want an empty map", got["stats"])
+	}
+}
+
+func TestScoreViewTotalsAndState(t *testing.T) {
+	md := map[string]any{
+		"home_team": "ATL", "away_team": "TB",
+		"home_score_quarter1": 7.0, "home_score_quarter2": 3.0, "home_score_quarter3": 0.0,
+		"home_score_quarter4": 7.0, "home_score_overtime": 3.0,
+		"away_score_quarter1": 7.0, "away_score_quarter2": nil, "away_score_quarter4": 9.0,
+		"home_record": "4-10-0", "away_record": "5-9-0",
+		"has_started": true, "is_over": true, "is_overtime": true, "is_in_progress": false,
+		"canceled": false, "channel_id": "1", "spread": -3.5,
+	}
+	row := sleeper.GameScore{
+		GameID:    "202611602",
+		Week:      new(16),
+		Date:      new("2026-12-27"),
+		Status:    "final",
+		StartTime: nil,
+		Metadata:  md,
+	}
+	got := scoreView(&row)
+	want := map[string]any{
+		"game_id": "202611602", "status": "final", "home_team": "ATL", "away_team": "TB",
+		"home_score": 20, "away_score": 16, "home_record": "4-10-0", "away_record": "5-9-0",
+		"has_started": true, "is_in_progress": false, "is_over": true, "is_overtime": true,
+		"week": 16, "date": "2026-12-27",
+	}
+	assertSameJSON(t, "scoreView", got, want)
+}
+
+func TestCreateLeagueTransactionValidation(t *testing.T) {
+	fake := newFakeGraphQL(t, "tok", func(string) string { return `{}` })
+	svc := &Service{gql: fake.client}
+	cases := []struct {
+		name    string
+		req     TransactionRequest
+		wantErr error
+	}{
+		{"not confirmed", TransactionRequest{LeagueID: "1", Adds: []string{"12502"}}, errConfirmRequired},
+		{"no league", TransactionRequest{LeagueID: "", Adds: []string{"12502"}, Confirm: true}, errGraphQLLeagueID},
+		{"no players", TransactionRequest{LeagueID: "1", Drops: []string{" "}, Confirm: true}, errTransactionEmpty},
+		{
+			"added and dropped",
+			TransactionRequest{LeagueID: "1", Adds: []string{"12502"}, Drops: []string{"12502"}, Confirm: true},
+			errTransactionOverlap,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := svc.CreateLeagueTransaction(context.Background(), &tc.req)
+			if !errors.Is(err, tc.wantErr) {
+				t.Errorf("got %v, want %v", err, tc.wantErr)
+			}
+		})
+	}
+	if n := len(fake.recorded()); n != 0 {
+		t.Errorf("want no request sent, got %d", n)
+	}
+}
+
+func TestCreateLeagueTransactionUsesOwnRoster(t *testing.T) {
+	fake := newFakeGraphQL(t, "tok", func(query string) string {
+		switch {
+		case strings.Contains(query, "me { user_id }"):
+			return `{"data":{"me":{"user_id":"558115100726579200"}}}`
+		case strings.Contains(query, "league_rosters"):
+			return `{"data":{"rosters":[{"roster_id":1,"owner_id":"2"},{"roster_id":4,"owner_id":"558115100726579200"}]}}`
+		default:
+			return `{"data":{"transaction":{"transaction_id":"987","status":"complete","adds":{"12502":4}}}}`
+		}
+	})
+	svc := &Service{gql: fake.client}
+	txn, err := svc.CreateLeagueTransaction(context.Background(), &TransactionRequest{
+		LeagueID: "1312051514470055936",
+		Adds:     []string{" 12502 ", "12502", ""},
+		Drops:    []string{"5022"},
+		Confirm:  true,
+	})
+	if err != nil {
+		t.Fatalf("CreateLeagueTransaction: %v", err)
+	}
+	if txn.TxnID != "987" || txn.Adds["12502"] != 4.0 {
+		t.Errorf("transaction: %+v", txn)
+	}
+	calls := fake.recorded()
+	if len(calls) != 3 {
+		t.Fatalf("want a me lookup, a rosters request and the mutation, got %d requests", len(calls))
+	}
+	if !strings.HasPrefix(calls[2].query, "mutation CreateLeagueTransaction") {
+		t.Errorf("last request is not the mutation: %q", calls[2].query)
+	}
+	vars := calls[2].variables
+	if vars["type"] != "free_agent" || vars["league_id"] != "1312051514470055936" {
+		t.Errorf("variables: got %v", vars)
+	}
+	// Repeats and blanks are dropped; the roster is the account's own.
+	if len(vars["k_adds"].([]any)) != 1 || vars["v_adds"].([]any)[0] != 4.0 {
+		t.Errorf("adds: got %v %v", vars["k_adds"], vars["v_adds"])
+	}
+	if len(vars["k_drops"].([]any)) != 1 || vars["v_drops"].([]any)[0] != 4.0 {
+		t.Errorf("drops: got %v %v", vars["k_drops"], vars["v_drops"])
+	}
+}
+
+func TestCreateLeagueTransactionExplicitRoster(t *testing.T) {
+	fake := newFakeGraphQL(t, "tok", func(string) string {
+		return `{"data":{"transaction":{"transaction_id":"1","status":"complete"}}}`
+	})
+	svc := &Service{gql: fake.client}
+	if _, err := svc.CreateLeagueTransaction(context.Background(), &TransactionRequest{
+		LeagueID: "1", Adds: []string{"12502"}, RosterID: 7, Confirm: true,
+	}); err != nil {
+		t.Fatalf("CreateLeagueTransaction: %v", err)
+	}
+	calls := fake.recorded()
+	if len(calls) != 1 {
+		t.Fatalf("want only the mutation, got %d requests", len(calls))
+	}
+	if got := calls[0].variables["v_adds"].([]any)[0]; got != 7.0 {
+		t.Errorf("roster id: got %v, want 7", got)
+	}
+}
+
+func TestGraphQLErrorHints(t *testing.T) {
+	none := &Service{}
+	if _, err := none.MyLeagues(context.Background()); !errors.Is(err, errGraphQLNotConfigured) {
+		t.Errorf("without a client: got %v", err)
+	}
+	if _, err := none.SeasonStats(context.Background(), &sleeper.StatQuery{}); !errors.Is(err, errGraphQLNotConfigured) {
+		t.Errorf("stats without a client: got %v", err)
+	}
+
+	for _, err := range []error{sleeper.ErrGraphQLTokenMissing, sleeper.ErrGraphQLUnauthorized, sleeper.ErrGraphQLNoSeason} {
+		hinted := withGraphQLErrorHint(err)
+		if !errors.Is(hinted, err) || hinted.Error() == err.Error() {
+			t.Errorf("%v: hint missing", err)
+		}
+	}
+	// An error the caller cannot act on passes through unchanged.
+	if got := withGraphQLErrorHint(errGraphQLLeagueID); got.Error() != errGraphQLLeagueID.Error() {
+		t.Errorf("got %v", got)
+	}
+
+	fake := newFakeGraphQL(t, "", func(string) string { return `{}` })
+	if _, err := (&Service{gql: fake.client}).MyLeagues(context.Background()); !errors.Is(err, sleeper.ErrGraphQLTokenMissing) {
+		t.Errorf("without a token: got %v", err)
+	}
+}
+
+func TestResolveSeasonUsesSportInfo(t *testing.T) {
+	const info = `{"data":{"info":{"week":16,"season":"2026","season_type":"regular"}}}`
+	fake := newFakeGraphQL(t, "", func(string) string { return info })
+	ctx := context.Background()
+
+	if season, week, err := resolveSeason(ctx, fake.client, sportNFL, "", 0, true); err != nil ||
+		season != "2026" || week != 16 {
+		t.Errorf("defaults: got %q week %d err %v", season, week, err)
+	}
+	if _, week, err := resolveSeason(ctx, fake.client, sportNFL, "2025", 0, true); err != nil || week != 0 {
+		t.Errorf("another season must not borrow the current week: got week %d err %v", week, err)
+	}
+	if season, week, err := resolveSeason(ctx, fake.client, sportNFL, "", 3, true); err != nil ||
+		season != "2026" || week != 3 {
+		t.Errorf("explicit week: got %q week %d err %v", season, week, err)
+	}
+	if n := len(fake.recorded()); n != 3 {
+		t.Errorf("want 3 lookups so far, got %d", n)
+	}
+	if season, _, err := resolveSeason(ctx, fake.client, sportNFL, "2026", 0, false); err != nil ||
+		season != "2026" {
+		t.Errorf("a given season needing no week must skip the lookup: got %q err %v", season, err)
+	}
+	if n := len(fake.recorded()); n != 3 {
+		t.Errorf("that last call must not have looked anything up, got %d requests", n)
+	}
+}
+
+func TestResolveSeasonWithoutCurrentSeason(t *testing.T) {
+	fake := newFakeGraphQL(t, "", func(string) string { return `{"data":{"info":null}}` })
+	_, _, err := resolveSeason(context.Background(), fake.client, sportNFL, "", 0, true)
+	if !errors.Is(err, sleeper.ErrGraphQLNoSeason) || !strings.Contains(err.Error(), "pass season") {
+		t.Errorf("got %v, want ErrGraphQLNoSeason with a hint", err)
+	}
+}
+
+func TestSeasonStatsBoundedAndWeeklyDefaultsWeek(t *testing.T) {
+	const info = `{"data":{"info":{"week":16,"season":"2026","season_type":"regular"}}}`
+	rows := make([]string, 0, 150)
+	for range 150 {
+		rows = append(rows, `{"player_id":"p","stats":{"pts_ppr":1.0}}`)
+	}
+	body := `{"data":{"stats":[` + strings.Join(rows, ",") + `]}}`
+	fake := newFakeGraphQL(t, "", func(query string) string {
+		if strings.Contains(query, "sport_info") {
+			return info
+		}
+		return body
+	})
+	svc := &Service{gql: fake.client}
+
+	got, err := svc.SeasonStats(context.Background(), &sleeper.StatQuery{Season: "2026"})
+	if err != nil {
+		t.Fatalf("SeasonStats: %v", err)
+	}
+	if len(got) != defaultStatLimit {
+		t.Errorf("rows: got %d, want the default limit %d", len(got), defaultStatLimit)
+	}
+	got, err = svc.SeasonStats(context.Background(), &sleeper.StatQuery{Season: "2026", Limit: 1000})
+	if err != nil {
+		t.Fatalf("SeasonStats: %v", err)
+	}
+	if len(got) != maxStatLimit {
+		t.Errorf("rows: got %d, want the limit capped at %d", len(got), maxStatLimit)
+	}
+	if len(fake.recorded()) != 2 {
+		t.Errorf("a given season must not look up the sport state, got %d requests", len(fake.recorded()))
+	}
+
+	// A missing season and week come from the sport's current state.
+	if _, err := svc.WeeklyStats(context.Background(), &sleeper.StatQuery{}); err != nil {
+		t.Fatalf("WeeklyStats: %v", err)
+	}
+	calls := fake.recorded()
+	last := calls[len(calls)-1]
+	if last.variables["week"] != 16.0 || last.variables["season"] != "2026" || !strings.Contains(last.query, "weekly_stats") {
+		t.Errorf("weekly defaults: got %v %q", last.variables, last.query)
+	}
+}
+
+func TestWeeklyStatsWithoutCurrentWeek(t *testing.T) {
+	// A season with no week yet: nothing can stand in for the week.
+	fake := newFakeGraphQL(t, "", func(string) string {
+		return `{"data":{"info":{"season":"2027","season_type":"pre"}}}`
+	})
+	if _, err := (&Service{gql: fake.client}).WeeklyStats(context.Background(), &sleeper.StatQuery{}); !errors.Is(err, errGraphQLWeek) {
+		t.Errorf("got %v, want errGraphQLWeek", err)
+	}
+}
+
+func TestUniqueNonEmpty(t *testing.T) {
+	got := uniqueNonEmpty([]string{" a", "b ", "a", "", "c", "b"})
+	if strings.Join(got, ",") != "a,b,c" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// assertSameJSON compares two values by their JSON form.
+func assertSameJSON(t *testing.T, what string, got, want any) {
+	t.Helper()
+	gotJSON, err := json.Marshal(got)
+	if err != nil {
+		t.Fatalf("%s: marshal got: %v", what, err)
+	}
+	wantJSON, err := json.Marshal(want)
+	if err != nil {
+		t.Fatalf("%s: marshal want: %v", what, err)
+	}
+	if !bytes.Equal(gotJSON, wantJSON) {
+		t.Errorf("%s:\n got %s\nwant %s", what, gotJSON, wantJSON)
+	}
+}

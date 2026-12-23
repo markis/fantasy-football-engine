@@ -1,0 +1,815 @@
+package sleeper
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	"ff-engine/internal/telemetry"
+)
+
+// Sleeper's GraphQL endpoint (https://api.sleeper.app/graphql) is the
+// undocumented API its own apps use. The documents in this file are written by
+// hand against a schema fetched by introspection: field names are snake_case
+// and a response is standard GraphQL JSON,
+//
+//	{"data": {"<alias>": ...}, "errors": [{"message": ..., "code": ...}]}
+//
+// Two quirks shape the client. The server names the introspection meta-fields
+// in snake_case (of_type, not ofType), so standard schema tooling cannot read
+// the schema. And list fields are sorted server-side with no limit argument —
+// a whole season_stats response is about 2 MB across 8,000 rows — so lists are
+// streamed and only the first N rows are materialized.
+
+var (
+	errGraphQLHTTP      = errors.New("sleeper graphql HTTP error")
+	errGraphQLDecode    = errors.New("sleeper graphql: unexpected response shape")
+	errGraphQLResponse  = errors.New("sleeper graphql returned errors")
+	errLeagueIDRequired = errors.New("league_id is required")
+	errPlayerIDRequired = errors.New("player_id is required")
+	errWeekRequired     = errors.New("week is required")
+	errTxnTypeRequired  = errors.New("transaction type is required")
+	errTxnEmpty         = errors.New("transaction needs at least one add or drop")
+	errRosterNotOwned   = errors.New("account owns no roster in league")
+
+	// ErrGraphQLUnauthorized is returned when Sleeper rejects the session
+	// token as missing, expired or invalid.
+	ErrGraphQLUnauthorized = errors.New("sleeper graphql: unauthorized (token missing, expired or invalid)")
+
+	// ErrGraphQLTokenMissing is returned by account-scoped operations when no
+	// token is configured.
+	ErrGraphQLTokenMissing = errors.New("sleeper graphql token not configured")
+
+	// ErrGraphQLNoSeason is returned by SportInfo when the sport is between
+	// seasons and has no current state.
+	ErrGraphQLNoSeason = errors.New("sleeper graphql: no current season for sport")
+)
+
+const (
+	graphqlUserAgent = "ff-engine"
+
+	// JSON keys of a GraphQL response.
+	responseKeyData   = "data"
+	responseKeyErrors = "errors"
+
+	// GraphQLError.Code the server sends for a rejected session.
+	graphqlCodeUnauthorized = "unauthorized"
+
+	// A token rejected before resolution is reported with this message only.
+	graphqlMsgTokenInvalid = "Your token is invalid."
+
+	// gqlLeagueFields selects the fields of the existing REST League struct.
+	gqlLeagueFields = `league_id name season season_type sport status total_rosters roster_positions
+		draft_id avatar previous_league_id settings scoring_settings`
+
+	// gqlTransactionFields selects the fields of the existing REST Transaction struct.
+	gqlTransactionFields = `transaction_id type status creator leg roster_ids consenter_ids adds drops
+		draft_picks waiver_budget settings metadata created status_updated`
+
+	// gqlStatFields is one stat row. Stats is the stat map keyed by Sleeper's
+	// stat names (pts_ppr, rec_yd, ...); Player is the embedded player summary.
+	gqlStatFields = "player_id team opponent week game_id date category stats player"
+
+	// gqlScoreFields is one game; the teams and score are inside the
+	// untyped metadata blob.
+	gqlScoreFields = "game_id week date status start_time metadata"
+)
+
+// The documents name their variables exactly as the variables structs key them
+// (snake_case, like Sleeper's own arguments), so the request's "variables"
+// object lines up with the placeholders in the document.
+
+const docMyLeagues = `query MyLeagues { leagues: my_leagues { ` + gqlLeagueFields + ` } }`
+
+const docLeagueTransactions = `query LeagueTransactions($league_id: Snowflake!, $leg: Int, $status: String,
+	$type: String, $roster_id: Int, $limit: Int) {
+	transactions: league_transactions(league_id: $league_id, leg: $leg, status: $status,
+		type: $type, roster_id: $roster_id, limit: $limit) { ` + gqlTransactionFields + ` }
+}`
+
+const docSeasonStats = `query SeasonStats($category: String!, $order_by: String!, $season: String!,
+	$season_type: String!, $sport: String!, $positions: [String]) {
+	stats: season_stats(category: $category, order_by: $order_by, season: $season,
+		season_type: $season_type, sport: $sport, positions: $positions) { ` + gqlStatFields + ` }
+}`
+
+const docWeeklyStats = `query WeeklyStats($category: String!, $week: Int!, $order_by: String!,
+	$season: String!, $season_type: String!, $sport: String!, $positions: [String]) {
+	stats: weekly_stats(category: $category, week: $week, order_by: $order_by, season: $season,
+		season_type: $season_type, sport: $sport, positions: $positions) { ` + gqlStatFields + ` }
+}`
+
+const docPlayerStats = `query PlayerStats($category: String!, $season: String!, $season_type: String!,
+	$sport: String!, $player_id: String!, $week: Int) {
+	stats: get_player_stats(category: $category, season: $season, season_type: $season_type,
+		sport: $sport, player_id: $player_id, week: $week) { ` + gqlStatFields + ` }
+}`
+
+const docScores = `query Scores($season: String!, $season_type: String!, $sport: String!, $week: Int,
+	$game_id: String) {
+	games: scores(season: $season, season_type: $season_type, sport: $sport, week: $week,
+		game_id: $game_id) { ` + gqlScoreFields + ` }
+}`
+
+const docSportInfo = `query SportInfo($sport: String!) { info: sport_info(sport: $sport) }`
+
+const docMe = `query Me { me { user_id } }`
+
+const docRosterOwners = `query RosterOwners($league_id: Snowflake!) {
+	rosters: league_rosters(league_id: $league_id) { roster_id owner_id }
+}`
+
+const docCreateTransaction = `mutation CreateLeagueTransaction($league_id: Snowflake!, $type: String!,
+	$k_adds: [String], $v_adds: [Int], $k_drops: [String], $v_drops: [Int]) {
+	transaction: league_create_transaction(league_id: $league_id, type: $type,
+		k_adds: $k_adds, v_adds: $v_adds, k_drops: $k_drops, v_drops: $v_drops) { ` + gqlTransactionFields + ` }
+}`
+
+// GraphQLClient is a client for Sleeper's GraphQL API.
+type GraphQLClient struct {
+	baseURL string
+	token   string
+	client  *http.Client
+}
+
+// NewGraphQL creates a GraphQL client for the endpoint at baseURL. token is
+// the session token of a logged-in account. It is sent verbatim as the
+// Authorization header value, because the apps send the bare token rather than
+// a "Bearer" prefix. An empty token leaves the header off, which is enough for
+// the public data (players, stats, scores, league rosters and users).
+func NewGraphQL(baseURL, token string) *GraphQLClient {
+	return &GraphQLClient{
+		baseURL: strings.TrimRight(baseURL, "/"),
+		token:   strings.TrimSpace(token),
+		client:  telemetry.NewHTTPClient(30 * time.Second),
+	}
+}
+
+// Authorized reports whether a session token is configured. The
+// account-scoped queries and every mutation need one.
+func (c *GraphQLClient) Authorized() bool {
+	return c.token != ""
+}
+
+// GraphQLError is one entry of a GraphQL response's errors list.
+type GraphQLError struct {
+	Message string `json:"message"`
+	Code    string `json:"code,omitempty"`
+}
+
+// Error renders the message, prefixed with the server's code when it sent one.
+func (e GraphQLError) Error() string {
+	if e.Code == "" {
+		return e.Message
+	}
+	return e.Code + ": " + e.Message
+}
+
+// graphqlRequest is the JSON body of a GraphQL call.
+type graphqlRequest struct {
+	Query     string `json:"query"`
+	Variables any    `json:"variables,omitempty"`
+}
+
+// The structs below are the GraphQL variables of each document, serialized as
+// the request's "variables" object. Optional variables are pointers that are
+// omitted when unset so the server applies its own default.
+
+type transactionListVars struct {
+	LeagueID string  `json:"league_id"`
+	Leg      *int    `json:"leg,omitempty"`
+	Status   *string `json:"status,omitempty"`
+	Type     *string `json:"type,omitempty"`
+	RosterID *int    `json:"roster_id,omitempty"`
+	Limit    *int    `json:"limit,omitempty"`
+}
+
+type statListVars struct {
+	Category   string   `json:"category"`
+	OrderBy    string   `json:"order_by"`
+	Season     string   `json:"season"`
+	SeasonType string   `json:"season_type"`
+	Sport      string   `json:"sport"`
+	Positions  []string `json:"positions,omitempty"`
+}
+
+type weeklyStatListVars struct {
+	statListVars
+	Week int `json:"week"`
+}
+
+type playerStatsVars struct {
+	Category   string `json:"category"`
+	Season     string `json:"season"`
+	SeasonType string `json:"season_type"`
+	Sport      string `json:"sport"`
+	PlayerID   string `json:"player_id"`
+	Week       *int   `json:"week,omitempty"`
+}
+
+type scoreListVars struct {
+	Season     string  `json:"season"`
+	SeasonType string  `json:"season_type"`
+	Sport      string  `json:"sport"`
+	Week       *int    `json:"week,omitempty"`
+	GameID     *string `json:"game_id,omitempty"`
+}
+
+type leagueVars struct {
+	LeagueID string `json:"league_id"`
+}
+
+type sportVars struct {
+	Sport string `json:"sport"`
+}
+
+type createTransactionVars struct {
+	LeagueID string   `json:"league_id"`
+	Type     string   `json:"type"`
+	KAdds    []string `json:"k_adds,omitempty"`
+	VAdds    []int    `json:"v_adds,omitempty"`
+	KDrops   []string `json:"k_drops,omitempty"`
+	VDrops   []int    `json:"v_drops,omitempty"`
+}
+
+// TransactionOptions filters LeagueTransactions. Zero values are left out of
+// the request.
+type TransactionOptions struct {
+	Week     int    // the league leg; 0 leaves it to the server
+	Status   string // "complete", "pending", ...
+	Type     string // "free_agent", "waiver", "trade", ...
+	RosterID int    // 0 does not filter by roster
+	Limit    int    // 0 uses the server's default
+}
+
+// StatQuery parameterizes the player stat queries. Season and Sport must be
+// set; the rest fall back to the fantasy-relevant defaults.
+type StatQuery struct {
+	Sport      string
+	Season     string
+	SeasonType string   // "regular" when empty
+	Category   string   // "stat" when empty
+	OrderBy    string   // stat key a list is sorted by, descending; "pts_ppr" when empty
+	Positions  []string // restricts list queries to these positions
+	Week       int      // game rows from this week; 0 gives season totals
+	Limit      int      // most rows returned by the list queries; all rows when not positive
+}
+
+// PlayerStat is one row of a stat query. Without a week each row is a
+// player's season total (game_id "season"); with a week it is one game.
+// Team defenses appear with a "TEAM_" player id. JSON tags mirror Sleeper's
+// GraphQL keys.
+type PlayerStat struct {
+	PlayerID string         `json:"player_id"`
+	Team     *string        `json:"team"`
+	Opponent *string        `json:"opponent"`
+	GameID   *string        `json:"game_id"`
+	Week     *int           `json:"week"`
+	Date     *string        `json:"date"`
+	Category string         `json:"category"`
+	Stats    map[string]any `json:"stats"`
+	Player   map[string]any `json:"player"`
+}
+
+// GameScore is one row of the scores query. The teams, the score and the game
+// state are keys of the untyped metadata blob (home_team, away_team,
+// home_score_quarter1, ..., is_over, ...). JSON tags mirror Sleeper's keys.
+type GameScore struct {
+	GameID    string         `json:"game_id"`
+	Week      *int           `json:"week"`
+	Date      *string        `json:"date"`
+	Status    string         `json:"status"`
+	StartTime *EpochMs       `json:"start_time"`
+	Metadata  map[string]any `json:"metadata"`
+}
+
+// MyLeagues returns every league of the token's account, across seasons
+// and sports. my_leagues also takes sport, season and season_type arguments,
+// but Sleeper only acts on them when all three are given and then returns
+// nothing for unset ones, so they are not passed; each league carries its own
+// season, sport and status to filter by. It needs a token.
+func (c *GraphQLClient) MyLeagues(ctx context.Context) ([]League, error) {
+	if err := c.requireToken(); err != nil {
+		return nil, err
+	}
+	return collectList[League](ctx, c, docMyLeagues, nil, "leagues", 0)
+}
+
+// LeagueTransactions lists a league's transactions. It needs a token (the
+// REST client's GetLeagueTransactions is the token-free alternative for one
+// week).
+func (c *GraphQLClient) LeagueTransactions(
+	ctx context.Context,
+	leagueID string,
+	opts TransactionOptions,
+) ([]Transaction, error) {
+	if leagueID == "" {
+		return nil, errLeagueIDRequired
+	}
+	if err := c.requireToken(); err != nil {
+		return nil, err
+	}
+	return collectList[Transaction](ctx, c, docLeagueTransactions, transactionListVars{
+		LeagueID: leagueID,
+		Leg:      optInt(opts.Week),
+		Status:   optStr(opts.Status),
+		Type:     optStr(opts.Type),
+		RosterID: optInt(opts.RosterID),
+		Limit:    optInt(opts.Limit),
+	}, "transactions", 0)
+}
+
+// SeasonStats returns season totals for every player of a season, sorted by
+// StatQuery.OrderBy and cut to StatQuery.Limit rows.
+func (c *GraphQLClient) SeasonStats(ctx context.Context, q *StatQuery) ([]PlayerStat, error) {
+	return collectList[PlayerStat](ctx, c, docSeasonStats, q.listVars(), "stats", q.Limit)
+}
+
+// WeeklyStats returns the game rows of one week for every player, sorted by
+// StatQuery.OrderBy and cut to StatQuery.Limit rows.
+func (c *GraphQLClient) WeeklyStats(ctx context.Context, q *StatQuery) ([]PlayerStat, error) {
+	if q.Week <= 0 {
+		return nil, errWeekRequired
+	}
+	return collectList[PlayerStat](ctx, c, docWeeklyStats, weeklyStatListVars{
+		statListVars: q.listVars(),
+		Week:         q.Week,
+	}, "stats", q.Limit)
+}
+
+// PlayerStats returns one player's season totals, or the rows of a single
+// week when StatQuery.Week is set.
+func (c *GraphQLClient) PlayerStats(ctx context.Context, playerID string, q *StatQuery) ([]PlayerStat, error) {
+	if playerID == "" {
+		return nil, errPlayerIDRequired
+	}
+	return collectList[PlayerStat](ctx, c, docPlayerStats, playerStatsVars{
+		Category:   q.category(),
+		Season:     q.Season,
+		SeasonType: q.seasonType(),
+		Sport:      q.Sport,
+		PlayerID:   playerID,
+		Week:       optInt(q.Week),
+	}, "stats", 0)
+}
+
+// Scores returns the games of a week, or of one game when gameID is set.
+func (c *GraphQLClient) Scores(
+	ctx context.Context,
+	sport, season, seasonType string,
+	week int,
+	gameID string,
+) ([]GameScore, error) {
+	return collectList[GameScore](ctx, c, docScores, scoreListVars{
+		Season:     season,
+		SeasonType: seasonType,
+		Sport:      sport,
+		Week:       optInt(week),
+		GameID:     optStr(gameID),
+	}, "games", 0)
+}
+
+// SportInfo is the current season state of a sport. Week is nil when the
+// sport is between seasons.
+type SportInfo struct {
+	Season     string `json:"season"`
+	SeasonType string `json:"season_type"`
+	Week       *int   `json:"week"`
+}
+
+// SportInfo returns the current season state of a sport.
+func (c *GraphQLClient) SportInfo(ctx context.Context, sport string) (SportInfo, error) {
+	var info SportInfo
+	if err := c.runObject(ctx, docSportInfo, sportVars{Sport: sport}, "info", &info); err != nil {
+		return SportInfo{}, err
+	}
+	if info.Season == "" {
+		return SportInfo{}, fmt.Errorf("%w: %s", ErrGraphQLNoSeason, sport)
+	}
+	return info, nil
+}
+
+// MyRosterID returns the id of the roster the token's account owns in a
+// league. It needs a token.
+func (c *GraphQLClient) MyRosterID(ctx context.Context, leagueID string) (int, error) {
+	if leagueID == "" {
+		return 0, errLeagueIDRequired
+	}
+	if err := c.requireToken(); err != nil {
+		return 0, err
+	}
+	var me struct {
+		UserID string `json:"user_id"`
+	}
+	if err := c.runObject(ctx, docMe, nil, "me", &me); err != nil {
+		return 0, err
+	}
+	rosters, err := collectList[Roster](ctx, c, docRosterOwners, leagueVars{LeagueID: leagueID}, "rosters", 0)
+	if err != nil {
+		return 0, err
+	}
+	for i := range rosters {
+		if rosters[i].OwnerID != nil && string(*rosters[i].OwnerID) == me.UserID {
+			return int(rosters[i].RosterID), nil
+		}
+	}
+	return 0, fmt.Errorf("%w: %s", errRosterNotOwned, leagueID)
+}
+
+// CreateLeagueTransaction adds and drops players on a roster, the app's
+// "Add / Drop Player" action (a free-agent pickup is type "free_agent"). Each
+// map goes from a player id to the roster id that adds or drops it. It needs a
+// token. A failed request is never retried: after a timeout the outcome is
+// unknown rather than risked twice.
+func (c *GraphQLClient) CreateLeagueTransaction(
+	ctx context.Context,
+	leagueID, txnType string,
+	adds, drops map[string]int,
+) (Transaction, error) {
+	if leagueID == "" {
+		return Transaction{}, errLeagueIDRequired
+	}
+	if txnType == "" {
+		return Transaction{}, errTxnTypeRequired
+	}
+	if len(adds) == 0 && len(drops) == 0 {
+		return Transaction{}, errTxnEmpty
+	}
+	if err := c.requireToken(); err != nil {
+		return Transaction{}, err
+	}
+	vars := createTransactionVars{LeagueID: leagueID, Type: txnType}
+	vars.KAdds, vars.VAdds = keyedValues(adds)
+	vars.KDrops, vars.VDrops = keyedValues(drops)
+	var txn Transaction
+	err := c.runObject(ctx, docCreateTransaction, vars, "transaction", &txn)
+	return txn, err
+}
+
+// --- Request plumbing ---
+
+// requireToken fails an account-scoped operation up front when no token is
+// configured, so the caller gets a configuration error rather than an
+// authorization error from Sleeper.
+func (c *GraphQLClient) requireToken() error {
+	if c.token == "" {
+		return ErrGraphQLTokenMissing
+	}
+	return nil
+}
+
+// runList executes doc and streams the rows of list field alias to fn,
+// decoding at most rowLimit rows and skipping the rest (every row when rowLimit is not
+// positive). Every document here asks for one field, so any error in the
+// response fails the call.
+func (c *GraphQLClient) runList(
+	ctx context.Context,
+	doc string,
+	vars any,
+	alias string,
+	rowLimit int,
+	fn func(json.RawMessage) error,
+) error {
+	resp, err := c.post(ctx, doc, vars)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	gerrs, err := decodeDataField(resp.Body, alias, rowLimit, fn)
+	if err != nil {
+		return err
+	}
+	return graphqlErrors(gerrs)
+}
+
+// runObject executes doc and decodes object field alias into target. A null
+// field leaves target untouched.
+func (c *GraphQLClient) runObject(ctx context.Context, doc string, vars any, alias string, target any) error {
+	resp, err := c.post(ctx, doc, vars)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var envelope struct {
+		Data   map[string]json.RawMessage `json:"data"`
+		Errors []GraphQLError             `json:"errors"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
+		return fmt.Errorf("%w: %w", errGraphQLDecode, err)
+	}
+	if len(envelope.Errors) > 0 {
+		return graphqlErrors(envelope.Errors)
+	}
+	raw, ok := envelope.Data[alias]
+	if !ok || isJSONNull(raw) {
+		return nil
+	}
+	if err := json.Unmarshal(raw, target); err != nil {
+		return fmt.Errorf("%w: decode %s: %w", errGraphQLDecode, alias, err)
+	}
+	return nil
+}
+
+// collectList runs a list document and decodes each row into T.
+func collectList[T any](
+	ctx context.Context,
+	c *GraphQLClient,
+	doc string,
+	vars any,
+	alias string,
+	rowLimit int,
+) ([]T, error) {
+	out := make([]T, 0, listCapacity(rowLimit))
+	err := c.runList(ctx, doc, vars, alias, rowLimit, func(raw json.RawMessage) error {
+		var row T
+		if err := json.Unmarshal(raw, &row); err != nil {
+			return fmt.Errorf("%w: decode %s row: %w", errGraphQLDecode, alias, err)
+		}
+		out = append(out, row)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// post sends one GraphQL operation and returns the 200 response. The caller
+// closes the body.
+func (c *GraphQLClient) post(ctx context.Context, doc string, vars any) (*http.Response, error) {
+	payload, err := json.Marshal(graphqlRequest{Query: doc, Variables: vars})
+	if err != nil {
+		return nil, fmt.Errorf("marshal graphql request: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL, bytes.NewReader(payload))
+	if err != nil {
+		return nil, fmt.Errorf("create graphql request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", graphqlUserAgent)
+	if c.token != "" {
+		req.Header.Set("Authorization", c.token)
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("sleeper graphql request: %w", err)
+	}
+	if resp.StatusCode == http.StatusOK {
+		return resp, nil
+	}
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+	resp.Body.Close()
+	if readErr != nil {
+		body = []byte("(unable to read error body)")
+	}
+	return nil, fmt.Errorf("%w (%d): %s", errGraphQLHTTP, resp.StatusCode, body)
+}
+
+// graphqlErrors folds a response's errors list into one error, classifying a
+// rejected token so callers can test for it with errors.Is.
+func graphqlErrors(gerrs []GraphQLError) error {
+	if len(gerrs) == 0 {
+		return nil
+	}
+	messages := make([]string, 0, len(gerrs))
+	unauthorized := false
+	for _, gerr := range gerrs {
+		messages = append(messages, gerr.Error())
+		unauthorized = unauthorized || gerr.Code == graphqlCodeUnauthorized || gerr.Message == graphqlMsgTokenInvalid
+	}
+	if unauthorized {
+		return fmt.Errorf("%w: %s", ErrGraphQLUnauthorized, strings.Join(messages, "; "))
+	}
+	return fmt.Errorf("%w: %s", errGraphQLResponse, strings.Join(messages, "; "))
+}
+
+// --- Response decoding ---
+
+// decodeDataField decodes a GraphQL response from r and streams the rows of
+// data[alias] to fn: at most rowLimit rows are decoded and the rest skipped (all
+// rows when rowLimit is not positive). It returns the response's errors list; a
+// null data object or a null field simply yields no rows.
+func decodeDataField(
+	r io.Reader,
+	alias string,
+	rowLimit int,
+	fn func(json.RawMessage) error,
+) ([]GraphQLError, error) {
+	dec := json.NewDecoder(r)
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errGraphQLDecode, err)
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return nil, fmt.Errorf("%w: expected object, got %v", errGraphQLDecode, tok)
+	}
+	var gerrs []GraphQLError
+	for dec.More() {
+		key, err := objectKey(dec)
+		if err != nil {
+			return nil, err
+		}
+		switch key {
+		case responseKeyData:
+			if err := decodeDataObject(dec, alias, rowLimit, fn); err != nil {
+				return nil, err
+			}
+		case responseKeyErrors:
+			if err := dec.Decode(&gerrs); err != nil {
+				return nil, fmt.Errorf("%w: errors: %w", errGraphQLDecode, err)
+			}
+		default:
+			if err := skipValue(dec); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, fmt.Errorf("%w: %w", errGraphQLDecode, err)
+	}
+	return gerrs, nil
+}
+
+// decodeDataObject decodes the data object: the wanted field is streamed
+// through fn and every other key is skipped.
+func decodeDataObject(dec *json.Decoder, alias string, rowLimit int, fn func(json.RawMessage) error) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return fmt.Errorf("%w: %w", errGraphQLDecode, err)
+	}
+	if tok == nil { // "data": null
+		return nil
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return fmt.Errorf("%w: expected data object, got %v", errGraphQLDecode, tok)
+	}
+	found := false
+	for dec.More() {
+		key, err := objectKey(dec)
+		if err != nil {
+			return err
+		}
+		if !found && key == alias {
+			found = true
+			if err := decodeFieldList(dec, rowLimit, fn); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := skipValue(dec); err != nil {
+			return err
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return fmt.Errorf("%w: %w", errGraphQLDecode, err)
+	}
+	return nil
+}
+
+// decodeFieldList streams a list field value: the first rowLimit rows go to fn
+// (every row when rowLimit is not positive) and the rest are skipped. A null
+// value yields nothing.
+func decodeFieldList(dec *json.Decoder, rowLimit int, fn func(json.RawMessage) error) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return fmt.Errorf("%w: %w", errGraphQLDecode, err)
+	}
+	if tok == nil {
+		return nil
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '[' {
+		return fmt.Errorf("%w: expected list, got %v", errGraphQLDecode, tok)
+	}
+	decoded := 0
+	for dec.More() {
+		if rowLimit > 0 && decoded >= rowLimit {
+			if err := skipValue(dec); err != nil {
+				return err
+			}
+			continue
+		}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return fmt.Errorf("%w: %w", errGraphQLDecode, err)
+		}
+		if isJSONNull(raw) { // a row that errored is reported in "errors"
+			continue
+		}
+		if err := fn(raw); err != nil {
+			return err
+		}
+		decoded++
+	}
+	if _, err := dec.Token(); err != nil {
+		return fmt.Errorf("%w: %w", errGraphQLDecode, err)
+	}
+	return nil
+}
+
+// objectKey reads the next object key from dec.
+func objectKey(dec *json.Decoder) (string, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", errGraphQLDecode, err)
+	}
+	key, ok := tok.(string)
+	if !ok {
+		return "", fmt.Errorf("%w: expected object key, got %v", errGraphQLDecode, tok)
+	}
+	return key, nil
+}
+
+// skipValue discards the next complete JSON value in dec.
+func skipValue(dec *json.Decoder) error {
+	var skip json.RawMessage
+	if err := dec.Decode(&skip); err != nil {
+		return fmt.Errorf("%w: %w", errGraphQLDecode, err)
+	}
+	return nil
+}
+
+// isJSONNull reports whether raw is the JSON null literal.
+func isJSONNull(raw json.RawMessage) bool {
+	return string(bytes.TrimSpace(raw)) == jsonNull
+}
+
+// --- Argument helpers ---
+
+func optStr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+func optInt(i int) *int {
+	if i == 0 {
+		return nil
+	}
+	return &i
+}
+
+// keyedValues splits a player-id -> roster-id map into the parallel key and
+// value arrays the mutation takes, ordered by player id so the payload is
+// deterministic.
+func keyedValues(m map[string]int) ([]string, []int) {
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	values := make([]int, 0, len(keys))
+	for _, key := range keys {
+		values = append(values, m[key])
+	}
+	return keys, values
+}
+
+// listCapacity bounds the initial capacity of a collected list.
+func listCapacity(rowLimit int) int {
+	const capacity = 64
+	if rowLimit <= 0 || rowLimit > capacity {
+		return capacity
+	}
+	return rowLimit
+}
+
+// orDefault returns s, or def when s is empty.
+func orDefault(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
+}
+
+func (q *StatQuery) category() string {
+	return orDefault(q.Category, "stat")
+}
+
+func (q *StatQuery) seasonType() string {
+	return orDefault(q.SeasonType, "regular")
+}
+
+func (q *StatQuery) orderBy() string {
+	return orDefault(q.OrderBy, "pts_ppr")
+}
+
+// listVars normalizes the list-query variables.
+func (q *StatQuery) listVars() statListVars {
+	return statListVars{
+		Category:   q.category(),
+		OrderBy:    q.orderBy(),
+		Season:     q.Season,
+		SeasonType: q.seasonType(),
+		Sport:      q.Sport,
+		Positions:  q.Positions,
+	}
+}
