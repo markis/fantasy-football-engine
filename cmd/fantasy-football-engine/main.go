@@ -15,7 +15,6 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"ff-engine/internal/config"
-	"ff-engine/internal/corpus"
 	"ff-engine/internal/db"
 	"ff-engine/internal/embed"
 	"ff-engine/internal/health"
@@ -136,11 +135,6 @@ func run() int {
 	leaguemateAssessor := ffsync.NewLeaguemateAssessor(pool, llmClient)
 	teamAssessor := ffsync.NewTeamAssessor(pool, sleeperClient)
 
-	// Initialize corpus publisher
-	common := corpus.New(pool, sleeperClient, cfg.Corpus.RepoDir)
-	common.SetGitIdentity(cfg.Corpus.AuthorName, cfg.Corpus.AuthorEmail, cfg.Corpus.GitPAT)
-	publisher := corpus.NewPublisher(common)
-
 	// Initialize query service
 	queryService := query.New(pool, embedClient, sleeperClient)
 
@@ -159,8 +153,7 @@ func run() int {
 	registerSteps(sched, cfg, rssFetcher, bodyFetcher, chunker, enricher, embedder, dedupChecker,
 		clusterer, factExtractor, storyGenerator, fpNewsFetcher,
 		playerSyncer, rankingsSyncer, fcSyncer, fpInjuriesSyncer, fpRankingsSyncer,
-		leaguemateSyncer, tradesSyncer, leaguemateAssessor, teamAssessor,
-		publisher)
+		leaguemateSyncer, tradesSyncer, leaguemateAssessor, teamAssessor)
 
 	// Set pipeline trigger for MCP
 	mcpServer.SetTrigger(func(ctx context.Context, step string) error {
@@ -249,7 +242,6 @@ func registerSteps(
 	tradesSyncer *ffsync.LeaguemateTradesSyncer,
 	leaguemateAssessor *ffsync.LeaguemateAssessor,
 	teamAssessor *ffsync.TeamAssessor,
-	publisher *corpus.Publisher,
 ) {
 	// Pipeline: fetch RSS. Sources are independent, so fetch them
 	// concurrently (bounded) instead of one at a time; each worker logs its
@@ -412,16 +404,6 @@ func registerSteps(
 		return err
 	})
 
-	// Corpus: publish
-	sched.RegisterStep("corpus.publish", func(ctx context.Context, job config.JobConfig) error {
-		mode := job.Mode
-		if mode == "" {
-			mode = "daily"
-		}
-		_, err := publisher.Publish(ctx, mode, false)
-		return err
-	})
-
 	// Combined step: chunk+embed + dedup + enrich + cluster (cron #5).
 	// Order matters: dedup and enrich both claim work from the same
 	// `quality_score IS NULL` queue, so dedup must run first — otherwise
@@ -451,13 +433,6 @@ func registerSteps(
 		_, errChunk := chunker.ChunkBatch(ctx, limit)
 		_, errEmbed := embedder.EmbedChunkBatch(ctx, limit*5)
 		return errors.Join(errChunk, errEmbed)
-	})
-
-	// Combined step: assess_teams + publish weekly (cron #19)
-	sched.RegisterStep("sync.assess_teams_publish_weekly", func(ctx context.Context, _ config.JobConfig) error {
-		_, errAssess := teamAssessor.Assess(ctx)
-		_, errPublish := publisher.Publish(ctx, "weekly", false)
-		return errors.Join(errAssess, errPublish)
 	})
 }
 

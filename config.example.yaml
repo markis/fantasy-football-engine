@@ -53,14 +53,6 @@ fantasyPros:
   apiKeySecret: "football/fantasypros-api"
   cookieSecret: "football/fantasypros-cookies"
 
-corpus:
-  repoDir: "/data/corpus"
-  gitUrl: "https://github.com/markis/fantasy-football-corpus"
-  gitPat: ""                 # from env FF_GITHUB_PAT or docker secret fantasy-github-pat
-  gitPatSecret: "fantasy-github-pat"  # docker secret name; gitPat is read from this file when gitPat is empty
-  authorName: "Markis Taylor"
-  authorEmail: "m@rkis.net"
-
 telemetry:
   oTelEndpoint: "http://otel-collector:4318"  # use http:// or grpc:// scheme
   protocol: "http"                              # "http" or "grpc"
@@ -97,10 +89,6 @@ scheduler:
       schedule: "0 41 * * * *"      # :41 UTC hourly
       step: "pipeline.stories"
       limit: 10
-    - name: "publish_daily"
-      schedule: "0 45 * * * *"      # :45 UTC hourly
-      step: "corpus.publish"
-      mode: "daily"
     - name: "fp_expert_notes"
       schedule: "0 0 */6 * * *"     # every 6h ET
       step: "pipeline.fetch_fp_news"
@@ -136,11 +124,3 @@ scheduler:
     - name: "assess_teams"
       schedule: "0 0 7 * * 0"       # Sun 7am ET
       step: "sync.assess_teams"
-    - name: "publish_weekly"
-      schedule: "0 5 8 * * 0"       # Sun 8:05am ET
-      step: "sync.assess_teams_publish_weekly"
-      mode: "weekly"
-    - name: "publish_monthly"
-      schedule: "0 30 2 1 * *"      # 1st of month 2:30am ET
-      step: "corpus.publish"
-      mode: "monthly"
