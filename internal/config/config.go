@@ -32,7 +32,6 @@ type Config struct {
 	Sources     []SourceConfig     `yaml:"sources"`
 	Evergreen   []EvergreenPattern `yaml:"evergreen"`
 	FantasyPros FantasyProsConfig  `yaml:"fantasyPros"`
-	Corpus      CorpusConfig       `yaml:"corpus"`
 	Telemetry   TelemetryConfig    `yaml:"telemetry"`
 	Scheduler   SchedulerConfig    `yaml:"scheduler"`
 }
@@ -91,15 +90,6 @@ type EvergreenPattern struct {
 type FantasyProsConfig struct {
 	APIKeySecret string `default:"fantasypros-api"     yaml:"apiKeySecret"`
 	CookieSecret string `default:"fantasypros-cookies" yaml:"cookieSecret"`
-}
-
-type CorpusConfig struct {
-	RepoDir      string `yaml:"repoDir"`
-	GitURL       string `default:"https://github.com/markis/fantasy-football-corpus" yaml:"gitUrl"`
-	GitPAT       string `yaml:"gitPat"`
-	GitPATSecret string `default:"fantasy-github-pat"                                yaml:"gitPatSecret"`
-	AuthorName   string `default:"Markis Taylor"                                     yaml:"authorName"`
-	AuthorEmail  string `default:"m@rkis.net"                                        yaml:"authorEmail"`
 }
 
 type TelemetryConfig struct {
@@ -166,20 +156,6 @@ func (c *Config) resolveSecrets() {
 		}
 	}
 	c.LLM.APIKey = expandEnv(c.LLM.APIKey)
-
-	// Corpus Git PAT: env FF_GITHUB_PAT, or docker secret <gitPatSecret>
-	if c.Corpus.GitPAT == "" {
-		c.Corpus.GitPAT = os.Getenv("FF_GITHUB_PAT")
-	}
-	if c.Corpus.GitPAT == "" {
-		key, err := readSecret(c.Corpus.GitPATSecret)
-		if err != nil {
-			slog.Warn("Git PAT not found", "secret", c.Corpus.GitPATSecret, "err", err)
-		} else {
-			c.Corpus.GitPAT = key
-		}
-	}
-	c.Corpus.GitPAT = expandEnv(c.Corpus.GitPAT)
 }
 
 // expandEnv replaces ${VAR} with the environment variable value.
