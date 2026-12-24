@@ -7,6 +7,11 @@ import (
 	"testing"
 )
 
+// stateChangingTools are the tools that change something. They must declare
+// readOnlyHint false and all others true: clients may run a tool that declares
+// true without asking, and mcpReadOnly keeps it available.
+var stateChangingTools = []string{"sleeper_create_transaction"}
+
 func listedToolNames(t *testing.T, s *Server) []string {
 	t.Helper()
 	result, ok := postMCP(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)["result"].(map[string]any)
@@ -35,7 +40,7 @@ func listedToolNames(t *testing.T, s *Server) []string {
 func TestReadOnly_HidesOnlyTheToolsThatChangeSomething(t *testing.T) {
 	s := newTestServer(t)
 	want := slices.DeleteFunc(listedToolNames(t, s), func(name string) bool {
-		return name == "sleeper_create_transaction"
+		return slices.Contains(stateChangingTools, name)
 	})
 
 	s.SetReadOnly()
@@ -94,9 +99,10 @@ func TestRegisteredToolsDeclareReadOnlyHint(t *testing.T) {
 		tool, _ := entry.(map[string]any)
 		name, _ := tool["name"].(string)
 		ann, _ := tool["annotations"].(map[string]any)
-		want := name != "sleeper_create_transaction"
+		want := !slices.Contains(stateChangingTools, name)
 		if got, has := ann[readOnlyHint].(bool); !has || got != want {
-			t.Errorf("%s: annotations.%s = %v (present=%v), want %v", name, readOnlyHint, ann[readOnlyHint], has, want)
+			t.Errorf("%s: annotations.%s = %v (present=%v), want %v; a tool that changes something needs false and an entry in stateChangingTools",
+				name, readOnlyHint, ann[readOnlyHint], has, want)
 		}
 	}
 }
