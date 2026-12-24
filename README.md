@@ -193,6 +193,10 @@ secrets as the daemon:
 docker compose run --rm ff-engine backfill-trades -config /config/config.yaml
 ```
 
+If Sleeper stalls or limits the requests, the run waits, for about 10 minutes in
+all. It ends with an error if a week could not be read or a trade could not be
+stored. Run it again then; trades that are already stored stay as they are.
+
 After about 80 seconds Docker marks this container unhealthy, because the image's
 health check expects the daemon. That is harmless unless something on the host
 restarts unhealthy containers, which makes the run start over. If you use

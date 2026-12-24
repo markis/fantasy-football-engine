@@ -209,7 +209,8 @@ func (c *Client) get(ctx context.Context, path string, target any) error {
 	// With the generation in the key, no caller joins a fetch that started before
 	// the last invalidation.
 	gen := c.generation()
-	key := fmt.Sprintf("%d %s", gen, path)
+	// A patient fetch can go on for minutes, so only patient callers join it.
+	key := fmt.Sprintf("%d %t %s", gen, telemetry.IsPatient(ctx), path)
 	fetchCtx := context.WithoutCancel(ctx)
 	ch := c.flight.DoChan(key, func() (any, error) {
 		if raw, ok := c.getCache(path); ok {
