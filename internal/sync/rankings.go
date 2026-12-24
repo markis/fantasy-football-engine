@@ -125,8 +125,8 @@ type RankingsSyncResult struct {
 	Status         string `json:"status"`
 }
 
-// NormalizeRankingsTarget ensures an unset source/market pair (e.g. from a
-// manual trigger_pipeline("sync.rankings") call) defaults to Dynasty Daddy
+// NormalizeRankingsTarget ensures an unset source/market pair (a job
+// that names neither) defaults to Dynasty Daddy
 // market 14 instead of writing KeepTradeCut market 0 under "Dynasty Daddy".
 func NormalizeRankingsTarget(market int, source string) (int, string) {
 	if source == "" {

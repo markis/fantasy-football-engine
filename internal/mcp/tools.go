@@ -1,6 +1,9 @@
 package mcp
 
 const (
+	// readOnlyHint is the MCP annotation that tells whether a tool changes nothing.
+	readOnlyHint = "readOnlyHint"
+
 	schemaTypeObject  = "object"
 	schemaProperties  = "properties"
 	schemaType        = "type"
@@ -27,7 +30,6 @@ const (
 	paramLeagueID     = "league_id"
 	paramUserID       = "user_id"
 	paramWeek         = "week"
-	paramStep         = "step"
 	paramQuery        = "query"
 	paramPlayerID     = "player_id"
 	paramLimit        = "limit"

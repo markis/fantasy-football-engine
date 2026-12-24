@@ -174,6 +174,9 @@ func run(args []string) int {
 	mcpServer.SetHealthChecker(healthChecker)
 	mcpServer.SetAuthToken(cfg.Server.MCPAuthToken)
 	mcpServer.SetAllowedOrigins(cfg.Server.MCPAllowedOrigins)
+	if cfg.Server.MCPReadOnly {
+		mcpServer.SetReadOnly()
+	}
 
 	// Initialize scheduler
 	sched, err := scheduler.New(cfg.Scheduler.Timezone)
@@ -187,13 +190,6 @@ func run(args []string) int {
 		clusterer, factExtractor, storyGenerator, fpNewsFetcher,
 		playerSyncer, rankingsSyncer, fcSyncer, fpInjuriesSyncer, fpRankingsSyncer,
 		leaguemateSyncer, tradesSyncer, leaguemateAssessor, teamAssessor)
-
-	// Set pipeline trigger for MCP
-	mcpServer.SetTrigger(func(ctx context.Context, step string) error {
-		job := config.JobConfig{Step: step, Name: "manual:" + step}
-		nameRanking(&job)
-		return sched.TriggerStep(ctx, step, &job)
-	})
 
 	// Register cron jobs from config
 	for i := range cfg.Scheduler.Jobs {
@@ -224,7 +220,7 @@ func run(args []string) int {
 
 // nameRanking fills in the ranking that a sync.rankings job without a source or
 // market works on. The scheduler can then tell whether two of these jobs do the
-// same work; without them it would let a manual run block the sync of every ranking.
+// same work; without them it would let such a job block the sync of every ranking.
 func nameRanking(job *config.JobConfig) {
 	if job.Step == "sync.rankings" {
 		job.Market, job.Source = ffsync.NormalizeRankingsTarget(job.Market, job.Source)
@@ -287,9 +283,8 @@ func serveAndWait(
 
 	// Stop the scheduler while MCP drains, not after it: one slow request would
 	// otherwise keep cron starting new jobs, and leave running ones uncanceled,
-	// for the whole drain. TriggerStep refuses new steps once Stop has begun, so
-	// a request that is still draining can't start one. The caller closes the
-	// database pool after this, so wait for both.
+	// for the whole drain. The caller closes the database pool after this, so
+	// wait for both.
 	var schedStop sync.WaitGroup
 	schedStop.Go(sched.Stop)
 
@@ -299,8 +294,7 @@ func serveAndWait(
 	}
 	mcpCancel()
 
-	// Stop has canceled the in-flight jobs; wait for the cron and TriggerStep
-	// goroutines to unwind.
+	// Stop has canceled the in-flight jobs; wait for them to unwind.
 	schedStop.Wait()
 
 	if metricsServer != nil {
@@ -452,7 +446,7 @@ func registerSteps(
 		return err
 	})
 
-	// Sync: rankings (RankingsSyncer.Sync defaults an unset manual trigger
+	// Sync: rankings (RankingsSyncer.Sync defaults an unset
 	// pair (0, "") to Dynasty Daddy market 14 rather than KTC market 0).
 	sched.RegisterStep("sync.rankings", func(ctx context.Context, job config.JobConfig) error {
 		_, err := rankingsSyncer.Sync(ctx, job.Market, job.Source)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"strings"
@@ -28,10 +29,10 @@ type Server struct {
 	tools          map[string]Tool
 	mu             sync.RWMutex
 	defaultUserID  string
-	trigger        func(ctx context.Context, step string) error
 	checker        *health.Checker
 	authToken      string
 	allowedOrigins []string
+	readOnly       bool
 	srvMu          sync.Mutex
 	httpServer     *http.Server
 	stopped        bool
@@ -49,6 +50,12 @@ type Tool struct {
 	InputSchema map[string]any
 	Annotations map[string]any
 	Handler     func(ctx context.Context, args map[string]any) (any, error)
+}
+
+// changesState reports whether the tool is annotated as not read-only.
+func (t *Tool) changesState() bool {
+	readOnly, ok := t.Annotations[readOnlyHint].(bool)
+	return ok && !readOnly
 }
 
 // New creates a new MCP server.
@@ -71,11 +78,6 @@ func New(addr string, queryService *query.Service) *Server {
 func (s *Server) SetDefaultUserID(userID string) {
 	s.defaultUserID = userID
 	s.registerTeamTools()
-}
-
-// SetTrigger sets the pipeline trigger function (for trigger_pipeline tool).
-func (s *Server) SetTrigger(fn func(ctx context.Context, step string) error) {
-	s.trigger = fn
 }
 
 // SetHealthChecker sets the readiness checker exposed at GET /readyz. When
@@ -112,6 +114,15 @@ func (s *Server) SetAllowedOrigins(origins []string) {
 	s.mu.Unlock()
 }
 
+// SetReadOnly removes every tool that is annotated as changing something, so
+// that it is neither listed nor callable.
+func (s *Server) SetReadOnly() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.readOnly = true
+	maps.DeleteFunc(s.tools, func(_ string, tool Tool) bool { return tool.changesState() })
+}
+
 // registerTools registers all MCP tools.
 func (s *Server) registerTools() {
 	s.registerNewsTools()
@@ -119,14 +130,16 @@ func (s *Server) registerTools() {
 	s.registerTeamTools()
 	s.registerLeagueTools()
 	s.registerLeaguemateTools()
-	s.registerPipelineTools()
 	s.registerSleeperGraphQLTools()
 }
 
 func (s *Server) registerTool(tool Tool) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.readOnly && tool.changesState() {
+		return
+	}
 	s.tools[tool.Name] = tool
-	s.mu.Unlock()
 }
 
 func (s *Server) newHTTPServer() *http.Server {
