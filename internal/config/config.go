@@ -107,7 +107,7 @@ type SleeperConfig struct {
 type LeagueConfig struct {
 	ID     string `yaml:"id"`
 	Name   string `yaml:"name"`
-	NumQbs int    `yaml:"numQbs"` // 2 for superflex; only the team assessment uses it, without a market
+	NumQbs int    `yaml:"numQbs"` // 2 for superflex, for values that do not come from the market
 	Market *int   `yaml:"market"` // FantasyCalc market; without one, Dynasty Daddy values apply
 	Type   string `yaml:"type"`   // "dynasty" (default) or "redraft", which gets no team assessment
 }

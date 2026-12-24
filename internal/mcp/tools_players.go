@@ -98,14 +98,14 @@ func (s *Server) registerPlayerTools() {
 				paramLeagueID:  map[string]any{schemaType: schemaTypeString},
 				paramPosition:  map[string]any{schemaType: schemaTypeString, schemaDescription: descPosition},
 				paramLimit:     map[string]any{schemaType: schemaTypeInteger, schemaDefault: 15},
-				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDefault: false, schemaDescription: descLeagueSuperflex},
+				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDescription: descLeagueSuperflex},
 			},
 			schemaRequired: []string{paramLeagueID},
 		},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			leagueID := getStr(args, paramLeagueID)
 			limit := getInt(args, "limit", 15)
-			superflex := getBool(args, paramSuperflex)
+			superflex := optionalBool(args, paramSuperflex)
 			return s.query.GetFreeAgents(ctx, leagueID, positionArg(args), limit, superflex)
 		},
 	})

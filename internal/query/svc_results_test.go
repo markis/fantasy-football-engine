@@ -196,7 +196,7 @@ func TestServiceFreeAgentResults(t *testing.T) {
 	})
 	position := "WR"
 	got, err := newSvcWireService(t, wire, `[{"roster_id":1,"players":["1"],"taxi":["2"],"reserve":["3"]}]`).
-		GetFreeAgents(context.Background(), svcLeagueWithoutMarket, &position, 2, true)
+		GetFreeAgents(context.Background(), svcLeagueWithoutMarket, &position, 2, new(true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +233,8 @@ func TestServiceEvaluateTradeTotals(t *testing.T) {
 		{"Hall", "Allen", -600, "good deal for you"},
 		{"Allen", "Nabers", 500, "fair"},
 	} {
-		got, err := service.EvaluateTrade(context.Background(), []string{" " + tt.give + " ", ""}, []string{tt.get}, svcLeagueWithMarket, true)
+		give := []string{" " + tt.give + " ", ""}
+		got, err := service.EvaluateTrade(context.Background(), give, []string{tt.get}, svcLeagueWithMarket, new(true))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -246,7 +247,7 @@ func TestServiceEvaluateTradeTotals(t *testing.T) {
 		t.Errorf("values from %q, want FantasyCalc market 1", args)
 	}
 
-	got, err := service.EvaluateTrade(context.Background(), []string{"Nobody"}, []string{"Hall"}, svcLeagueWithoutMarket, false)
+	got, err := service.EvaluateTrade(context.Background(), []string{"Nobody"}, []string{"Hall"}, svcLeagueWithoutMarket, new(false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +270,7 @@ func TestServiceEvaluateRosterResults(t *testing.T) {
 		}
 	})
 	service := newSvcWireService(t, wire, rosters)
-	got, err := service.EvaluateRoster(context.Background(), svcLeagueWithMarket, "me", false)
+	got, err := service.EvaluateRoster(context.Background(), svcLeagueWithMarket, "me", new(false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +287,8 @@ func TestServiceEvaluateRosterResults(t *testing.T) {
 		t.Errorf("arguments = %q, want the league's market and only the user's players", args)
 	}
 
-	if _, err := service.EvaluateRoster(context.Background(), svcLeagueWithMarket, "stranger", false); !errors.Is(err, errRosterNotFound) {
+	_, err = service.EvaluateRoster(context.Background(), svcLeagueWithMarket, "stranger", new(false))
+	if !errors.Is(err, errRosterNotFound) {
 		t.Errorf("err = %v, want errRosterNotFound", err)
 	}
 }
@@ -295,10 +297,10 @@ func TestServiceEvaluateRosterResults(t *testing.T) {
 func TestServiceRosterToolsReportSleeperFailure(t *testing.T) {
 	wire := newSvcWireDB(t, func(svcWireStmt) svcWireReply { return svcWireReply{} })
 	service := newSvcWireService(t, wire, `"unexpected"`)
-	if got, err := service.GetFreeAgents(context.Background(), "1", nil, 0, false); err == nil {
+	if got, err := service.GetFreeAgents(context.Background(), "1", nil, 0, new(false)); err == nil {
 		t.Errorf("GetFreeAgents = %v without an error", got)
 	}
-	if got, err := service.EvaluateRoster(context.Background(), "1", "me", false); err == nil {
+	if got, err := service.EvaluateRoster(context.Background(), "1", "me", new(false)); err == nil {
 		t.Errorf("EvaluateRoster = %v without an error", got)
 	}
 	if n := len(wire.statements("")); n != 0 {

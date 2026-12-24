@@ -121,6 +121,10 @@ func TestToolDispatch_Database(t *testing.T) {
 			nil,
 		},
 		{"get_free_agents", `{"league_id":"L1"}`, []string{"r.trade_value"}, []string{"p.position =", "sf_"}},
+		// Leaving the flag out is not the same as false.
+		{"get_free_agents", `{"league_id":"SF"}`, []string{"r.sf_trade_value"}, nil},
+		{"get_free_agents", `{"league_id":"SF","superflex":false}`, []string{"r.trade_value"}, []string{"sf_"}},
+		{"evaluate_trade", `{"give":["allen"],"get":[],"league_id":"SF"}`, []string{"r.sf_trade_value"}, nil},
 		{"get_free_agents", `{"league_id":"L1","position":"TE","superflex":true}`, []string{"p.position = TE", "r.sf_trade_value"}, nil},
 		{"player_trade_value", `{"player_id":"4046"}`, []string{"4046", "LIMIT 12 "}, nil},
 		{"player_trade_value", `{"player_id":"4046","limit":2}`, []string{"4046", "LIMIT 2 "}, nil},

@@ -2,6 +2,8 @@
 // and GraphQL API.
 package sleeper
 
+import "strings"
+
 // --- User / League / Roster (league-level objects) ---
 
 // User models one entry from /league/<id>/users (and the /user/<id> object).
@@ -47,6 +49,18 @@ type League struct {
 	DraftID          *FlexString    `json:"draft_id"`
 	Avatar           *FlexString    `json:"avatar"`
 	PreviousLeagueID *FlexString    `json:"previous_league_id"`
+}
+
+// StartsTwoQuarterbacks reports whether a lineup of the league can hold two
+// quarterbacks, in a superflex slot or in two slots of their own.
+func (l *League) StartsTwoQuarterbacks() bool {
+	slots := 0
+	for _, position := range l.RosterPositions {
+		if strings.EqualFold(position, "QB") || strings.EqualFold(position, "SUPER_FLEX") {
+			slots++
+		}
+	}
+	return slots >= 2
 }
 
 // Roster models one entry from /league/<id>/rosters. It is decoded directly

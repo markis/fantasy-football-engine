@@ -189,6 +189,14 @@ func getBool(m map[string]any, key string) bool {
 	}
 }
 
+// optionalBool returns a boolean argument, or nil if the call leaves it out.
+func optionalBool(m map[string]any, key string) *bool {
+	if v, ok := m[key].(bool); ok {
+		return &v
+	}
+	return nil
+}
+
 func toInt(v any) int {
 	switch val := v.(type) {
 	case float64:
