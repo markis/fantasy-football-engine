@@ -115,5 +115,9 @@ does not duplicate trades: a trade is stored once per transaction.
 ## In-place upgrade
 
 The daemon supports an **in-place upgrade**: point it at the existing `ff-pg`
-data directory and it detects the existing schema, marks all migrations as
-applied, and continues from where the prior pipeline left off. No data loss.
+data directory and it detects which pre-tracking migrations are already present,
+marks them as applied, and runs any pending migrations. Two of those drop data
+that the daemon does not use: the article-level embeddings
+(`news_item.embedding`; search uses per-chunk embeddings, which the pipeline
+builds for articles with stored HTML) and the `fp_note_check` table. Back up the
+data directory first if you may go back to the old pipeline.
