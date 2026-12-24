@@ -6,7 +6,7 @@ and exposes it as an MCP server.
 ## Overview
 
 - **Standalone daemon** — no dependency on zeroclaw's scheduler or skill system
-- **Internal cron scheduler** — runs 20 pipeline jobs autonomously
+- **Internal cron scheduler** — runs 17 pipeline and sync jobs autonomously
 - **MCP server** — exposes ~15 query/interaction tools over Streamable HTTP
 - **Single binary** — no self-heal scripts
 
@@ -24,10 +24,26 @@ fantasy-football-engine (Go daemon)
 
 ## Quick start
 
-1. Copy `config.example.yaml` to `config.yaml` and adjust
-2. Set environment variables: `FF_PG_PASSWORD`, `LLM_API_KEY`
+1. Copy `config.example.yaml` to `config.yaml` and adjust. `compose.yml` starts
+   only Postgres and the daemon, so point `llm.url` and `embeddings.url` at
+   servers the container can reach. Containers on an existing `homelab-shared`
+   network resolve by name once you uncomment `external: true` in `compose.yml`
+2. Put `FF_PG_PASSWORD=<password>` in `.env`, and create `./secrets/llm-api-key`
+   and `./secrets/fantasypros-api`
 3. `docker compose up -d`
 4. Connect an MCP client to `http://localhost:3102/mcp`
+
+About step 2:
+
+- `FF_PG_PASSWORD` becomes part of a URL, so use only letters and digits, for
+  example from `openssl rand -hex 24`. Postgres only uses it to create the
+  database; for an existing one, set its current password.
+- Both secret files must exist, but can be empty. Without a FantasyPros key only
+  the FantasyPros jobs fail, and `LLM_API_KEY` in `.env` takes precedence over
+  its file.
+- The container runs as uid 65532, which must be able to read `config.yaml` and
+  the secret files. To keep the keys private, restrict the directory
+  (`chmod 700 secrets`), not the files.
 
 ## MCP tools
 
@@ -74,15 +90,18 @@ These use the GraphQL API behind the Sleeper apps (`sleeper.graphqlUrl`).
 
 ## Configuration
 
-See `config.example.yaml` for all options. Secrets can be provided via
-environment variables or `pass` (the password store).
+See `config.example.yaml` for all options. The database password comes from the
+environment, through `${FF_PG_PASSWORD}` in `database.dsn`. The other secrets
+are files in `/run/secrets` (or the directory set in `FF_SECRETS_DIR`), named by
+`llm.apiKeySecret`, `fantasyPros.apiKeySecret` and `sleeper.tokenSecret`. If
+`LLM_API_KEY` is set, it is used instead of the LLM key file.
 
 The Sleeper GraphQL token is optional. Stats and scores work without it;
 the league, transaction and roster tools need a session token for your
 account. Copy the `authorization` header value from a logged-in Sleeper
 browser session into the secret file named by `sleeper.tokenSecret`
-(`secrets/sleeper-token` by default), and list that secret in `compose.yml`
-when running under compose.
+(`secrets/sleeper-token` by default), and uncomment `sleeper-token` in
+`compose.yml` when running under compose.
 
 ## Development
 
@@ -106,8 +125,13 @@ season so far, wherever the daemon runs, with the same image, config and
 secrets as the daemon:
 
 ```bash
-docker compose run --rm ff-engine backfill-trades -config /data/config.yaml
+docker compose run --rm ff-engine backfill-trades -config /config/config.yaml
 ```
+
+After about 80 seconds Docker marks this container unhealthy, because the image's
+health check expects the daemon. That is harmless unless something on the host
+restarts unhealthy containers, which makes the run start over. If you use
+autoheal, prevent that with `docker compose run --rm --label autoheal=False ...`.
 
 `-weeks N` limits the run to the most recent `N` weeks. Scanning a week again
 does not duplicate trades: a trade is stored once per transaction.
