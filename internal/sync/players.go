@@ -2,12 +2,10 @@ package sync
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
-	"time"
 
 	"ff-engine/internal/db"
 	"ff-engine/internal/sleeper"
@@ -100,16 +98,8 @@ func projectPlayer(pid string, p *sleeper.Player) []any {
 		active = false
 	}
 
-	// news_updated is an epoch-ms number or null; convert to a timestamp.
-	newsUpdated := p.NewsUpdated
-	switch x := newsUpdated.(type) {
-	case float64:
-		newsUpdated = time.UnixMilli(int64(x)).UTC()
-	case json.Number:
-		if n, err := x.Int64(); err == nil {
-			newsUpdated = time.UnixMilli(n).UTC()
-		}
-	}
+	// news_updated is an epoch-ms number or null; convert to a timestamp or nil.
+	newsUpdated := coerceNewsUpdated(p.NewsUpdated)
 
 	fantasyPositions := p.FantasyPositions
 	if fantasyPositions == nil {
@@ -131,15 +121,15 @@ func projectPlayer(pid string, p *sleeper.Player) []any {
 		p.InjuryStatus,
 		p.InjuryBodyPart,
 		p.InjuryNotes,
-		p.InjuryStartDate,
+		coerceDatePtr(p.InjuryStartDate),
 		p.Age,
 		p.YearsExp,
-		p.BirthDate,
+		coerceDatePtr(p.BirthDate),
 		p.Height,
 		p.Weight,
 		p.College,
 		p.Number,
-		p.DepthChartPosition, // int or string; pgx coerces to TEXT
+		coerceTextPtr(p.DepthChartPosition),
 		p.DepthChartOrder,
 		p.PracticeParticipation,
 		p.PracticeDescription,
