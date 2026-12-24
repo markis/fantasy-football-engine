@@ -10,7 +10,7 @@ server:
 
 database:
   dsn: "postgres://fantasy:${FF_PG_PASSWORD}@ff-pg:5432/fantasy_football?sslmode=disable"
-  # or from env: postgres://fantasy:${FF_PG_PASSWORD}@ff-pg:5432/fantasy_football?sslmode=disable
+  # FF_PG_PASSWORD goes into this URL as is, so use only letters and digits in it.
 
 embeddings:
   provider: "llama-server"   # "llama-server" (HTTP) | "candle" (future)
@@ -24,11 +24,11 @@ llm:
   #   "ollama-cloud"   (default) Ollama native /api/chat
   #   "agentgateway"   OpenAI-compatible /v1/chat/completions (model = alias)
   #   "openai"         same wire format as agentgateway
-  provider: "agentgateway"
-  url: "http://agentgateway.default.svc.cluster.local"  # base URL, protocol path is appended
-  model: "agent-default"
+  provider: "ollama-cloud"
+  url: "https://ollama.com"  # base URL, protocol path is appended
+  model: "minimax-m3"
   apiKey: ""                 # from env LLM_API_KEY or the docker secret named by apiKeySecret
-  apiKeySecret: "gateway-api-key"  # file name under /run/secrets (or FF_SECRETS_DIR)
+  apiKeySecret: "llm-api-key"  # file name under /run/secrets (or FF_SECRETS_DIR)
   timeoutSecs: 300
   maxConcurrency: 4          # gate fan-out
 
@@ -56,13 +56,20 @@ sources:
   - name: "4for4"
     url: "https://www.4for4.com/rss.xml"
 
+# Evergreen articles that are republished with a fresh date but a stale body.
+# Items whose URL contains a pattern are stored, but never shown as news.
+evergreen:
+  - pattern: "cbssports.com/nfl/news/nfl-training-camp-injuries-tracker"
+    reason: "training-camp injury tracker: old injuries under a refreshed date"
+  - pattern: "cbssports.com/nfl/news/nfl-injury-report"
+    reason: "rolling season injury report"
+
 fantasyPros:
-  apiKeySecret: "football/fantasypros-api"
-  cookieSecret: "football/fantasypros-cookies"
+  apiKeySecret: "fantasypros-api"  # file name under /run/secrets (or FF_SECRETS_DIR)
 
 telemetry:
-  oTelEndpoint: "http://otel-collector:4318"  # use http:// or grpc:// scheme
-  protocol: "http"                              # "http" or "grpc"
+  oTelEndpoint: "grpc://otel-collector:4317"  # use http:// (port 4318) or grpc:// scheme
+  protocol: "grpc"                              # "http" or "grpc"
   serviceName: "fantasy-football-engine"
   metricsAddr: ":3101"        # Prometheus scrape endpoint (optional)
   env: "production"
@@ -72,10 +79,10 @@ scheduler:
   timezone: "America/New_York"
   jobs:
     - name: "fetch_rss"
-      schedule: "0 2 * * * *"       # :02 UTC hourly
+      schedule: "0 2 * * * *"       # :02 ET hourly
       step: "pipeline.fetch"
     - name: "fetch_bodies"
-      schedule: "0 27,57 * * * *"   # :27/:57 UTC hourly
+      schedule: "0 27,57 * * * *"   # :27/:57 ET hourly
       step: "pipeline.fetch_bodies"
       limit: 20
     - name: "fp_news"
@@ -85,20 +92,21 @@ scheduler:
       schedule: "0 20 * * * *"      # :20 ET hourly
       step: "sync.fp_injuries"
     - name: "enrich_embed_dedup_cluster"
-      schedule: "0 33 * * * *"      # :33 UTC hourly
+      schedule: "0 33 * * * *"      # :33 ET hourly
       step: "pipeline.enrich_embed_dedup_cluster"
       limit: 10
+    - name: "chunk_embed"
+      schedule: "0 35 * * * *"      # :35 ET hourly; search_news needs these chunks
+      step: "pipeline.chunk_embed"
+      limit: 50
     - name: "extract_facts"
-      schedule: "0 37 * * * *"      # :37 UTC hourly
+      schedule: "0 37 * * * *"      # :37 ET hourly
       step: "pipeline.facts"
       limit: 10
     - name: "generate_stories"
-      schedule: "0 41 * * * *"      # :41 UTC hourly
+      schedule: "0 41 * * * *"      # :41 ET hourly
       step: "pipeline.stories"
       limit: 10
-    - name: "fp_expert_notes"
-      schedule: "0 0 */6 * * *"     # every 6h ET
-      step: "pipeline.fetch_fp_news"
     - name: "assess_leaguemates"
       schedule: "0 0 9,21 * * *"    # 9am + 9pm ET
       step: "sync.assess_leaguemates"

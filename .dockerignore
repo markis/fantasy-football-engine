@@ -1,0 +1,5 @@
+# Local files the image build doesn't need. Without this list, COPY . . puts the
+# config and secrets into the builder stage and the build cache.
+.env
+config.yaml
+secrets
