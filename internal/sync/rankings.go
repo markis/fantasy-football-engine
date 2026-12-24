@@ -15,6 +15,72 @@ import (
 	"ff-engine/internal/telemetry"
 )
 
+const (
+	defaultRankingsSource = "Dynasty Daddy"
+	defaultRankingsMarket = 14
+)
+
+type rankingColType int
+
+const (
+	colTypeInt rankingColType = iota
+	colTypeText
+)
+
+type rankingCol struct {
+	name string
+	typ  rankingColType
+}
+
+// rankingDataCols lists every Dynasty Daddy column synced into player_ranking
+// alongside its Postgres column type so raw JSON values are coerced to
+// explicit Go types (*int / *string) before pgx binds them.
+var rankingDataCols = []rankingCol{
+	{"name_id", colTypeText},
+	{colPosition, colTypeText},
+	{colTeam, colTypeText},
+	{"overall_rank", colTypeInt},
+	{"position_rank", colTypeInt},
+	{"sf_overall_rank", colTypeInt},
+	{"sf_position_rank", colTypeInt},
+	{"trade_value", colTypeInt},
+	{"sf_trade_value", colTypeInt},
+	{"all_time_high", colTypeInt},
+	{"all_time_low", colTypeInt},
+	{"all_time_high_sf", colTypeInt},
+	{"all_time_low_sf", colTypeInt},
+	{"all_time_best_rank", colTypeInt},
+	{"all_time_worst_rank", colTypeInt},
+	{"all_time_best_rank_sf", colTypeInt},
+	{"all_time_worst_rank_sf", colTypeInt},
+	{"three_month_high", colTypeInt},
+	{"three_month_low", colTypeInt},
+	{"three_month_high_sf", colTypeInt},
+	{"three_month_low_sf", colTypeInt},
+	{"three_month_best_rank", colTypeInt},
+	{"three_month_worst_rank", colTypeInt},
+	{"three_month_best_rank_sf", colTypeInt},
+	{"three_month_worst_rank_sf", colTypeInt},
+	{"last_month_value", colTypeInt},
+	{"last_month_value_sf", colTypeInt},
+	{"last_month_rank", colTypeInt},
+	{"last_month_rank_sf", colTypeInt},
+	{"avg_adp", colTypeText},
+	{"fantasypro_adp", colTypeInt},
+	{"bb10_adp", colTypeInt},
+	{"rtsports_adp", colTypeInt},
+	{"underdog_adp", colTypeInt},
+	{"drafters_adp", colTypeInt},
+	{"dynasty_daddy_adp", colTypeInt},
+	{"avg_ros", colTypeText},
+	{"espn_ros", colTypeInt},
+	{"fantasyguys_ros", colTypeInt},
+	{"fantasypros_ros", colTypeInt},
+	{"fanduel_ros", colTypeInt},
+	{"percent_owned", colTypeText},
+	{"percent_started", colTypeText},
+}
+
 // RankingsSyncer syncs dynasty rankings from Dynasty Daddy.
 type RankingsSyncer struct {
 	pool   *db.Pool
@@ -41,11 +107,22 @@ type RankingsSyncResult struct {
 	Status         string `json:"status"`
 }
 
+// normalizeRankingsTarget ensures an unset source/market pair (e.g. from a
+// manual trigger_pipeline("sync.rankings") call) defaults to Dynasty Daddy
+// market 14 instead of writing KeepTradeCut market 0 under "Dynasty Daddy".
+func normalizeRankingsTarget(market int, source string) (int, string) {
+	if source == "" {
+		source = defaultRankingsSource
+	}
+	if source == defaultRankingsSource && market == 0 {
+		market = defaultRankingsMarket
+	}
+	return market, source
+}
+
 // Sync fetches Dynasty Daddy rankings and upserts into player_ranking.
 func (s *RankingsSyncer) Sync(ctx context.Context, market int, source string) (*RankingsSyncResult, error) {
-	if source == "" {
-		source = "Dynasty Daddy"
-	}
+	market, source = normalizeRankingsTarget(market, source)
 	result := &RankingsSyncResult{Market: market, Source: source, Status: "ok"}
 
 	data, err := s.fetchRankingsData(ctx, market)
@@ -60,24 +137,16 @@ func (s *RankingsSyncer) Sync(ctx context.Context, market int, source string) (*
 		return nil, err
 	}
 
-	// Data columns to sync
-	dataCols := []string{
-		"name_id", colPosition, colTeam, "overall_rank", "position_rank",
-		"sf_overall_rank", "sf_position_rank", "trade_value", "sf_trade_value",
-		"all_time_high", "all_time_low", "all_time_high_sf", "all_time_low_sf",
-		"all_time_best_rank", "all_time_worst_rank", "all_time_best_rank_sf", "all_time_worst_rank_sf",
-		"three_month_high", "three_month_low", "three_month_high_sf", "three_month_low_sf",
-		"three_month_best_rank", "three_month_worst_rank", "three_month_best_rank_sf", "three_month_worst_rank_sf",
-		"last_month_value", "last_month_value_sf", "last_month_rank", "last_month_rank_sf",
-		"avg_adp", "fantasypro_adp", "bb10_adp", "rtsports_adp", "underdog_adp", "drafters_adp", "dynasty_daddy_adp",
-		"avg_ros", "espn_ros", "fantasyguys_ros", "fantasypros_ros", "fanduel_ros",
-		"percent_owned", "percent_started",
+	colNames := make([]string, len(rankingDataCols))
+	for i, c := range rankingDataCols {
+		colNames[i] = c.name
 	}
+	up := buildUpsertParts(colNames, 4)
 
 	var freshIDs []uuid.UUID
 	for _, p := range data {
-		pid, matched := s.processRankingRecord(ctx, p, market, source, dataCols, sid2pid, result)
-		if matched {
+		pid, fresh := s.processRankingRecord(ctx, p, market, source, up, sid2pid, result)
+		if fresh {
 			freshIDs = append(freshIDs, pid)
 		}
 	}
@@ -115,10 +184,29 @@ func (s *RankingsSyncer) fetchRankingsData(ctx context.Context, market int) ([]m
 	return data, nil
 }
 
+// buildRankingParams builds the pgx bind slice for a player_ranking upsert,
+// coercing every JSON value to an explicit Go type matching its Postgres column.
+func buildRankingParams(pid uuid.UUID, source string, market int, p map[string]any) []any {
+	params := make([]any, 0, len(rankingDataCols)+4)
+	params = append(params, pid, source, market)
+	for _, col := range rankingDataCols {
+		switch col.typ {
+		case colTypeText:
+			params = append(params, coerceTextPtr(p[col.name]))
+		case colTypeInt:
+			params = append(params, toInt(p[col.name]))
+		}
+	}
+	params = append(params, coerceTimestamp(p["date"]))
+	return params
+}
+
 // processRankingRecord matches and upserts a single Dynasty Daddy record,
-// returning the matched player id and whether it should count as fresh.
+// returning the matched player id and whether it should count as fresh. Fresh
+// means the source still ranks the player, even if the write failed:
+// deleteStaleRankings removes every row that is not fresh.
 func (s *RankingsSyncer) processRankingRecord(
-	ctx context.Context, p map[string]any, market int, source string, dataCols []string,
+	ctx context.Context, p map[string]any, market int, source string, up upsertParts,
 	sid2pid map[string]uuid.UUID, result *RankingsSyncResult,
 ) (uuid.UUID, bool) {
 	sid := getRankingStr(p, "sleeper_id")
@@ -132,37 +220,25 @@ func (s *RankingsSyncer) processRankingRecord(
 		result.SkippedNoMatch++
 		return uuid.UUID{}, false
 	}
-	result.Matched++
 
-	// Build params
-	params := make([]any, 0, len(dataCols)+4)
-	params = append(params, pid, source, market)
-	for _, col := range dataCols {
-		params = append(params, p[col])
-	}
-	// data_date
-	params = append(params, p["date"])
-
-	up := buildUpsertParts(dataCols, 4)
+	params := buildRankingParams(pid, source, market, p)
 
 	sql := fmt.Sprintf(`
 		INSERT INTO player_ranking (player_id, source, market, %s, data_date, snapshot_date)
 		VALUES ($1, $2, $3, %s, $%d, CURRENT_DATE)
 		ON CONFLICT (player_id, source, market) DO UPDATE SET
 			%s, data_date = EXCLUDED.data_date, snapshot_date = CURRENT_DATE, updated_at = now()
-	`, up.colNames, up.placeholders, len(dataCols)+4, up.updates)
+	`, up.colNames, up.placeholders, len(rankingDataCols)+4, up.updates)
 
 	if _, err := s.pool.Exec(ctx, sql, params...); err != nil {
-		slog.Warn("ranking upsert", "err", err)
+		slog.Warn("ranking upsert", "player", pid, "err", err)
+		return pid, true
 	}
 
+	result.Matched++
 	return pid, true
 }
 
 func getRankingStr(m map[string]any, key string) string {
-	v, ok := m[key]
-	if !ok || v == nil {
-		return ""
-	}
-	return fmt.Sprint(v)
+	return mapStr(m, key)
 }
