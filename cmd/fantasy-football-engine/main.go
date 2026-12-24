@@ -137,6 +137,7 @@ func run() int {
 	leaguemateSyncer := ffsync.NewLeaguemateSyncer(pool, sleeperClient)
 	tradesSyncer := ffsync.NewLeaguemateTradesSyncer(pool, sleeperClient)
 	leaguemateAssessor := ffsync.NewLeaguemateAssessor(pool, llmClient)
+	leaguemateAssessor.SetTimezone(cfg.Scheduler.Timezone)
 	teamAssessor := ffsync.NewTeamAssessor(pool, sleeperClient)
 
 	// Initialize query service
@@ -359,7 +360,8 @@ func registerSteps(
 		return err
 	})
 
-	// Sync: rankings
+	// Sync: rankings (RankingsSyncer.Sync defaults an unset manual trigger
+	// pair (0, "") to Dynasty Daddy market 14 rather than KTC market 0).
 	sched.RegisterStep("sync.rankings", func(ctx context.Context, job config.JobConfig) error {
 		_, err := rankingsSyncer.Sync(ctx, job.Market, job.Source)
 		return err
@@ -475,16 +477,17 @@ func runHealthCheck(args []string) int {
 }
 
 // backfillWeeksFallback is how many weeks the trades backfill scans when the
-// NFL state gives no current week (the off-season, or the state could not be
-// read): the regular season and the first playoff week.
+// NFL state gives no current week (before the first preseason week, or when the
+// state could not be read): the whole regular season.
 const backfillWeeksFallback = 18
 
 // runTradesBackfill implements the `backfill-trades` subcommand: one run of
 // the leaguemate-trades sync over a span of weeks. The scheduled job only
 // scans the three most recent weeks, so this is how trades from earlier weeks
-// are caught up. With no -weeks it scans every week of the season so far.
-// Scanning a week again is safe: a trade is stored once per transaction id.
-// It returns the process exit code.
+// are caught up. With no -weeks it scans every week of the season so far. Only
+// Sleeper's current season is scanned: once Sleeper moves on to the next one,
+// the finished season is out of reach. Scanning a week again is safe: a trade
+// is stored once per transaction id. It returns the process exit code.
 func runTradesBackfill(args []string) int {
 	fs := flag.NewFlagSet("backfill-trades", flag.ExitOnError)
 	configPath := fs.String("config", "config.yaml", "Path to config file")
@@ -518,7 +521,8 @@ func runTradesBackfill(args []string) int {
 	if scan <= 0 {
 		scan = backfillWeeks(currentWeek)
 	}
-	fmt.Fprintf(os.Stdout, "scanning the most recent %d weeks (current week %d)\n", scan, currentWeek)
+	fmt.Fprintf(os.Stdout, "scanning season %s: the most recent %d weeks (current week %d)\n",
+		sleeperClient.CurrentSeason(ctx), scan, currentWeek)
 
 	result, err := ffsync.NewLeaguemateTradesSyncer(pool, sleeperClient).Sync(ctx, scan)
 	if err != nil {

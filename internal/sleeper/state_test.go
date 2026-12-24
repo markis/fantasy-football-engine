@@ -74,18 +74,23 @@ func TestNFLStateJSONIsUnchanged(t *testing.T) {
 
 func TestCurrentWeekFollowsSeasonType(t *testing.T) {
 	cases := []struct {
+		name       string
 		seasonType string
 		week       int
 		want       int
 	}{
-		{"regular", 2, 2},
-		{"pre", 1, 1},
-		{"post", 19, 18}, // playoff weeks keep counting; the result is capped at 18
-		{"off", 16, 0},   // an unrecognized season type counts as off-season
-		{"", 16, 0},
+		{"regular mid-season", "regular", 2, 2},
+		{"regular capped at 18", "regular", 20, 18},
+		{"pre week 1", "pre", 1, 1},
+		{"post playoff week 1", "post", 1, 18}, // Sleeper resets week to 1..4 during playoffs; all 18 regular weeks are complete
+		{"post super bowl week 4", "post", 4, 18},
+		{"post week 19", "post", 19, 18},
+		{"off season week 0", "off", 0, 18}, // off-season still covers all 18 regular-season weeks
+		{"off season week 16", "off", 16, 18},
+		{"unrecognized season type", "", 16, 0},
 	}
 	for _, tc := range cases {
-		t.Run(tc.seasonType, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			client := newStateServer(t, `{"week":`+strconv.Itoa(tc.week)+`,"season":"2026","season_type":"`+tc.seasonType+`"}`)
 			if got := client.CurrentWeek(context.Background()); got != tc.want {
 				t.Errorf("CurrentWeek: got %d, want %d", got, tc.want)

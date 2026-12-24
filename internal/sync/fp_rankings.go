@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,8 +34,28 @@ const (
 	fpRankingsMarket = 1
 )
 
-// fpRankingsURL is a var (not a const) so tests can point it at a stub server.
-var fpRankingsURL = "https://api.fantasypros.com/public/v2/json/nfl/2026/rankings"
+// fpRankingsURLFmt is a var (not a const) so tests can point it at a stub server.
+// When it contains a "%s" verb, the dynamic season year is formatted into it.
+var fpRankingsURLFmt = "https://api.fantasypros.com/public/v2/json/nfl/%s/rankings"
+
+// fpRankingsSeason returns the season whose dynasty ranks FantasyPros keeps
+// current at the given time. It still updates the finished season in January
+// and opens the next one around the start of February; until then the new
+// season has no players.
+func fpRankingsSeason(now time.Time) int {
+	if now.Month() == time.January {
+		return now.Year() - 1
+	}
+	return now.Year()
+}
+
+// buildFPRankingsURL resolves the FantasyPros rankings URL for the given time.
+func buildFPRankingsURL(tmpl string, now time.Time) string {
+	if strings.Contains(tmpl, "%s") {
+		return fmt.Sprintf(tmpl, strconv.Itoa(fpRankingsSeason(now)))
+	}
+	return tmpl
+}
 
 // FPRankingsResult is the result of an FP rankings sync.
 type FPRankingsResult struct {
@@ -58,15 +80,18 @@ func (s *FPRankingsSyncer) Sync(ctx context.Context) (*FPRankingsResult, error) 
 		return nil, err
 	}
 
-	var matched, skipped int
+	var playersWithDyn, matched, unmatched int
 	var freshIDs []uuid.UUID
 	for _, p := range players {
 		out := s.processFPRankingRecord(ctx, p, byNameTeam)
+		if out.hasDyn {
+			playersWithDyn++
+		}
 		if out.matched {
 			matched++
 		}
-		if out.skipped {
-			skipped++
+		if out.unmatched {
+			unmatched++
 		}
 		if out.fresh {
 			freshIDs = append(freshIDs, out.pid)
@@ -79,10 +104,10 @@ func (s *FPRankingsSyncer) Sync(ctx context.Context) (*FPRankingsResult, error) 
 		slog.Warn("failed to delete stale rankings", "err", err)
 	}
 
+	result.PlayersWithDyn = playersWithDyn
 	result.Matched = matched
-	result.Unmatched = skipped
-	result.PlayersWithDyn = matched + skipped
-	slog.Info("FP rankings sync complete", "matched", matched, "unmatched", skipped)
+	result.Unmatched = unmatched
+	slog.Info("FP rankings sync complete", "matched", matched, "unmatched", unmatched)
 	return result, nil
 }
 
@@ -92,7 +117,8 @@ func (s *FPRankingsSyncer) fetchFPRankingsData(ctx context.Context) ([]map[strin
 	var apiResp struct {
 		Players []map[string]any `json:"players"`
 	}
-	if err := fetchFPJSON(ctx, s.client, s.cfg, fpRankingsURL, errFPRankingsHTTP,
+	targetURL := buildFPRankingsURL(fpRankingsURLFmt, time.Now())
+	if err := fetchFPJSON(ctx, s.client, s.cfg, targetURL, errFPRankingsHTTP,
 		"FP rankings request", "decode FP rankings", &apiResp); err != nil {
 		return nil, err
 	}
@@ -120,70 +146,121 @@ func (s *FPRankingsSyncer) playerIDsByNameTeam(ctx context.Context) (map[string]
 			byNameTeam[*fullName+"|"+*team] = id
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate active players: %w", err)
+	}
 	return byNameTeam, nil
 }
 
 // fpRankOutcome captures the per-record result of processFPRankingRecord.
-// It mirrors the original inline loop's counting semantics exactly: some
-// early-exit paths (missing DYN map, missing overall rank) count neither as
-// matched nor skipped.
+// Records lacking a dynasty ECR rank have hasDyn=false and are not counted in
+// PlayersWithDyn or Unmatched. Failed upserts have hasDyn=true, matched=false,
+// but stay fresh: the source still ranks the player, so deleteStaleRankings
+// must keep the stored row.
 type fpRankOutcome struct {
-	pid     uuid.UUID
-	matched bool
-	skipped bool
-	fresh   bool
+	pid       uuid.UUID
+	hasDyn    bool
+	matched   bool
+	unmatched bool
+	fresh     bool
+}
+
+type parsedFPRanking struct {
+	pos     string
+	team    string
+	nameKey string
+	overall int
+	posRank *int
+}
+
+// parseFPRankingRecord extracts the dynasty ECR rank and normalized player
+// lookup key from a FantasyPros record. Returns (_, false) if the record does
+// not carry a dynasty overall rank.
+func parseFPRankingRecord(p map[string]any) (parsedFPRanking, bool) {
+	rankMap, ok := p["rank"].(map[string]any)
+	if !ok {
+		return parsedFPRanking{}, false
+	}
+	ecrMap, ok := getNested(rankMap, "ECR")
+	if !ok {
+		return parsedFPRanking{}, false
+	}
+	dynMap, ok := getNested(ecrMap, "DYN")
+	if !ok {
+		return parsedFPRanking{}, false
+	}
+	overall := toInt(dynMap["ALL"])
+	if overall == nil {
+		return parsedFPRanking{}, false
+	}
+	pos := mapStr(p, "position_id")
+	posRank := toInt(dynMap[pos])
+	if posRank == nil {
+		posRank = overall
+	}
+	name := mapStr(p, "player_name")
+	team := sleeperTeam(mapStr(p, "team_id"))
+	return parsedFPRanking{
+		pos:     pos,
+		team:    team,
+		nameKey: strings.ToLower(name) + "|" + team,
+		overall: *overall,
+		posRank: posRank,
+	}, true
+}
+
+// sleeperTeam converts a FantasyPros team code to the one Sleeper uses, which
+// is what the player table holds. Jacksonville is the only team that differs.
+func sleeperTeam(fpTeam string) string {
+	if fpTeam == "JAC" {
+		return "JAX"
+	}
+	return fpTeam
+}
+
+// nameSuffix matches a generational suffix in a (lower(name)|team) key.
+var nameSuffix = regexp.MustCompile(` (jr\.?|sr\.?|ii|iii|iv|v)\|`)
+
+// matchNameKey looks up a FantasyPros player's (lower(name)|team) key in the
+// player table's keys. FantasyPros gives some players a suffix that Sleeper
+// leaves out ("Patrick Mahomes II"), so a key that is not found is tried again
+// without it.
+func matchNameKey(byNameTeam map[string]uuid.UUID, nameKey string) (uuid.UUID, bool) {
+	if pid, ok := byNameTeam[nameKey]; ok {
+		return pid, true
+	}
+	pid, ok := byNameTeam[nameSuffix.ReplaceAllString(nameKey, "|")]
+	return pid, ok
 }
 
 // processFPRankingRecord matches and upserts a single FantasyPros ECR
 // record.
 func (s *FPRankingsSyncer) processFPRankingRecord(ctx context.Context, p map[string]any, byNameTeam map[string]uuid.UUID) fpRankOutcome {
-	rankMap, ok := p["rank"].(map[string]any)
+	rec, ok := parseFPRankingRecord(p)
 	if !ok {
-		return fpRankOutcome{skipped: true}
-	}
-	ecrMap, ok := getNested(rankMap, "ECR")
-	if !ok {
-		return fpRankOutcome{skipped: true}
-	}
-	dynMap, dynOk := ecrMap["DYN"].(map[string]any)
-	_ = dynOk
-	if dynMap == nil {
 		return fpRankOutcome{}
-	}
-	overall := toInt(dynMap["ALL"])
-	if overall == nil {
-		return fpRankOutcome{}
-	}
-	pos := fmt.Sprint(p["position_id"])
-	if pos == nilStr {
-		pos = ""
-	}
-	posRank := toInt(dynMap[pos])
-	if posRank == nil {
-		posRank = toInt(dynMap["ALL"])
 	}
 
-	nameKey := strings.ToLower(fmt.Sprint(p["player_name"])) + "|" + fmt.Sprint(p["team_id"])
-	pid, ok := byNameTeam[nameKey]
+	pid, ok := matchNameKey(byNameTeam, rec.nameKey)
 	if !ok {
-		return fpRankOutcome{skipped: true}
+		return fpRankOutcome{hasDyn: true, unmatched: true}
 	}
 
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO player_ranking (player_id, source, market, position, team,
 		                            overall_rank, position_rank, snapshot_date)
-		VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, '<nil>'), $6, $7, CURRENT_DATE)
+		VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''), $6, $7, CURRENT_DATE)
 		ON CONFLICT (player_id, source, market) DO UPDATE SET
 			position = EXCLUDED.position, team = EXCLUDED.team,
 			overall_rank = EXCLUDED.overall_rank, position_rank = EXCLUDED.position_rank,
 			snapshot_date = CURRENT_DATE, updated_at = now()
-	`, pid, fpRankingsSource, fpRankingsMarket, pos, fmt.Sprint(p["team_id"]), *overall, posRank)
+	`, pid, fpRankingsSource, fpRankingsMarket, rec.pos, rec.team, rec.overall, rec.posRank)
 	if err != nil {
-		slog.Warn("FP ranking upsert", "err", err)
-		return fpRankOutcome{pid: pid, matched: true}
+		slog.Warn("FP ranking upsert", "player", pid, "err", err)
+		return fpRankOutcome{pid: pid, hasDyn: true, fresh: true}
 	}
 
-	return fpRankOutcome{pid: pid, matched: true, fresh: true}
+	return fpRankOutcome{pid: pid, hasDyn: true, matched: true, fresh: true}
 }
 
 func getNested(m map[string]any, key string) (map[string]any, bool) {

@@ -77,7 +77,7 @@ func (s *FantasyCalcSyncer) playerIDsBySleeperID(ctx context.Context) (map[strin
 func (s *FantasyCalcSyncer) syncCombo(
 	ctx context.Context, combo models.FormatCombo, sid2pid map[string]uuid.UUID,
 ) (*FantasyCalcResult, error) {
-	source := "FantasyCalc"
+	source := fantasyCalcSource
 	result := &FantasyCalcResult{Market: combo.Market, Label: combo.Label}
 
 	data, err := s.fetchFantasyCalcData(ctx, combo)
@@ -114,10 +114,10 @@ func (s *FantasyCalcSyncer) fetchFantasyCalcData(ctx context.Context, combo mode
 	q.Set("isDynasty", "true")
 	q.Set("numQbs", strconv.Itoa(combo.NumQbs))
 	q.Set("numTeams", strconv.Itoa(combo.Teams))
-	q.Set("ppr", strconv.Itoa(combo.PPR))
+	q.Set("ppr", strconv.FormatFloat(combo.PPR, 'f', -1, 64))
 	q.Set("tep", combo.TEP)
 	q.Set("includeAdp", "false")
-	q.Set("includeRosterPercent", "false")
+	q.Set("includeRosterPercent", "true")
 	fullURL := fcBase + "?" + q.Encode()
 	slog.Info("fetching FantasyCalc", "market", combo.Market, "label", combo.Label)
 
@@ -150,9 +150,9 @@ func (s *FantasyCalcSyncer) processFantasyCalcRecord(
 	p, ok := rec["player"].(map[string]any)
 	sid := ""
 	if ok && p != nil {
-		sid = fmt.Sprint(p["sleeperId"])
+		sid = formatID(p["sleeperId"])
 	}
-	if sid == "" || sid == nilStr {
+	if sid == "" {
 		result.Skipped++
 		return uuid.UUID{}, false
 	}
@@ -161,7 +161,6 @@ func (s *FantasyCalcSyncer) processFantasyCalcRecord(
 		result.Skipped++
 		return uuid.UUID{}, false
 	}
-	result.Matched++
 
 	value := toInt(rec["value"])
 	trend30 := toInt(rec["trend30Day"])
@@ -174,19 +173,11 @@ func (s *FantasyCalcSyncer) processFantasyCalcRecord(
 		lastMonth = &lm
 	}
 
-	var pct *string
-	if p != nil {
-		if rp, ok := p["maybeRosterPercent"].(float64); ok {
-			pctStr := fmt.Sprintf("%.2f", rp*100)
-			pct = &pctStr
-		}
-	}
-
 	params := []any{
 		pid, source, combo.Market,
 		getStrFromMap(p, "position"), getStrFromMap(p, "maybeTeam"),
 		toInt(rec["overallRank"]), toInt(rec["positionRank"]),
-		value, lastMonth, toInt(rec["redraftValue"]), pct,
+		value, lastMonth, toInt(rec["redraftValue"]), rosterPercent(rec),
 	}
 
 	up := buildUpsertParts(cols, 4)
@@ -199,7 +190,9 @@ func (s *FantasyCalcSyncer) processFantasyCalcRecord(
 	`, up.colNames, up.placeholders, up.updates)
 
 	if _, err := s.pool.Exec(ctx, sql, params...); err != nil {
-		slog.Warn("FC ranking upsert", "err", err)
+		slog.Warn("FC ranking upsert", "player", pid, "err", err)
+	} else {
+		result.Matched++
 	}
 
 	// History snapshot
@@ -216,41 +209,14 @@ func (s *FantasyCalcSyncer) processFantasyCalcRecord(
 	return pid, true
 }
 
-func toInt(v any) *int {
-	if v == nil {
+// rosterPercent formats FantasyCalc's maybeRosterPercent for the percent_owned
+// TEXT column, or returns nil when it is absent. FantasyCalc sends it as a 0-1
+// fraction on the record itself, next to "player" rather than inside it.
+func rosterPercent(rec map[string]any) *string {
+	fraction, ok := rec["maybeRosterPercent"].(float64)
+	if !ok {
 		return nil
 	}
-	switch val := v.(type) {
-	case float64:
-		n := int(val)
-		return &n
-	case int:
-		n := val
-		return &n
-	case string:
-		if n, err := strconv.Atoi(val); err == nil {
-			return &n
-		}
-		return nil
-	case json.Number:
-		if n, err := val.Int64(); err == nil {
-			i := int(n)
-			return &i
-		}
-		return nil
-	default:
-		return nil
-	}
-}
-
-func getStrFromMap(m map[string]any, key string) *string {
-	if m == nil {
-		return nil
-	}
-	v, ok := m[key]
-	if !ok || v == nil {
-		return nil
-	}
-	s := fmt.Sprint(v)
-	return &s
+	pct := fmt.Sprintf("%.2f", fraction*100)
+	return &pct
 }
