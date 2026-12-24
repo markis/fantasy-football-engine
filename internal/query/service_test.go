@@ -1,0 +1,144 @@
+package query
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"ff-engine/internal/sleeper"
+)
+
+func TestBuildSearchPlayersQuery(t *testing.T) {
+	t.Run("without position wraps OR predicates and binds LIMIT", func(t *testing.T) {
+		sql, params := buildSearchPlayersQuery("Mahomes", nil, 0)
+		wantWhere := "WHERE (lower(p.full_name) LIKE $1 OR lower(p.search_full_name) LIKE $2 OR lower(p.last_name) LIKE $1)"
+		if !strings.Contains(sql, wantWhere) {
+			t.Errorf("SQL missing parenthesized OR clause:\n%s", sql)
+		}
+		if !strings.Contains(sql, "COALESCE(NULLIF(p.team_abbr, ''), p.team, '')") {
+			t.Errorf("SQL must coalesce team_abbr and team:\n%s", sql)
+		}
+		if !strings.Contains(sql, "LIMIT $3") {
+			t.Errorf("SQL must bind LIMIT as $3:\n%s", sql)
+		}
+		if !slices.Equal(params, []any{"%mahomes%", "%mahomes%", 25}) {
+			t.Errorf("params = %#v, want [%%mahomes%% %%mahomes%% 25]", params)
+		}
+	})
+
+	t.Run("other spellings match search_full_name", func(t *testing.T) {
+		for query, want := range map[string][]any{
+			"AJ Brown":       {"%aj brown%", "%ajbrown%", 25},
+			" Ja'Marr Chase": {"%ja'marr chase%", "%jamarrchase%", 25},
+			"--":             {"%--%", "%--%", 25}, // nothing left to compare: must not match everyone
+		} {
+			if _, params := buildSearchPlayersQuery(query, nil, 0); !slices.Equal(params, want) {
+				t.Errorf("%q: params = %#v, want %#v", query, params, want)
+			}
+		}
+	})
+
+	t.Run("with position applies filter across all OR branches", func(t *testing.T) {
+		pos := "QB"
+		sql, params := buildSearchPlayersQuery("Allen", &pos, 10)
+		want := "WHERE (lower(p.full_name) LIKE $1 OR lower(p.search_full_name) LIKE $2 OR lower(p.last_name) LIKE $1)" +
+			" AND p.position = $3 ORDER BY p.active DESC, r.trade_value DESC NULLS LAST, p.sleeper_player_id LIMIT $4"
+		if !strings.Contains(sql, want) {
+			t.Errorf("SQL mismatch:\ngot:  %s\nwant substring: %s", sql, want)
+		}
+		if !slices.Equal(params, []any{"%allen%", "%allen%", "QB", 10}) {
+			t.Errorf("params = %#v, want [%%allen%% %%allen%% QB 10]", params)
+		}
+	})
+}
+
+func TestBuildFreeAgentsQuery(t *testing.T) {
+	t.Run("filters owned players in SQL before LIMIT", func(t *testing.T) {
+		owned := []string{"1001", "1002", "1003"}
+		pos := "RB"
+		sql, params := buildFreeAgentsQuery(owned, &pos, 15, false)
+
+		if !strings.Contains(sql, "COALESCE(NULLIF(p.team_abbr, ''), p.team, '')") {
+			t.Errorf("SQL must coalesce team_abbr and team:\n%s", sql)
+		}
+		if !strings.Contains(sql, "AND p.position = $1") {
+			t.Errorf("SQL missing position filter:\n%s", sql)
+		}
+		ownedIdx := strings.Index(sql, "AND NOT (p.sleeper_player_id = ANY($2))")
+		limitIdx := strings.Index(sql, "ORDER BY r.trade_value DESC NULLS LAST LIMIT $3")
+		if ownedIdx < 0 || limitIdx < 0 || ownedIdx >= limitIdx {
+			t.Errorf("owned filter must appear before ORDER BY / LIMIT:\n%s", sql)
+		}
+		if len(params) != 3 {
+			t.Fatalf("len(params) = %d, want 3 (%#v)", len(params), params)
+		}
+		if params[0] != "RB" || params[2] != 15 {
+			t.Errorf("params[0]=%v params[2]=%v, want RB and 15", params[0], params[2])
+		}
+		gotOwned, ok := params[1].([]string)
+		if !ok || !slices.Equal(gotOwned, owned) {
+			t.Errorf("owned param = %#v, want %#v", params[1], owned)
+		}
+	})
+
+	t.Run("empty owned list and superflex", func(t *testing.T) {
+		sql, params := buildFreeAgentsQuery(nil, nil, 0, true)
+		if strings.Contains(sql, "ANY(") {
+			t.Errorf("empty owned list should not add ANY filter:\n%s", sql)
+		}
+		if !strings.Contains(sql, "ORDER BY r.sf_trade_value DESC NULLS LAST LIMIT $1") {
+			t.Errorf("superflex query must order by sf_trade_value and bind LIMIT $1:\n%s", sql)
+		}
+		if len(params) != 1 || params[0] != 15 {
+			t.Errorf("params = %#v, want [15]", params)
+		}
+	})
+}
+
+func TestCollectOwnedPlayerIDs(t *testing.T) {
+	rosters := []sleeper.Roster{
+		{Players: []string{"p1", "p2", ""}, Taxi: []string{"p3"}, Reserve: []string{"p4"}},
+		{Players: []string{"p2", "p5"}, Taxi: []string{"p3"}},
+	}
+	got := collectOwnedPlayerIDs(rosters)
+	want := []string{"p1", "p2", "p3", "p4", "p5"}
+	if !slices.Equal(got, want) {
+		t.Errorf("collectOwnedPlayerIDs = %v, want %v", got, want)
+	}
+}
+
+func TestBuildPlayerProfile(t *testing.T) {
+	name := "Patrick Mahomes"
+	pos := "QB"
+	team := "KC"
+	status := "Active"
+	age := 30
+	yearsExp := 0 // rookie 0 must still be emitted
+	injStatus := "Questionable"
+	injBodyPart := "Ankle"
+	injNotes := "Limited in practice"
+
+	got := buildPlayerProfile("4046", &name, &pos, &team, &status, true, &age, &yearsExp, &injStatus, &injBodyPart, &injNotes)
+	want := map[string]any{
+		colPlayerID:        "4046",
+		colFullName:        "Patrick Mahomes",
+		colPosition:        "QB",
+		colTeam:            "KC",
+		"active":           true,
+		"status":           "Active",
+		"age":              30,
+		"years_exp":        0,
+		"injury_status":    "Questionable",
+		"injury_body_part": "Ankle",
+		"injury_notes":     "Limited in practice",
+	}
+	assertSameJSON(t, "buildPlayerProfile full", got, want)
+
+	// Nil optional fields are omitted.
+	minimal := buildPlayerProfile("9999", &name, &pos, &team, nil, false, nil, nil, nil, nil, nil)
+	for _, omitted := range []string{"status", "age", "years_exp", "injury_status", "injury_body_part", "injury_notes"} {
+		if _, exists := minimal[omitted]; exists {
+			t.Errorf("expected %q to be omitted when nil, got %v", omitted, minimal)
+		}
+	}
+}

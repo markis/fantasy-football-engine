@@ -159,6 +159,25 @@ func TestToolAnnotationsAndCreateTransactionSchema(t *testing.T) {
 	}
 }
 
+// A list that lost a player id must stop the whole move: carrying out the other
+// half would drop a player for nothing, or add one without making room.
+func TestSleeperCreateTransactionRefusesHalfMoves(t *testing.T) {
+	// No GraphQL client is wired: nothing can leave the process in this test.
+	s := New(":0", query.New(nil, nil, nil))
+	for args, want := range map[string]string{
+		`"adds":[null],"drops":["5022"]`:  "adds must be an array of strings",
+		`"adds":"12502","drops":["5022"]`: "adds must be an array of strings",
+		`"adds":["12502"],"drops":[null]`: "drops must be an array of strings",
+	} {
+		resp := postMCP(t, s, `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"sleeper_create_transaction",
+			"arguments":{"league_id":"1","confirm":true,`+args+`}}}`)
+		rpcErr, _ := resp["error"].(map[string]any)
+		if msg, _ := rpcErr["message"].(string); !strings.Contains(msg, want) {
+			t.Errorf("%s: got %v, want an error with %q", args, resp, want)
+		}
+	}
+}
+
 func TestSleeperToolsReportMissingClient(t *testing.T) {
 	s := New(":0", query.New(nil, nil, nil))
 	for _, name := range []string{"sleeper_scores", "sleeper_my_leagues"} {
@@ -260,6 +279,10 @@ func TestSleeperCreateTransactionRefusesUnreadableArguments(t *testing.T) {
 			t.Errorf("%.90s: sent %v", args, got)
 			continue
 		}
-		toolErrorText(t, resp)
+		// The schema check refuses most of these as an RPC error; the tool
+		// itself refuses the rest.
+		if resp["error"] == nil {
+			toolErrorText(t, resp)
+		}
 	}
 }

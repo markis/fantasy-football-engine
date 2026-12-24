@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -12,16 +13,18 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+
 	"ff-engine/internal/health"
 	"ff-engine/internal/query"
 	"ff-engine/internal/sleeper"
-
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"ff-engine/internal/util"
 )
 
 var (
@@ -93,7 +96,12 @@ const (
 	// maxTxnPlayers bounds each list of a transaction; no roster is this large.
 	maxTxnPlayers = 100
 
-	descCurrentSeason = "Defaults to the current season"
+	descCurrentSeason  = "Defaults to the current season"
+	descCurrentWeek    = "Defaults to the current NFL week. Required with another season or season_type"
+	descWeekSeasonType = "pre, regular or post. Defaults to regular; with week omitted, to that of the current week"
+
+	descPosition        = "Sleeper position code, e.g. QB, RB, WR, TE, K or DEF"
+	descLeagueSuperflex = "Pass true if the league can start two quarterbacks: this is not detected for every league"
 )
 
 // newsSearchFunc is the signature shared by SearchNews.
@@ -239,7 +247,7 @@ func (s *Server) registerTools() {
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
 				paramQuery:    map[string]any{schemaType: schemaTypeString},
-				paramPosition: map[string]any{schemaType: schemaTypeString},
+				paramPosition: map[string]any{schemaType: schemaTypeString, schemaDescription: descPosition},
 				paramLimit:    map[string]any{schemaType: schemaTypeInteger, schemaDefault: 25},
 			},
 			schemaRequired: []string{paramQuery},
@@ -247,11 +255,7 @@ func (s *Server) registerTools() {
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			q := getStr(args, "query")
 			limit := getInt(args, "limit", 25)
-			var pos *string
-			if p := getStr(args, paramPosition); p != "" {
-				pos = &p
-			}
-			return s.query.SearchPlayers(ctx, q, pos, limit)
+			return s.query.SearchPlayers(ctx, q, positionArg(args), limit)
 		},
 	})
 
@@ -261,12 +265,12 @@ func (s *Server) registerTools() {
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
-				"player_id": map[string]any{schemaType: schemaTypeString},
+				paramPlayerID: map[string]any{schemaType: schemaTypeString},
 			},
-			"required": []string{"player_id"},
+			schemaRequired: []string{paramPlayerID},
 		},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			pid := getStr(args, "player_id")
+			pid := getStr(args, paramPlayerID)
 			return s.query.GetPlayer(ctx, pid)
 		},
 	})
@@ -274,14 +278,16 @@ func (s *Server) registerTools() {
 	s.registerTool(Tool{
 		Name: "get_rankings",
 		Description: "Get dynasty trade value rankings. Sources: " +
-			"FantasyCalc (markets 1/2/3), Dynasty Daddy (market 14), " +
-			"KeepTradeCut (market 0), FantasyPros ECR (market 1). " +
-			"If only source is given, market is derived; if only market is given, " +
-			"source is derived. With no args, defaults to Dynasty Daddy market 14.",
+			"FantasyCalc (market 1 = 12-team 1QB, 2 = 12-team superflex, 3 = 10-team superflex), " +
+			"Dynasty Daddy (market 14), KeepTradeCut (market 0), FantasyPros ECR (market 1). " +
+			"If only source is given, market is derived (FantasyCalc: 1); if only market is given, " +
+			"source is derived. With no args, defaults to Dynasty Daddy market 14. " +
+			"superflex applies to Dynasty Daddy and KeepTradeCut only: for FantasyCalc choose market 2 or 3 " +
+			"instead, and FantasyPros ECR always returns its standard ranks.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
-				"position":     map[string]any{schemaType: schemaTypeString},
+				paramPosition:  map[string]any{schemaType: schemaTypeString, schemaDescription: descPosition},
 				"limit":        map[string]any{schemaType: schemaTypeInteger, schemaDefault: 15},
 				"source":       map[string]any{schemaType: schemaTypeString},
 				"market":       map[string]any{schemaType: schemaTypeInteger},
@@ -291,15 +297,11 @@ func (s *Server) registerTools() {
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			limit := getInt(args, "limit", 15)
 			superflex := getBool(args, paramSuperflex)
-			var pos *string
-			if p := getStr(args, paramPosition); p != "" {
-				pos = &p
-			}
 			source, market, ok := resolveRankingsSourceMarket(args)
 			if !ok {
-				return nil, fmt.Errorf("%w: source=%q market=%d", errInvalidRankingsSourceMarket, getStr(args, "source"), getInt(args, "market", -1))
+				return nil, fmt.Errorf("%w: source=%v market=%v", errInvalidRankingsSourceMarket, args["source"], args["market"])
 			}
-			return s.query.GetRankings(ctx, pos, limit, source, market, superflex)
+			return s.query.GetRankings(ctx, positionArg(args), limit, source, market, superflex)
 		},
 	})
 
@@ -327,9 +329,9 @@ func (s *Server) registerTools() {
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
 				paramLeagueID:  map[string]any{schemaType: schemaTypeString},
-				paramPosition:  map[string]any{schemaType: schemaTypeString},
+				paramPosition:  map[string]any{schemaType: schemaTypeString, schemaDescription: descPosition},
 				paramLimit:     map[string]any{schemaType: schemaTypeInteger, schemaDefault: 15},
-				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDefault: false},
+				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDefault: false, schemaDescription: descLeagueSuperflex},
 			},
 			schemaRequired: []string{paramLeagueID},
 		},
@@ -337,11 +339,7 @@ func (s *Server) registerTools() {
 			leagueID := getStr(args, paramLeagueID)
 			limit := getInt(args, "limit", 15)
 			superflex := getBool(args, paramSuperflex)
-			var pos *string
-			if p := getStr(args, paramPosition); p != "" {
-				pos = &p
-			}
-			return s.query.GetFreeAgents(ctx, leagueID, pos, limit, superflex)
+			return s.query.GetFreeAgents(ctx, leagueID, positionArg(args), limit, superflex)
 		},
 	})
 
@@ -364,7 +362,7 @@ func (s *Server) registerTools() {
 			schemaProperties: map[string]any{
 				paramLeagueID:  map[string]any{schemaType: schemaTypeString},
 				paramUserID:    map[string]any{schemaType: schemaTypeString, schemaDefault: "558115100726579200"},
-				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDefault: false},
+				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDefault: false, schemaDescription: descLeagueSuperflex},
 			},
 			schemaRequired: []string{paramLeagueID},
 		},
@@ -379,17 +377,22 @@ func (s *Server) registerTools() {
 		},
 	})
 
+	tradeItems := map[string]any{
+		schemaType: schemaTypeArray, schemaItems: map[string]any{schemaType: schemaTypeString},
+		schemaDescription: "Player names. Draft picks have no trade value here",
+	}
 	s.registerTool(Tool{
 		Name: "evaluate_trade",
 		Description: "Evaluate a dynasty trade proposal. Returns structured data: both sides' players " +
-			"with trade values, totals, delta, and a recommendation. The agent does the reasoning.",
+			"with trade values, totals, delta, and a recommendation. An item without a trade value counts as 0 " +
+			"and makes the recommendation incomplete. The agent does the reasoning.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
-				"give":         map[string]any{schemaType: schemaTypeArray, schemaItems: map[string]any{schemaType: schemaTypeString}},
-				"get":          map[string]any{schemaType: schemaTypeArray, schemaItems: map[string]any{schemaType: schemaTypeString}},
+				"give":         tradeItems,
+				"get":          tradeItems,
 				paramLeagueID:  map[string]any{schemaType: schemaTypeString},
-				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDefault: false},
+				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDefault: false, schemaDescription: descLeagueSuperflex},
 			},
 			schemaRequired: []string{"give", "get"},
 		},
@@ -411,7 +414,7 @@ func (s *Server) registerTools() {
 			schemaProperties: map[string]any{
 				"username_or_user_id": map[string]any{schemaType: schemaTypeString},
 			},
-			schemaRequired: []any{"username_or_user_id"},
+			schemaRequired: []string{"username_or_user_id"},
 		},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			return s.query.GetUserInfo(ctx, getStr(args, "username_or_user_id"))
@@ -424,16 +427,12 @@ func (s *Server) registerTools() {
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
 				paramUserID: map[string]any{schemaType: schemaTypeString},
-				"season":    map[string]any{schemaType: schemaTypeString, schemaDefault: "2026"},
+				paramSeason: map[string]any{schemaType: schemaTypeString, schemaDescription: descCurrentSeason},
 			},
-			schemaRequired: []any{paramUserID},
+			schemaRequired: []string{paramUserID},
 		},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			season := getStr(args, "season")
-			if season == "" {
-				season = "2026"
-			}
-			return s.query.GetUserLeagues(ctx, getStr(args, paramUserID), season)
+			return s.query.GetUserLeagues(ctx, getStr(args, paramUserID), getStr(args, paramSeason))
 		},
 	})
 	s.registerTool(Tool{
@@ -444,7 +443,7 @@ func (s *Server) registerTools() {
 			schemaProperties: map[string]any{
 				paramLeagueID: map[string]any{schemaType: schemaTypeString},
 			},
-			schemaRequired: []any{paramLeagueID},
+			schemaRequired: []string{paramLeagueID},
 		},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			return s.query.GetLeagueInfo(ctx, getStr(args, paramLeagueID))
@@ -458,7 +457,7 @@ func (s *Server) registerTools() {
 			schemaProperties: map[string]any{
 				paramLeagueID: map[string]any{schemaType: schemaTypeString},
 			},
-			schemaRequired: []any{paramLeagueID},
+			schemaRequired: []string{paramLeagueID},
 		},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			return s.query.GetLeagueRosters(ctx, getStr(args, paramLeagueID))
@@ -472,7 +471,7 @@ func (s *Server) registerTools() {
 			schemaProperties: map[string]any{
 				paramLeagueID: map[string]any{schemaType: schemaTypeString},
 			},
-			schemaRequired: []any{paramLeagueID},
+			schemaRequired: []string{paramLeagueID},
 		},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			return s.query.GetLeagueUsers(ctx, getStr(args, paramLeagueID))
@@ -487,7 +486,7 @@ func (s *Server) registerTools() {
 				paramLeagueID: map[string]any{schemaType: schemaTypeString},
 				paramWeek:     map[string]any{schemaType: schemaTypeInteger},
 			},
-			schemaRequired: []any{paramLeagueID, paramWeek},
+			schemaRequired: []string{paramLeagueID, paramWeek},
 		},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			return s.query.GetLeagueMatchups(ctx, getStr(args, paramLeagueID), getInt(args, paramWeek, 0))
@@ -502,7 +501,7 @@ func (s *Server) registerTools() {
 				paramLeagueID: map[string]any{schemaType: schemaTypeString},
 				paramWeek:     map[string]any{schemaType: schemaTypeInteger},
 			},
-			schemaRequired: []any{paramLeagueID, paramWeek},
+			schemaRequired: []string{paramLeagueID, paramWeek},
 		},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			return s.query.GetLeagueTransactions(ctx, getStr(args, paramLeagueID), getInt(args, paramWeek, 0))
@@ -516,7 +515,7 @@ func (s *Server) registerTools() {
 			schemaProperties: map[string]any{
 				paramLeagueID: map[string]any{schemaType: schemaTypeString},
 			},
-			schemaRequired: []any{paramLeagueID},
+			schemaRequired: []string{paramLeagueID},
 		},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			return s.query.GetLeagueDrafts(ctx, getStr(args, paramLeagueID))
@@ -530,7 +529,7 @@ func (s *Server) registerTools() {
 			schemaProperties: map[string]any{
 				paramLeagueID: map[string]any{schemaType: schemaTypeString},
 			},
-			schemaRequired: []any{paramLeagueID},
+			schemaRequired: []string{paramLeagueID},
 		},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			return s.query.GetLeagueTradedPicks(ctx, getStr(args, paramLeagueID))
@@ -549,7 +548,7 @@ func (s *Server) registerTools() {
 				paramPlayerID:    map[string]any{schemaType: schemaTypeString},
 				"include_markis": map[string]any{schemaType: schemaTypeBoolean, schemaDefault: false},
 			},
-			schemaRequired: []any{paramPlayerID},
+			schemaRequired: []string{paramPlayerID},
 		},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			return s.query.LeaguemateOverlap(ctx, getStr(args, paramPlayerID), getBool(args, "include_markis"))
@@ -565,7 +564,7 @@ func (s *Server) registerTools() {
 			schemaProperties: map[string]any{
 				"username": map[string]any{schemaType: schemaTypeString},
 			},
-			schemaRequired: []any{"username"},
+			schemaRequired: []string{"username"},
 		},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			return s.query.ManagerProfile(ctx, getStr(args, "username"))
@@ -574,18 +573,20 @@ func (s *Server) registerTools() {
 	s.registerTool(Tool{
 		Name: "player_trade_value",
 		Description: "Show what a player has ACTUALLY been traded for across all tracked leagues — the " +
-			"true-market-price anchor. Returns recent completed trades with the full package (players by " +
-			"name + picks). Resolve a name to player_id with search_players first.",
+			"true-market-price anchor. In each recent completed trade, from_manager gave up the player plus " +
+			"anything in packaged_with and got traded_for back (players by name + picks; FAAB is not recorded). " +
+			"teams appears when more than two teams took part: some assets then involve a third manager. " +
+			"Resolve a name to player_id with search_players first.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
 				paramPlayerID: map[string]any{schemaType: schemaTypeString},
-				"limit":       map[string]any{schemaType: schemaTypeInteger, schemaDefault: 12},
+				paramLimit:    map[string]any{schemaType: schemaTypeInteger, schemaDefault: 12},
 			},
-			schemaRequired: []any{paramPlayerID},
+			schemaRequired: []string{paramPlayerID},
 		},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			return s.query.PlayerTradeValue(ctx, getStr(args, paramPlayerID), getInt(args, "limit", 12))
+			return s.query.PlayerTradeValue(ctx, getStr(args, paramPlayerID), getInt(args, paramLimit, 12))
 		},
 	})
 
@@ -607,8 +608,10 @@ func (s *Server) registerTools() {
 
 	// Pipeline control
 	s.registerTool(Tool{
-		Name:        "trigger_pipeline",
-		Description: "Manually trigger a named pipeline step (e.g. fetch_rss, enrich, publish_daily). Requires pipeline trigger to be enabled.",
+		Name: "trigger_pipeline",
+		Description: "Manually trigger a named pipeline or sync step " +
+			"(e.g. pipeline.fetch, pipeline.enrich_embed_dedup_cluster, pipeline.stories, sync.players, " +
+			"sync.fantasycalc, sync.leaguemates). Requires pipeline trigger to be enabled.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
@@ -721,12 +724,12 @@ func (s *Server) registerTools() {
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
-				paramWeek:       map[string]any{schemaType: schemaTypeInteger, schemaDescription: "Defaults to the current NFL week"},
+				paramWeek:       map[string]any{schemaType: schemaTypeInteger, schemaDescription: descCurrentWeek},
 				paramOrderBy:    map[string]any{schemaType: schemaTypeString, schemaDefault: statOrderByPtsPPR},
 				paramPositions:  map[string]any{schemaType: schemaTypeArray, schemaItems: map[string]any{schemaType: schemaTypeString}},
 				paramLimit:      map[string]any{schemaType: schemaTypeInteger, schemaDefault: defaultStatRows},
 				paramSeason:     map[string]any{schemaType: schemaTypeString, schemaDescription: descCurrentSeason},
-				paramSeasonType: map[string]any{schemaType: schemaTypeString, schemaDefault: seasonTypeRegular},
+				paramSeasonType: map[string]any{schemaType: schemaTypeString, schemaDescription: descWeekSeasonType},
 				paramSport:      map[string]any{schemaType: schemaTypeString, schemaDefault: sportNFL},
 				paramCategory:   map[string]any{schemaType: schemaTypeString, schemaDefault: statCategory},
 			},
@@ -743,11 +746,15 @@ func (s *Server) registerTools() {
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
-				paramWeek:       map[string]any{schemaType: schemaTypeInteger, schemaDescription: "Defaults to the current NFL week"},
+				paramWeek:       map[string]any{schemaType: schemaTypeInteger, schemaDescription: descCurrentWeek},
 				paramSeason:     map[string]any{schemaType: schemaTypeString, schemaDescription: descCurrentSeason},
-				paramSeasonType: map[string]any{schemaType: schemaTypeString, schemaDefault: seasonTypeRegular},
+				paramSeasonType: map[string]any{schemaType: schemaTypeString, schemaDescription: descWeekSeasonType},
 				paramSport:      map[string]any{schemaType: schemaTypeString, schemaDefault: sportNFL},
-				paramGameID:     map[string]any{schemaType: schemaTypeString},
+				paramGameID: map[string]any{
+					schemaType: schemaTypeString,
+					schemaDescription: "One game of any week. Season and season_type still apply: pass both for a game " +
+						"of another season, the preseason or the playoffs",
+				},
 			},
 		},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
@@ -891,10 +898,9 @@ func (s *Server) registerNewsSearchTool(name, description string, search newsSea
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			q := getStr(args, paramQuery)
 			limit := getInt(args, paramLimit, 10)
-			var days *int
-			if d, ok := args[paramDays]; ok {
-				di := toInt(d)
-				days = &di
+			var days *int // nil: any age. Like limit, 0 counts as omitted.
+			if n := getInt(args, paramDays, 0); n > 0 {
+				days = &n
 			}
 			relevant := getBool(args, paramRelevantOnly)
 			return search(ctx, q, limit, days, relevant)
@@ -928,7 +934,7 @@ func (s *Server) Start() error {
 		Addr:              s.addr,
 		Handler:           handler,
 		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      10 * time.Second,
+		WriteTimeout:      120 * time.Second,
 		IdleTimeout:       30 * time.Second,
 		ReadHeaderTimeout: 2 * time.Second,
 	}
@@ -945,11 +951,14 @@ func (s *Server) Start() error {
 // checks. Use /readyz for dependency-gated readiness.
 func (s *Server) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/" || r.URL.Path == "/health" || r.URL.Path == "/healthz" {
-		w.Header().Set("Content-Type", "application/json")
+		s.mu.RLock()
+		toolCount := len(s.tools)
+		s.mu.RUnlock()
+		w.Header().Set("Content-Type", contentTypeJSON)
 		if err := json.NewEncoder(w).Encode(map[string]any{
-			"status":  "ok",
-			"service": "fantasy-football-engine",
-			toolsKey:  len(s.tools),
+			toolStatus:  statusOK,
+			toolService: "fantasy-football-engine",
+			toolsKey:    toolCount,
 		}); err != nil {
 			slog.Warn("encode health response", "err", err)
 		}
@@ -980,8 +989,7 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 
 // handleMCP handles MCP JSON-RPC requests over HTTP.
 // This implements a simplified Streamable HTTP transport:
-// - POST with JSON-RPC body → response (JSON or SSE)
-// - GET → SSE stream for server-initiated messages (not used currently).
+// - POST with JSON-RPC body → response (JSON or 202 Accepted for notifications).
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	if !s.validateMCPRequest(w, r) {
 		return
@@ -995,7 +1003,26 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		Params  json.RawMessage `json:"params"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			http.Error(w, "request entity too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		if _, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
+			writeInvalidRequest(w)
+			return
+		}
 		writeJSONRPCError(w, nil, -32700, "parse error")
+		return
+	}
+	if req.Method == "" {
+		writeInvalidRequest(w)
+		return
+	}
+	if isNotification(req.ID, req.Method) {
+		if !strings.HasPrefix(req.Method, notificationPrefix) {
+			slog.Warn("ignored a JSON-RPC request without an id", "method", util.TruncateRunes(req.Method, 64))
+		}
+		w.WriteHeader(http.StatusAccepted)
 		return
 	}
 
@@ -1004,7 +1031,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeJSONRPCResult(w, req.ID, map[string]any{
 			"protocolVersion": "2025-03-26",
 			"capabilities": map[string]any{
-				"tools": map[string]any{},
+				toolsKey: map[string]any{},
 			},
 			"serverInfo": map[string]any{
 				"name":    "fantasy-football-engine",
@@ -1012,64 +1039,14 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 			},
 		})
 
+	case "ping":
+		writeJSONRPCResult(w, req.ID, map[string]any{})
+
 	case "tools/list":
-		s.mu.RLock()
-		tools := make([]map[string]any, 0, len(s.tools))
-		for _, tool := range s.tools {
-			entry := map[string]any{
-				"name":        tool.Name,
-				"description": tool.Description,
-				"inputSchema": tool.InputSchema,
-			}
-			if len(tool.Annotations) > 0 {
-				entry["annotations"] = tool.Annotations
-			}
-			tools = append(tools, entry)
-		}
-		s.mu.RUnlock()
-		writeJSONRPCResult(w, req.ID, map[string]any{"tools": tools})
+		s.handleToolsList(w, req.ID)
 
 	case "tools/call":
-		var params struct {
-			Name      string         `json:"name"`
-			Arguments map[string]any `json:"arguments"`
-		}
-		if err := json.Unmarshal(req.Params, &params); err != nil {
-			writeJSONRPCError(w, req.ID, -32602, "invalid params")
-			return
-		}
-		s.mu.RLock()
-		tool, ok := s.tools[params.Name]
-		s.mu.RUnlock()
-		if !ok {
-			writeJSONRPCError(w, req.ID, -32601, "tool not found: "+params.Name)
-			return
-		}
-		if missing := missingRequired(tool.InputSchema, params.Arguments); len(missing) > 0 {
-			writeJSONRPCError(w, req.ID, -32602, "missing required argument(s): "+strings.Join(missing, ", "))
-			return
-		}
-		result, err := tool.Handler(r.Context(), params.Arguments)
-		if err != nil {
-			writeJSONRPCResult(w, req.ID, map[string]any{
-				"content": []map[string]any{
-					{"type": "text", "text": "Error: " + err.Error()},
-				},
-				"isError": true,
-			})
-			return
-		}
-		// Serialize result as text content
-		resultJSON, err := json.MarshalIndent(result, "", "  ")
-		if err != nil {
-			slog.Warn("failed to marshal result", "err", err)
-			resultJSON = []byte("(unable to marshal result)")
-		}
-		writeJSONRPCResult(w, req.ID, map[string]any{
-			contentKey: []map[string]any{
-				{schemaType: textType, textType: string(resultJSON)},
-			},
-		})
+		s.handleToolsCall(w, r, req.ID, req.Params)
 
 	default:
 		writeJSONRPCError(w, req.ID, -32601, "method not found: "+req.Method)
@@ -1089,6 +1066,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 //     text/plain or form-encoded browser POST requests without preflight.
 func (s *Server) validateMCPRequest(w http.ResponseWriter, r *http.Request) bool {
 	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return false
 	}
@@ -1185,21 +1163,205 @@ func hasValidBearerToken(authHeader, expected string) bool {
 	return subtle.ConstantTimeCompare([]byte(token), []byte(expected)) == 1
 }
 
-// missingRequired returns the names of any InputSchema "required" fields not
-// present in args, so tools/call can reject an incomplete call up front
-// instead of letting the handler run with silently-defaulted zero values.
-func missingRequired(schema, args map[string]any) []string {
-	required, ok := schema["required"].([]string)
+const notificationPrefix = "notifications/"
+
+// isNotification reports whether a message must not be answered: it has no id.
+// Some clients send notifications with a null id; those are not answered either.
+func isNotification(id json.RawMessage, method string) bool {
+	id = bytes.TrimSpace(id)
+	return len(id) == 0 || (string(id) == "null" && strings.HasPrefix(method, notificationPrefix))
+}
+
+func (s *Server) handleToolsList(w http.ResponseWriter, id json.RawMessage) {
+	s.mu.RLock()
+	names := make([]string, 0, len(s.tools))
+	for name := range s.tools {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	tools := make([]map[string]any, 0, len(names))
+	for _, name := range names {
+		tool := s.tools[name]
+		entry := map[string]any{
+			"name":        tool.Name,
+			"description": tool.Description,
+			"inputSchema": tool.InputSchema,
+		}
+		if len(tool.Annotations) > 0 {
+			entry["annotations"] = tool.Annotations
+		}
+		tools = append(tools, entry)
+	}
+	s.mu.RUnlock()
+	writeJSONRPCResult(w, id, map[string]any{toolsKey: tools})
+}
+
+func (s *Server) handleToolsCall(w http.ResponseWriter, r *http.Request, id, rawParams json.RawMessage) {
+	var params struct {
+		Name      string         `json:"name"`
+		Arguments map[string]any `json:"arguments"`
+	}
+	if err := json.Unmarshal(rawParams, &params); err != nil {
+		writeJSONRPCError(w, id, -32602, "invalid params")
+		return
+	}
+	s.mu.RLock()
+	tool, ok := s.tools[params.Name]
+	s.mu.RUnlock()
 	if !ok {
+		writeJSONRPCError(w, id, -32602, "tool not found: "+params.Name)
+		return
+	}
+	if missing := missingRequired(tool.InputSchema, params.Arguments); len(missing) > 0 {
+		writeJSONRPCError(w, id, -32602, "missing required argument(s): "+strings.Join(missing, ", "))
+		return
+	}
+	if invalid := invalidArgs(tool.InputSchema, params.Arguments); len(invalid) > 0 {
+		writeJSONRPCError(w, id, -32602, "invalid argument(s): "+strings.Join(invalid, ", "))
+		return
+	}
+	result, err := tool.Handler(r.Context(), params.Arguments)
+	if err != nil {
+		writeToolError(w, id, "Error: "+err.Error())
+		return
+	}
+	// Serialize result as text content
+	resultJSON, err := json.MarshalIndent(result, "", "  ")
+	if err != nil {
+		slog.Warn("failed to marshal result", "err", err)
+		writeToolError(w, id, "Error: failed to marshal result: "+err.Error())
+		return
+	}
+	writeJSONRPCResult(w, id, map[string]any{
+		contentKey: []map[string]any{
+			{schemaType: textType, textType: string(resultJSON)},
+		},
+	})
+}
+
+func writeToolError(w http.ResponseWriter, id json.RawMessage, message string) {
+	writeJSONRPCResult(w, id, map[string]any{
+		contentKey: []map[string]any{
+			{schemaType: textType, textType: message},
+		},
+		isErrorKey: true,
+	})
+}
+
+// missingRequired returns the names of any InputSchema "required" fields not
+// present in args (or set to nil or a whitespace-only string), so tools/call
+// can reject an incomplete call up front instead of letting the handler run
+// with silently-defaulted zero values.
+func missingRequired(schema, args map[string]any) []string {
+	required := requiredFields(schema)
+	if len(required) == 0 {
 		return nil
 	}
 	var missing []string
 	for _, name := range required {
-		if _, ok := args[name]; !ok {
+		if isMissingArg(args, name) {
 			missing = append(missing, name)
 		}
 	}
 	return missing
+}
+
+func requiredFields(schema map[string]any) []string {
+	raw, ok := schema[schemaRequired]
+	if !ok {
+		return nil
+	}
+	switch req := raw.(type) {
+	case []string:
+		return req
+	case []any:
+		out := make([]string, 0, len(req))
+		for _, item := range req {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func isMissingArg(args map[string]any, name string) bool {
+	val, ok := args[name]
+	if !ok || val == nil {
+		return true
+	}
+	if s, isStr := val.(string); isStr && strings.TrimSpace(s) == "" {
+		return true
+	}
+	return false
+}
+
+// invalidArgs describes the arguments whose JSON type is not the one their
+// InputSchema property declares, sorted by name. The helpers below turn such a
+// value into 0, false or an empty list, so without this check "week": "5" asks
+// for week 0 and "adds": [null] leaves a roster move half done. A null or blank
+// argument counts as omitted, as in missingRequired.
+func invalidArgs(schema, args map[string]any) []string {
+	props, ok := schema[schemaProperties].(map[string]any)
+	if !ok {
+		return nil
+	}
+	var invalid []string
+	for name, val := range args {
+		prop, declared := props[name].(map[string]any)
+		if !declared || isMissingArg(args, name) {
+			continue
+		}
+		if want := expectedType(prop, val); want != "" {
+			invalid = append(invalid, name+" must be "+want)
+		}
+	}
+	slices.Sort(invalid)
+	return invalid
+}
+
+// expectedType names the type a property declares when val does not have it,
+// and returns "" when it does.
+func expectedType(prop map[string]any, val any) string {
+	switch prop[schemaType] {
+	case schemaTypeString:
+		if !isStringArg(val) {
+			return "a string"
+		}
+	case schemaTypeInteger:
+		if _, ok := parseInt(val); !ok {
+			return "an integer"
+		}
+	case schemaTypeBoolean:
+		if _, ok := val.(bool); !ok {
+			return "a boolean"
+		}
+	case schemaTypeArray:
+		if !isStringListArg(val) {
+			return "an array of strings"
+		}
+	}
+	return ""
+}
+
+// isStringArg reports whether val can stand for a string argument: a string, or
+// an id sent as a number that is small enough to have kept all its digits. Long
+// ids, such as a league_id, have to be sent as strings.
+func isStringArg(val any) bool {
+	if _, ok := val.(string); ok {
+		return true
+	}
+	_, ok := parseInt(val)
+	return ok
+}
+
+// isStringListArg reports whether val is an array of string arguments. A null
+// item is not one: it stands for a value the caller failed to look up.
+func isStringListArg(val any) bool {
+	items, ok := val.([]any)
+	return ok && !slices.ContainsFunc(items, func(item any) bool { return !isStringArg(item) })
 }
 
 func writeJSONRPCResult(w http.ResponseWriter, id json.RawMessage, result any) {
@@ -1212,6 +1374,15 @@ func writeJSONRPCResult(w http.ResponseWriter, id json.RawMessage, result any) {
 	if err := json.NewEncoder(w).Encode(resp); err != nil {
 		slog.Warn("failed to encode JSON-RPC result", "err", err)
 	}
+}
+
+// writeInvalidRequest refuses JSON that is not one JSON-RPC request or
+// notification. The HTTP status has to say so too, because a client may take any
+// 2xx for "accepted".
+func writeInvalidRequest(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", contentTypeJSON)
+	w.WriteHeader(http.StatusBadRequest)
+	writeJSONRPCError(w, nil, -32600, "invalid request: expected a single JSON-RPC message with a method (batches are not supported)")
 }
 
 func writeJSONRPCError(w http.ResponseWriter, id json.RawMessage, code int, message string) {
@@ -1242,12 +1413,14 @@ const (
 	rankingsDefaultMarket   = 14
 )
 
-// rankingsSourceMarket maps a rankings source name to its default market.
-var rankingsSourceMarket = map[string]int{
-	rankingsSrcFantasyCalc:  1,
-	rankingsSrcDynastyDaddy: 14,
-	rankingsSrcKeepTradeCut: 0,
-	rankingsSrcFantasyPros:  1,
+// rankingsSourceMarkets maps each rankings source name to its allowed market
+// IDs, with the first entry serving as the default market when only source is
+// provided.
+var rankingsSourceMarkets = map[string][]int{
+	rankingsSrcFantasyCalc:  {1, 2, 3},
+	rankingsSrcDynastyDaddy: {14},
+	rankingsSrcKeepTradeCut: {0},
+	rankingsSrcFantasyPros:  {1},
 }
 
 // rankingsMarketSource maps a market id to its canonical source name.
@@ -1264,67 +1437,120 @@ var rankingsMarketSource = map[int]string{
 
 // resolveRankingsSourceMarket derives the (source, market) pair from the
 // tool arguments using these rules:
-//   - Both given: use as-is.
-//   - Only source: derive market from rankingsSourceMarket.
+//   - Both given: validate source is known and market belongs to source.
+//   - Only source: derive default market from rankingsSourceMarkets.
 //   - Only market: derive source from rankingsMarketSource.
 //   - Neither: default to Dynasty Daddy, market 14.
 //
 // Returns (source, market, true) on success, or ("", 0, false) if an
-// explicitly-passed source or market is unknown.
+// explicitly-passed source or market is unknown, non-numeric, or incompatible.
 func resolveRankingsSourceMarket(args map[string]any) (string, int, bool) {
-	srcArg, hasSrc := args["source"]
-	mktArg, hasMkt := args["market"]
-
-	source := ""
-	if hasSrc && srcArg != nil {
-		source = fmt.Sprint(srcArg)
+	source, ok := parseOptionalSource(args)
+	if !ok {
+		return "", 0, false
 	}
-	market := -1
-	if hasMkt && mktArg != nil {
-		market = toInt(mktArg)
+	market, hasMkt, ok := parseOptionalMarket(args)
+	if !ok {
+		return "", 0, false
 	}
 
 	switch {
-	case source != "" && market >= 0:
-		// Both explicit — validate.
-		if _, ok := rankingsSourceMarket[source]; !ok {
+	case source != "" && hasMkt:
+		allowed, validSrc := rankingsSourceMarkets[source]
+		if !validSrc || !slices.Contains(allowed, market) {
 			return "", 0, false
 		}
 		return source, market, true
 	case source != "":
-		// Source only — derive market.
-		m, ok := rankingsSourceMarket[source]
-		if !ok {
+		allowed, validSrc := rankingsSourceMarkets[source]
+		if !validSrc || len(allowed) == 0 {
 			return "", 0, false
 		}
-		return source, m, true
-	case market >= 0:
-		// Market only — derive source.
-		s, ok := rankingsMarketSource[market]
-		if !ok {
+		return source, allowed[0], true
+	case hasMkt:
+		src, validMkt := rankingsMarketSource[market]
+		if !validMkt {
 			return "", 0, false
 		}
-		return s, market, true
+		return src, market, true
 	default:
-		// Neither — default.
 		return rankingsSrcDynastyDaddy, rankingsDefaultMarket, true
 	}
 }
 
+func parseOptionalSource(args map[string]any) (string, bool) {
+	srcArg, hasSrc := args["source"]
+	if !hasSrc || srcArg == nil {
+		return "", true
+	}
+	s, ok := srcArg.(string)
+	if !ok {
+		return "", false
+	}
+	return strings.TrimSpace(s), true
+}
+
+func parseOptionalMarket(args map[string]any) (int, bool, bool) {
+	if isMissingArg(args, "market") {
+		return 0, false, true
+	}
+	m, ok := parseInt(args["market"])
+	if !ok {
+		return 0, false, false
+	}
+	return m, true, true
+}
+
+// maxExactInt bounds the integers a JSON number can carry: from 2^53 on,
+// decoding to float64 may have rounded the value to a neighbor.
+const maxExactInt = 1 << 53
+
+func parseInt(v any) (int, bool) {
+	switch val := v.(type) {
+	case int:
+		return val, true
+	case float64:
+		if math.Trunc(val) != val || math.Abs(val) >= maxExactInt {
+			return 0, false
+		}
+		return int(val), true
+	default:
+		return 0, false
+	}
+}
+
+// positionArg returns the position filter, or nil without one. The player table
+// stores Sleeper's upper-case codes and queries match them exactly, so "qb"
+// would find nobody.
+func positionArg(args map[string]any) *string {
+	pos := strings.ToUpper(strings.TrimSpace(getStr(args, paramPosition)))
+	if pos == "" {
+		return nil
+	}
+	return &pos
+}
+
 func getStr(m map[string]any, key string) string {
-	v, ok := m[key]
-	if !ok || v == nil {
+	if isMissingArg(m, key) {
 		return ""
+	}
+	return argString(m[key])
+}
+
+// argString formats an argument as a string. fmt.Sprint alone would print a
+// number of seven or more digits as "2.02610101e+08".
+func argString(v any) string {
+	if f, ok := v.(float64); ok {
+		return strconv.FormatFloat(f, 'f', -1, 64)
 	}
 	return fmt.Sprint(v)
 }
 
 func getInt(m map[string]any, key string, def int) int {
-	v, ok := m[key]
-	if !ok || v == nil {
+	if isMissingArg(m, key) {
 		return def
 	}
-	return toInt(v)
+	return toInt(m[key])
 }
 
 func getBool(m map[string]any, key string) bool {
@@ -1361,7 +1587,10 @@ func toStrSlice(v any) []string {
 	}
 	result := make([]string, 0, len(arr))
 	for _, item := range arr {
-		result = append(result, fmt.Sprint(item))
+		if item == nil {
+			continue
+		}
+		result = append(result, argString(item))
 	}
 	return result
 }
