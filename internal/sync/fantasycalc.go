@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -135,7 +136,7 @@ func (s *FantasyCalcSyncer) fetchFantasyCalcData(ctx context.Context, combo mode
 	}
 
 	var data []map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSyncResponseBytes)).Decode(&data); err != nil {
 		return nil, fmt.Errorf("decode FantasyCalc: %w", err)
 	}
 	return data, nil

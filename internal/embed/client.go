@@ -39,6 +39,10 @@ const minEmbedChars = 64
 // under the cap.
 const maxErrorBodyBytes = 64 << 10 // 64 KiB
 
+// maxEmbedResponseBytes caps how much of a 200 OK /v1/embeddings JSON response
+// is decoded. It is a var so tests can lower it without large allocations.
+var maxEmbedResponseBytes int64 = 16 << 20 // 16 MiB
+
 // Client is an embedding client that calls a llama-server HTTP endpoint.
 type Client struct {
 	url    string
@@ -168,7 +172,7 @@ func (c *Client) embedBatch(ctx context.Context, texts []string) ([][]float32, e
 	}
 
 	var result embedResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxEmbedResponseBytes)).Decode(&result); err != nil {
 		return nil, fmt.Errorf("decode embed response: %w", err)
 	}
 

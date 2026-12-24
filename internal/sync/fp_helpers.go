@@ -14,6 +14,11 @@ import (
 // the error message — error paths must not become unbounded allocations.
 const maxErrorBodyBytes = 64 << 10 // 64 KiB
 
+// maxSyncResponseBytes caps how much of a 200 OK JSON response body is decoded
+// by external sync clients (FantasyPros, Dynasty Daddy, FantasyCalc). It is a
+// var so tests can lower it without allocating tens of MiB.
+var maxSyncResponseBytes int64 = 32 << 20 // 32 MiB
+
 // fetchFPJSON issues an authenticated GET request against a FantasyPros API
 // endpoint and decodes the JSON response into out. reqErrCtx and
 // decodeErrCtx customize the wrapped error messages for the request and
@@ -50,7 +55,7 @@ func fetchFPJSON(
 		return fmt.Errorf("%w (%d): %s", httpErr, resp.StatusCode, string(body))
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSyncResponseBytes)).Decode(out); err != nil {
 		return fmt.Errorf("%s: %w", decodeErrCtx, err)
 	}
 	return nil

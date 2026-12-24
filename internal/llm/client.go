@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 
 	"ff-engine/internal/telemetry"
 )
@@ -22,6 +23,10 @@ var (
 // maxErrorBodyBytes caps how much of a non-200 response body is read for
 // the error message — error paths must not become unbounded allocations.
 const maxErrorBodyBytes = 64 << 10 // 64 KiB
+
+// maxChatResponseBytes caps how much of a 200 OK chat response is read. It is
+// a var so tests can lower it without large allocations.
+var maxChatResponseBytes int64 = 16 << 20 // 16 MiB
 
 // Provider identifiers recognized by the chat client. "ollama-cloud" is the
 // default and speaks Ollama's native /api/chat protocol. "agentgateway"
@@ -106,6 +111,20 @@ type openaiChatChoice struct {
 
 // Chat sends a single-turn user message and returns the assistant's response.
 func (c *Client) Chat(ctx context.Context, prompt string, temperature float64) (string, error) {
+	return c.ChatWithSystem(ctx, "", prompt, temperature)
+}
+
+// ChatWithSystem sends a chat completion with an optional system instruction
+// message separated from the user data message, and returns the assistant's
+// response. Separating trusted instructions (system role) from untrusted
+// external text (user role) reduces prompt-injection surface.
+func (c *Client) ChatWithSystem(ctx context.Context, systemPrompt, userPrompt string, temperature float64) (string, error) {
+	messages := make([]chatMessage, 0, 2)
+	if systemPrompt != "" {
+		messages = append(messages, chatMessage{Role: "system", Content: systemPrompt})
+	}
+	messages = append(messages, chatMessage{Role: "user", Content: userPrompt})
+
 	var (
 		endpoint string
 		body     any
@@ -114,7 +133,7 @@ func (c *Client) Chat(ctx context.Context, prompt string, temperature float64) (
 		endpoint = c.url + "/v1/chat/completions"
 		body = openaiChatRequest{
 			Model:       c.model,
-			Messages:    []chatMessage{{Role: "user", Content: prompt}},
+			Messages:    messages,
 			Stream:      false,
 			Temperature: temperature,
 		}
@@ -122,7 +141,7 @@ func (c *Client) Chat(ctx context.Context, prompt string, temperature float64) (
 		endpoint = c.url + "/api/chat"
 		body = chatRequest{
 			Model:    c.model,
-			Messages: []chatMessage{{Role: "user", Content: prompt}},
+			Messages: messages,
 			Stream:   false,
 			Think:    false,
 			Options:  chatOptions{Temperature: temperature},
@@ -149,13 +168,17 @@ func (c *Client) Chat(ctx context.Context, prompt string, temperature float64) (
 	}
 	defer resp.Body.Close()
 
-	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
-	if readErr != nil {
-		respBody = []byte("(unable to read response body)")
+	if resp.StatusCode != http.StatusOK {
+		errBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+		if readErr != nil {
+			errBody = []byte("(unable to read response body)")
+		}
+		return "", fmt.Errorf("%w (%d): %s", errChatHTTP, resp.StatusCode, string(errBody))
 	}
 
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("%w (%d): %s", errChatHTTP, resp.StatusCode, string(respBody))
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxChatResponseBytes))
+	if err != nil {
+		return "", fmt.Errorf("read chat response: %w", err)
 	}
 
 	content, err := c.decodeContent(respBody)
@@ -193,4 +216,46 @@ func (c *Client) ModelTag() string {
 		return c.provider + ":" + c.model
 	}
 	return "ollama:" + c.model
+}
+
+// SanitizeInline prepares a short untrusted string (such as a Sleeper display
+// name, username, or headline) for single-line prompt interpolation by
+// replacing control characters and newlines with spaces, dropping invisible
+// characters, collapsing whitespace, and capping length to maxChars runes
+// (when maxChars > 0).
+func SanitizeInline(s string, maxChars int) string {
+	var b strings.Builder
+	written, pendingSpace := 0, false
+	for _, r := range s {
+		if isInvisible(r) {
+			continue
+		}
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			pendingSpace = written > 0
+			continue
+		}
+		if pendingSpace {
+			b.WriteByte(' ')
+			written++
+			pendingSpace = false
+		}
+		if maxChars > 0 && written >= maxChars {
+			break
+		}
+		b.WriteRune(r)
+		written++
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// isInvisible reports whether r can carry text that a model reads and a person
+// does not see: bidi controls, zero-width characters, and the tags and
+// variation selectors of plane 14. The zero-width joiner and non-joiner are
+// not included, because emoji and several scripts need them.
+func isInvisible(r rune) bool {
+	const zeroWidthNonJoiner, zeroWidthJoiner = '\u200c', '\u200d'
+	if r == zeroWidthNonJoiner || r == zeroWidthJoiner {
+		return false
+	}
+	return unicode.Is(unicode.Cf, r) || (r >= 0xE0000 && r <= 0xE0FFF)
 }

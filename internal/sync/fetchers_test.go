@@ -573,3 +573,73 @@ func TestFetchFPJSONMissingSecret(t *testing.T) {
 		t.Fatalf("want secret error, got %v", err)
 	}
 }
+
+func TestSyncFetchers_OversizedBodyRejected(t *testing.T) {
+	origCap := maxSyncResponseBytes
+	origDD := ddURL
+	origFC := fcBase
+	origFP := fpRankingsURLFmt
+	t.Cleanup(func() {
+		maxSyncResponseBytes = origCap
+		ddURL = origDD
+		fcBase = origFC
+		fpRankingsURLFmt = origFP
+	})
+
+	maxSyncResponseBytes = 32
+	oversized := `[{"name":"` + strings.Repeat("x", 200) + `"}]`
+	srv := stubJSONServer(t, http.StatusOK, oversized, nil)
+	defer srv.Close()
+
+	ddURL = srv.URL
+	if _, err := NewRankingsSyncer(nil).fetchRankingsData(t.Context(), 1); err == nil || !strings.Contains(err.Error(), "decode rankings") {
+		t.Fatalf("oversized rankings error = %v, want decode error", err)
+	}
+
+	fcBase = srv.URL
+	if _, err := NewFantasyCalcSyncer(nil).fetchFantasyCalcData(t.Context(), models.FormatCombos[0]); err == nil ||
+		!strings.Contains(err.Error(), "decode FantasyCalc") {
+		t.Fatalf("oversized FantasyCalc error = %v, want decode error", err)
+	}
+
+	fpOversized := `{"players":[{"player_name":"` + strings.Repeat("y", 200) + `"}]}`
+	fpSrv := stubJSONServer(t, http.StatusOK, fpOversized, nil)
+	defer fpSrv.Close()
+	fpRankingsURLFmt = fpSrv.URL
+	cfg := fpTestConfig(t, "test-key")
+	if _, err := NewFPRankingsSyncer(nil, cfg).fetchFPRankingsData(t.Context()); err == nil ||
+		!strings.Contains(err.Error(), "decode FP rankings") {
+		t.Fatalf("oversized FP rankings error = %v, want decode error", err)
+	}
+}
+
+func TestFetchFPRankingsData_CrossHostRedirectStripsAPIKey(t *testing.T) {
+	origFP := fpRankingsURLFmt
+	t.Cleanup(func() { fpRankingsURLFmt = origFP })
+
+	var gotKey string
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotKey = r.Header.Get("X-Api-Key")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"players":[{"player_name":"A"}]}`))
+	}))
+	defer target.Close()
+
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/rankings", http.StatusFound)
+	}))
+	defer origin.Close()
+
+	fpRankingsURLFmt = origin.URL
+	cfg := fpTestConfig(t, "fp-secret-key")
+	players, err := NewFPRankingsSyncer(nil, cfg).fetchFPRankingsData(t.Context())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(players) != 1 {
+		t.Fatalf("want 1 player, got %d", len(players))
+	}
+	if gotKey != "" {
+		t.Fatalf("X-Api-Key leaked across redirect hosts: %q", gotKey)
+	}
+}
