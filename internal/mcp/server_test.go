@@ -499,7 +499,7 @@ func TestToolsCallRejectsWronglyTypedArguments(t *testing.T) {
 		{"boolean as string", `{"flag":"true"}`, "flag must be a boolean"},
 		{"string as list", `{"str":["a"]}`, "str must be a string"},
 		{"string as boolean", `{"str":true}`, "str must be a string"},
-		{"numeric id that lost digits", `{"str":1312183009700499456}`, "str must be a string"},
+		{"numeric id that lost digits", `{"str":1000000000000000001}`, "str must be a string"},
 		{"list as string", `{"list":"x"}`, "list must be an array of strings"},
 		{"null in list", `{"list":["x",null]}`, "list must be an array of strings"},
 		{"nested list", `{"list":[["x"]]}`, "list must be an array of strings"},

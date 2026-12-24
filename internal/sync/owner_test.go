@@ -2,6 +2,7 @@ package sync
 
 import (
 	"bytes"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -10,17 +11,24 @@ import (
 	"ff-engine/internal/sleeper"
 )
 
+func TestLeaguemateSyncer_RequiresUserID(t *testing.T) {
+	syncer := newLeaguemateSyncerWithDB(newFakeLeaguemateDB(), nil)
+	if _, err := syncer.Sync(t.Context(), 15, "2026"); !errors.Is(err, errUserIDRequired) {
+		t.Errorf("Sync without user id: got %v, want %v", err, errUserIDRequired)
+	}
+}
+
 func TestLeaguemateSyncer_SetUserID(t *testing.T) {
 	srv := newMockSleeperServer(t, map[string]any{
 		"/user/42/leagues/nfl/2026": []map[string]any{{"league_id": "m1"}},
 		"/league/m1/rosters": []map[string]any{
 			{"roster_id": 1, "owner_id": "42", "co_owners": []string{"partner"}},
-			{"roster_id": 2, "owner_id": models.MarkisUserID},
+			{"roster_id": 2, "owner_id": "99"},
 			{"roster_id": 3, "owner_id": "friend", "co_owners": []string{"42"}},
 		},
-		"/league/m1/users": []map[string]any{{"user_id": "42"}, {"user_id": models.MarkisUserID}},
-		"/user/" + models.MarkisUserID + "/leagues/nfl/2026": []map[string]any{},
-		"/user/partner/leagues/nfl/2026":                     []map[string]any{{"league_id": "x1"}},
+		"/league/m1/users":               []map[string]any{{"user_id": "42"}, {"user_id": "99"}},
+		"/user/99/leagues/nfl/2026":      []map[string]any{},
+		"/user/partner/leagues/nfl/2026": []map[string]any{{"league_id": "x1"}},
 	})
 	fakeDB := newFakeLeaguemateDB()
 	syncer := newLeaguemateSyncerWithDB(fakeDB, sleeper.New(srv.URL))
@@ -29,14 +37,14 @@ func TestLeaguemateSyncer_SetUserID(t *testing.T) {
 	if _, err := syncer.Sync(t.Context(), 15, "2026"); err != nil {
 		t.Fatal(err)
 	}
-	for uid, want := range map[string]bool{"42": true, models.MarkisUserID: false} {
-		if got := fakeDB.users[uid].isMarkis; got != want {
+	for uid, want := range map[string]bool{"42": true, "99": false} {
+		if got := fakeDB.users[uid].isOwner; got != want {
 			t.Errorf("sleeper_user %s: owner flag = %v, want %v", uid, got, want)
 		}
 	}
-	if !fakeDB.managers[managerKey{"m1", 1, "42"}].isMarkis ||
-		!fakeDB.managers[managerKey{"m1", 3, "42"}].isMarkis ||
-		fakeDB.managers[managerKey{"m1", 2, models.MarkisUserID}].isMarkis {
+	if !fakeDB.managers[managerKey{"m1", 1, "42"}].isOwner ||
+		!fakeDB.managers[managerKey{"m1", 3, "42"}].isOwner ||
+		fakeDB.managers[managerKey{"m1", 2, "99"}].isOwner {
 		t.Errorf("league_manager owner flags are wrong: %+v", fakeDB.managers)
 	}
 	if _, ok := fakeDB.leagues["x1"]; ok {

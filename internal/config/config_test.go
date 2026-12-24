@@ -8,6 +8,7 @@ import (
 )
 
 func TestTelemetryConfig_Defaults(t *testing.T) {
+	t.Setenv("SLEEPER_USER_ID", "42")
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(path, []byte("telemetry:\n  oTelEndpoint: \"http://localhost:4318\"\n"), 0o600); err != nil {
@@ -32,6 +33,7 @@ func TestTelemetryConfig_Defaults(t *testing.T) {
 }
 
 func TestTelemetryConfig_MetricsAddr(t *testing.T) {
+	t.Setenv("SLEEPER_USER_ID", "42")
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(path, []byte("telemetry:\n  oTelEndpoint: \"\"\n  metricsAddr: \":3101\"\n"), 0o600); err != nil {
@@ -50,6 +52,7 @@ func TestTelemetryConfig_MetricsAddr(t *testing.T) {
 }
 
 func TestServerConfig_NoMetricsAddr(t *testing.T) {
+	t.Setenv("SLEEPER_USER_ID", "42")
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(path, []byte("server:\n  mcpAddr: \":3200\"\n  metricsAddr: \":9999\"\n"), 0o600); err != nil {
@@ -65,6 +68,7 @@ func TestServerConfig_NoMetricsAddr(t *testing.T) {
 }
 
 func TestServerConfig_MCPSecurityOptions(t *testing.T) {
+	t.Setenv("SLEEPER_USER_ID", "42")
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 	raw := "server:\n  mcpAuthToken: \"yaml-token\"\n  mcpAllowedOrigins:\n    - \"https://ui.homelab.local\"\n"
@@ -125,6 +129,7 @@ func TestServerConfig_MCPAuthTokenResolution(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SLEEPER_USER_ID", "42")
 			t.Setenv("FF_TEST_MCP_TOKEN", "referenced")
 			t.Setenv("FF_TEST_MCP_UNSET", "")
 			t.Setenv("FF_MCP_AUTH_TOKEN", tc.env)
@@ -166,6 +171,7 @@ func TestConfigExample_ResolvesSecrets(t *testing.T) {
 	}
 	t.Setenv("FF_SECRETS_DIR", secretsDir)
 	t.Setenv("LLM_API_KEY", "")
+	t.Setenv("SLEEPER_USER_ID", "123456789012345678")
 
 	cfg, err := Load(filepath.Join("..", "..", "config.example.yaml"))
 	if err != nil {
@@ -198,6 +204,7 @@ func TestConfigExample_ResolvesSecrets(t *testing.T) {
 
 func loadYAML(t *testing.T, raw string) *Config {
 	t.Helper()
+	t.Setenv("SLEEPER_USER_ID", "42")
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)

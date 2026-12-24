@@ -206,7 +206,7 @@ func TestWeeklyStatsNeedsWeek(t *testing.T) {
 func TestCreateLeagueTransactionPayload(t *testing.T) {
 	fake := newGraphQLFake(t, "tok", ok(`{"data":{"transaction":`+txnJSON+`}}`))
 	txn, err := fake.client.CreateLeagueTransaction(context.Background(),
-		"1312051514470055936", "free_agent", map[string]int{"12502": 4, "9": 3}, map[string]int{"5022": 4})
+		"lg-1", "free_agent", map[string]int{"12502": 4, "9": 3}, map[string]int{"5022": 4})
 	if err != nil {
 		t.Fatalf("CreateLeagueTransaction: %v", err)
 	}
@@ -225,7 +225,7 @@ func TestCreateLeagueTransactionPayload(t *testing.T) {
 	}
 	// json numbers arrive as float64; keys are sorted so the payload is stable.
 	want := map[string]any{
-		"league_id": "1312051514470055936", "type": "free_agent",
+		"league_id": "lg-1", "type": "free_agent",
 		"k_adds": []any{"12502", "9"}, "v_adds": []any{4.0, 3.0},
 		"k_drops": []any{"5022"}, "v_drops": []any{4.0},
 	}
@@ -266,9 +266,9 @@ func TestCreateLeagueTransactionValidation(t *testing.T) {
 func TestMyRosterIDFindsOwnedRoster(t *testing.T) {
 	fake := newGraphQLFake(t, "tok", func(query string) (int, string) {
 		if strings.Contains(query, "me { user_id }") {
-			return http.StatusOK, `{"data":{"me":{"user_id":"558115100726579200"}}}`
+			return http.StatusOK, `{"data":{"me":{"user_id":"100"}}}`
 		}
-		return http.StatusOK, `{"data":{"rosters":[{"roster_id":1,"owner_id":"2"},{"roster_id":4,"owner_id":"558115100726579200"}]}}`
+		return http.StatusOK, `{"data":{"rosters":[{"roster_id":1,"owner_id":"2"},{"roster_id":4,"owner_id":"100"}]}}`
 	})
 	rosterID, err := fake.client.MyRosterID(context.Background(), "1")
 	if err != nil {

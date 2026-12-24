@@ -8,24 +8,22 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"ff-engine/internal/models"
 )
 
-// An owner setting that run does not hand over leaves the author's account or
-// leagues in place, so the daemon of another owner would work for the author.
+// An owner setting that run does not hand over leaves an empty or environment
+// account in place, so the daemon would not follow the configured owner.
 func TestRun_FollowsConfiguredOwner(t *testing.T) {
 	restoreDaemonLogger(t)
 	allowSelfSIGTERM(t)
-	// Every user has a league, and the author and user 42 have a team in every
-	// league, so a wrong request is answered too. The ids tell who was asked for.
+	// Every user has a league, and users 99 and 42 have a team in every league,
+	// so a wrong request is answered too. The ids tell who was asked for.
 	mux := http.NewServeMux()
 	mux.HandleFunc("/user/{user}/leagues/nfl/{season}", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `[{"league_id":"league-of-%s"}]`, r.PathValue("user"))
 	})
 	mux.HandleFunc("/league/{league}/rosters", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `[{"owner_id":"%s","players":["author-in-%s"]},{"owner_id":"42","players":["42-in-%[2]s"]}]`,
-			models.MarkisUserID, r.PathValue("league"))
+		fmt.Fprintf(w, `[{"owner_id":"99","players":["env-in-%s"]},{"owner_id":"42","players":["42-in-%[1]s"]}]`,
+			r.PathValue("league"))
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) })
 	sleeperAPI := httptest.NewServer(mux)
@@ -64,6 +62,7 @@ scheduler:
     - {name: managers, schedule: "* * * * * *", step: sync.assess_leaguemates}
     - {name: leagues, schedule: "* * * * * *", step: sync.leaguemates}
 `)
+	t.Setenv("SLEEPER_USER_ID", "99")
 	done := make(chan int, 1)
 	go func() { done <- run([]string{"-config", path}) }()
 	pollDaemon(t, "http://"+addr+"/healthz", done)

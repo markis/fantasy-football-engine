@@ -119,7 +119,7 @@ func TestIntegration_OneBadRankingLosesOnlyItself(t *testing.T) {
 func leagueRows(t *testing.T, pool *db.Pool) []string {
 	t.Helper()
 	return dbtest.Rows[string](t, pool, `
-		SELECT concat_ws(' ', 'manager', roster_id, user_id, COALESCE(team_name, '-'), COALESCE(wins::text, '-'), is_markis)
+		SELECT concat_ws(' ', 'manager', roster_id, user_id, COALESCE(team_name, '-'), COALESCE(wins::text, '-'), is_owner)
 		FROM league_manager
 		UNION ALL
 		SELECT concat_ws(' ', 'player', roster_id, sleeper_player_id, slot) FROM leaguemate_roster_player
@@ -178,8 +178,8 @@ func TestIntegration_LeagueSnapshot(t *testing.T) {
 	sync()
 	check("second sync", "manager 1 42 - - t", "player 1 p3 bench")
 	names := dbtest.Rows[string](t, pool, `
-		SELECT concat_ws(' ', name, is_markis_league) FROM league
-		UNION ALL SELECT concat_ws(' ', display_name, is_markis) FROM sleeper_user ORDER BY 1`)
+		SELECT concat_ws(' ', name, is_owner_league) FROM league
+		UNION ALL SELECT concat_ws(' ', display_name, is_owner) FROM sleeper_user ORDER BY 1`)
 	if want := []string{"Me t", "Mine t", "Rival f"}; !slices.Equal(names, want) {
 		t.Errorf("names and owner flags = %q, want the known ones kept: %q", names, want)
 	}
@@ -190,7 +190,7 @@ func TestIntegration_AssessLeaguemates(t *testing.T) {
 	// Rival 43 has roster 2 in league A and roster 1 in league B. "old" was
 	// renewed as A, and C is a league that the owner is not in.
 	for _, sql := range []string{
-		`INSERT INTO league (league_id, is_markis_league, previous_league_id)
+		`INSERT INTO league (league_id, is_owner_league, previous_league_id)
 			VALUES ('A', true, 'old'), ('B', true, NULL), ('old', true, NULL), ('C', false, NULL)`,
 		`INSERT INTO sleeper_user (user_id, username) VALUES ('42', 'me'), ('43', 'rival'), ('44', 'done'), ('45', 'left'), ('46', 'stranger')`,
 		`INSERT INTO league_manager (league_id, user_id, roster_id, wins, losses) VALUES

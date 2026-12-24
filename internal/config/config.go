@@ -86,9 +86,9 @@ type SleeperConfig struct {
 	BaseURL         string `default:"https://api.sleeper.app/v1" yaml:"baseUrl"`
 	RateLimitPerMin int    `default:"1000"                       yaml:"rateLimitPerMin"`
 
-	// UserID is the Sleeper account this daemon works for (default
-	// models.MarkisUserID, set by Load), and Leagues are that account's leagues
-	// whose format matters, see LeagueFormats.
+	// UserID is the Sleeper account this daemon works for (from sleeper.userId
+	// or env SLEEPER_USER_ID), and Leagues are that account's leagues whose
+	// format matters, see LeagueFormats.
 	UserID  string         `yaml:"userId"`
 	Leagues []LeagueConfig `yaml:"leagues"`
 
@@ -112,13 +112,8 @@ type LeagueConfig struct {
 	Type   string `yaml:"type"`   // "dynasty" (default) or "redraft", which gets no team assessment
 }
 
-// LeagueFormats returns the formats of the configured leagues by league id. A
-// config without a leagues option gets the built-in leagues, but only for the
-// built-in owner: nobody else has a team in them.
+// LeagueFormats returns the formats of the configured leagues by league id.
 func (c *SleeperConfig) LeagueFormats() map[string]models.LeagueFormat {
-	if c.Leagues == nil && c.UserID == models.MarkisUserID {
-		return models.LeagueFormats
-	}
 	formats := make(map[string]models.LeagueFormat, len(c.Leagues))
 	for i := range c.Leagues {
 		lg := &c.Leagues[i]
@@ -127,9 +122,24 @@ func (c *SleeperConfig) LeagueFormats() map[string]models.LeagueFormat {
 	return formats
 }
 
+// resolveOwner resolves sleeper.userId from the config value (expanding $VAR /
+// ${VAR} references) or env SLEEPER_USER_ID when blank, then validates the
+// owner and leagues.
+func (c *SleeperConfig) resolveOwner() error {
+	uid := expandEnv(c.UserID)
+	if uid == "" {
+		uid = strings.TrimSpace(os.Getenv("SLEEPER_USER_ID"))
+	}
+	c.UserID = uid
+	return c.validateOwner()
+}
+
 // validateOwner refuses a user id that is blank or cannot be one, such as a
 // username. The daemon would follow the wrong account, or none, without a sign.
 func (c *SleeperConfig) validateOwner() error {
+	if c.UserID == "" {
+		return fmt.Errorf("sleeper.userId: %w: required (set sleeper.userId or SLEEPER_USER_ID)", errInvalidUserID)
+	}
 	if !isSleeperID(c.UserID) {
 		return fmt.Errorf("sleeper.userId: %w: %q is not a number", errInvalidUserID, c.UserID)
 	}
@@ -218,9 +228,6 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("read config %s: %w", path, err)
 	}
 	var cfg Config
-	// Set before decoding, the default only stays if the file has no value. The
-	// defaults package would also put it in place of an id that is blank by mistake.
-	cfg.Sleeper.UserID = models.MarkisUserID
 	// The defaults package takes a 0 for an unset field, but here it means that
 	// nothing is sampled. Set before decoding, the default only stays if the file
 	// has no value.
@@ -231,7 +238,7 @@ func Load(path string) (*Config, error) {
 	if err := defaults.Set(&cfg); err != nil {
 		return nil, fmt.Errorf("set config defaults: %w", err)
 	}
-	if err := cfg.Sleeper.validateOwner(); err != nil {
+	if err := cfg.Sleeper.resolveOwner(); err != nil {
 		return nil, err
 	}
 	cfg.resolveSecrets()

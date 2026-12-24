@@ -2,13 +2,10 @@ package config
 
 import (
 	"errors"
-	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"ff-engine/internal/models"
 )
 
 func loadOwnerYAML(t *testing.T, body string) (*Config, error) {
@@ -22,44 +19,57 @@ func loadOwnerYAML(t *testing.T, body string) (*Config, error) {
 	return Load(path)
 }
 
-// A config from before these options existed has to keep working unchanged,
-// including the options that were removed since.
-func TestSleeperOwner_OldConfigKeepsBuiltInOwner(t *testing.T) {
-	cfg, err := loadOwnerYAML(t, `
-embeddings: {provider: llama-server, dimensions: 768}
-sleeper: {seasons: [2026]}
-scheduler: {jobs: [{name: a, step: sync.players, mode: full}]}
-`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Sleeper.UserID != models.MarkisUserID {
-		t.Errorf("UserID = %q, want the built-in owner", cfg.Sleeper.UserID)
-	}
-	if got := cfg.Sleeper.LeagueFormats(); !maps.Equal(got, models.LeagueFormats) {
-		t.Errorf("LeagueFormats() = %v, want the built-in leagues", got)
+func TestSleeperOwner_RequiresUserIDWhenUnset(t *testing.T) {
+	t.Setenv("SLEEPER_USER_ID", "")
+	for _, body := range []string{"", "sleeper:\n", "sleeper:\n  userId:\n", "sleeper: {}\n"} {
+		_, err := loadOwnerYAML(t, body)
+		if !errors.Is(err, errInvalidUserID) || !strings.Contains(err.Error(), "sleeper.userId") {
+			t.Errorf("%q: Load error = %v, want errInvalidUserID naming sleeper.userId", body, err)
+		}
 	}
 }
 
-func TestSleeperOwner_OtherOwnerGetsNoBuiltInLeagues(t *testing.T) {
-	cfg, err := loadOwnerYAML(t, "sleeper:\n  userId: \"42\"\n")
-	if err != nil {
-		t.Fatal(err)
+func TestSleeperOwner_UserIDSourcesAndNoDefaultLeagues(t *testing.T) {
+	t.Setenv("TEST_SLEEPER_UID", "77")
+	t.Setenv("TEST_SLEEPER_UNSET", "")
+	cases := []struct {
+		name string
+		body string
+		env  string
+		want string
+	}{
+		{"config literal wins over env", "sleeper:\n  userId: \"42\"\n", "99", "42"},
+		{"env fallback when omitted", "sleeper: {}\n", "99", "99"},
+		{"env fallback trimmed", "sleeper: {}\n", " 99 \n", "99"},
+		{"braced env reference in config", "sleeper:\n  userId: \"${TEST_SLEEPER_UID}\"\n", "99", "77"},
+		{"bare env reference in config", "sleeper:\n  userId: \"$TEST_SLEEPER_UID\"\n", "99", "77"},
+		{"unset reference falls back to SLEEPER_USER_ID", "sleeper:\n  userId: \"${TEST_SLEEPER_UNSET}\"\n", "99", "99"},
 	}
-	if cfg.Sleeper.UserID != "42" {
-		t.Errorf("UserID = %q, want 42", cfg.Sleeper.UserID)
-	}
-	if got := cfg.Sleeper.LeagueFormats(); len(got) != 0 {
-		t.Errorf("LeagueFormats() = %v, want none: they belong to the built-in owner", got)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SLEEPER_USER_ID", tc.env)
+			cfg, err := loadOwnerYAML(t, tc.body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Sleeper.UserID != tc.want {
+				t.Errorf("UserID = %q, want %q", cfg.Sleeper.UserID, tc.want)
+			}
+			if got := cfg.Sleeper.LeagueFormats(); len(got) != 0 {
+				t.Errorf("LeagueFormats() = %v, want none when unconfigured", got)
+			}
+		})
 	}
 }
 
 func TestSleeperOwner_ConfiguredLeagues(t *testing.T) {
+	t.Setenv("SLEEPER_USER_ID", "")
 	// An unquoted id must keep all of its digits.
 	cfg, err := loadOwnerYAML(t, `
 sleeper:
+  userId: "42"
   leagues:
-    - {id: 1312183009700499456, name: "Superflex", numQbs: 2, market: 2, type: dynasty}
+    - {id: 1000000000000000001, name: "Superflex", numQbs: 2, market: 2, type: dynasty}
     - {id: "7", name: "Redraft", numQbs: 1, type: redraft}
 `)
 	if err != nil {
@@ -69,7 +79,7 @@ sleeper:
 	if len(got) != 2 {
 		t.Fatalf("LeagueFormats() = %v, want only the two configured leagues", got)
 	}
-	sf := got["1312183009700499456"]
+	sf := got["1000000000000000001"]
 	if sf.Name != "Superflex" || sf.NumQbs != 2 || sf.Market == nil || *sf.Market != 2 || sf.Type != "dynasty" {
 		t.Errorf("superflex league = %+v", sf)
 	}
@@ -79,7 +89,8 @@ sleeper:
 }
 
 func TestSleeperOwner_EmptyLeagueListMeansNone(t *testing.T) {
-	cfg, err := loadOwnerYAML(t, "sleeper:\n  leagues: []\n")
+	t.Setenv("SLEEPER_USER_ID", "")
+	cfg, err := loadOwnerYAML(t, "sleeper:\n  userId: \"42\"\n  leagues: []\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,6 +100,7 @@ func TestSleeperOwner_EmptyLeagueListMeansNone(t *testing.T) {
 }
 
 func TestSleeperOwner_RejectsUnusableLeagues(t *testing.T) {
+	t.Setenv("SLEEPER_USER_ID", "")
 	for name, league := range map[string]string{
 		"no id":          "{name: x, market: 1}",
 		"space in id":    "{id: \" 7\", market: 1}",
@@ -98,7 +110,7 @@ func TestSleeperOwner_RejectsUnusableLeagues(t *testing.T) {
 		"unknown type":   "{id: \"7\", type: Redraft}",
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := loadOwnerYAML(t, "sleeper:\n  leagues:\n    - "+league+"\n")
+			_, err := loadOwnerYAML(t, "sleeper:\n  userId: \"42\"\n  leagues:\n    - "+league+"\n")
 			if !errors.Is(err, errInvalidLeague) || !strings.Contains(err.Error(), "sleeper.leagues[0]") {
 				t.Errorf("Load error = %v, want it to name sleeper.leagues[0]", err)
 			}
@@ -108,11 +120,13 @@ func TestSleeperOwner_RejectsUnusableLeagues(t *testing.T) {
 
 // Following the wrong account stores its leagues as the user's own.
 func TestSleeperOwner_RejectsUnusableUserID(t *testing.T) {
+	t.Setenv("SLEEPER_USER_ID", "")
+	t.Setenv("TEST_SLEEPER_UNSET", "")
 	for name, id := range map[string]string{
 		"blank":              `""`,
 		"username":           "some_name",
 		"space after it":     `"42 "`,
-		"unexpanded env var": `"${SLEEPER_USER_ID}"`,
+		"unexpanded env var": `"${TEST_SLEEPER_UNSET}"`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := loadOwnerYAML(t, "sleeper:\n  userId: "+id+"\n")
@@ -121,16 +135,9 @@ func TestSleeperOwner_RejectsUnusableUserID(t *testing.T) {
 			}
 		})
 	}
-}
 
-func TestSleeperOwner_NoValueKeepsBuiltInOwner(t *testing.T) {
-	for _, body := range []string{"sleeper:\n", "sleeper:\n  userId:\n", "sleeper: {}\n"} {
-		cfg, err := loadOwnerYAML(t, body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if cfg.Sleeper.UserID != models.MarkisUserID {
-			t.Errorf("%q: UserID = %q, want the built-in owner", body, cfg.Sleeper.UserID)
-		}
+	t.Setenv("SLEEPER_USER_ID", "not-a-number")
+	if _, err := loadOwnerYAML(t, "sleeper: {}\n"); !errors.Is(err, errInvalidUserID) {
+		t.Errorf("invalid SLEEPER_USER_ID env: got %v, want errInvalidUserID", err)
 	}
 }

@@ -9,10 +9,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+
+	"ff-engine/internal/models"
 )
 
 const (
-	svcLeagueWithMarket    = "1312178509908545536" // FantasyCalc market 1
+	svcLeagueWithMarket    = "lg-1" // FantasyCalc market 1
 	svcLeagueWithoutMarket = "5"
 )
 
@@ -224,6 +226,7 @@ func TestServiceEvaluateTradeTotals(t *testing.T) {
 		return reply
 	})
 	service := newSvcWireService(t, wire, "")
+	service.SetLeagueFormats(map[string]models.LeagueFormat{svcLeagueWithMarket: {Market: new(1)}})
 	for _, tt := range []struct {
 		give, get string
 		delta     int
@@ -270,6 +273,7 @@ func TestServiceEvaluateRosterResults(t *testing.T) {
 		}
 	})
 	service := newSvcWireService(t, wire, rosters)
+	service.SetLeagueFormats(map[string]models.LeagueFormat{svcLeagueWithMarket: {Market: new(1)}})
 	got, err := service.EvaluateRoster(context.Background(), svcLeagueWithMarket, "me", new(false))
 	if err != nil {
 		t.Fatal(err)

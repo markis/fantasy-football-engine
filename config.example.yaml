@@ -38,13 +38,13 @@ sleeper:
   graphqlUrl: "https://api.sleeper.app/graphql"
   token: ""                    # GraphQL session token, or the docker secret named by tokenSecret
   tokenSecret: "sleeper-token" # file name under /run/secrets (or FF_SECRETS_DIR); optional
-  # The daemon syncs all leagues of this account. The default is the author's: set your own user
-  # id before the first start, because the database remembers whose leagues it holds. The id is
-  # the user_id in https://api.sleeper.app/v1/user/<username>.
-  # userId: "123456789012345678"
+  # Required (or set env SLEEPER_USER_ID). The daemon syncs all leagues of this account;
+  # the database remembers whose leagues it holds. Your id is the user_id in
+  # https://api.sleeper.app/v1/user/<username>.
+  userId: "${SLEEPER_USER_ID}"
   # leagues:                   # only for assess_teams and for the trade values of a league; empty
-  #                            # by default once userId is your own. Sleeper gives a renewed league
-  #                            # a new id: update this list every season
+  #                            # by default. Sleeper gives a renewed league a new id: update this
+  #                            # list every season
   #   - id: "123456789012345678"
   #     name: "My dynasty league"
   #     numQbs: 2              # 2 for superflex. Used where the market does not decide it; if you

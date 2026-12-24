@@ -256,14 +256,16 @@ func newDispatchServer(t *testing.T) (*Server, *dispatchLog) {
 	log := &dispatchLog{}
 	url := newDispatchHTTP(t, log, func(uri, _ string) string {
 		if strings.HasSuffix(uri, "/rosters") {
-			return `[{"roster_id":1,"owner_id":"558115100726579200"},{"roster_id":2,"owner_id":"42"}]`
+			return `[{"roster_id":1,"owner_id":"100"},{"roster_id":2,"owner_id":"42"}]`
 		}
 		if strings.HasPrefix(uri, "/league/") {
 			return oneQBLeague
 		}
 		return `{"data":[{"embedding":[0.1,0.2]}]}`
 	})
-	return New(":0", query.New(newDispatchDB(t, log), embed.New(url, "test"), sleeper.New(url))), log
+	s := New(":0", query.New(newDispatchDB(t, log), embed.New(url, "test"), sleeper.New(url)))
+	s.SetDefaultUserID("100")
+	return s, log
 }
 
 // The arguments of the database-backed tools have to reach the statements they
@@ -307,7 +309,7 @@ func TestDatabaseToolsHonorFlags(t *testing.T) {
 		{"get_rankings", `"source":"KeepTradeCut"`, "superflex"},
 		{"get_free_agents", `"league_id":"7755"`, "superflex"},
 		{"evaluate_trade", `"give":["Josh Allen"],"get":[]`, "superflex"},
-		{"leaguemate_overlap", `"player_id":"4046"`, "include_markis"},
+		{"leaguemate_overlap", `"player_id":"4046"`, "include_owner"},
 	} {
 		log.take()
 		callDispatchTool(t, s, tt.tool, `{`+tt.args+`,"`+tt.flag+`":false}`)
@@ -338,7 +340,7 @@ func TestEvaluateTradeKeepsSidesApart(t *testing.T) {
 func TestEvaluateRosterPicksUser(t *testing.T) {
 	s, _ := newDispatchServer(t)
 	for _, tt := range []struct{ args, wantUser string }{
-		{`{"league_id":"7755"}`, "558115100726579200"}, // the documented default
+		{`{"league_id":"7755"}`, "100"}, // the configured default
 		{`{"league_id":"7755","user_id":"42"}`, "42"},
 	} {
 		text, failed := callDispatchTool(t, s, "evaluate_roster", tt.args)

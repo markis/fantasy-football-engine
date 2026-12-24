@@ -48,8 +48,8 @@ func TestCachedClientEndpoints(t *testing.T) {
 		call       func(c *Client) (any, error) // returns an id from the answer
 		want       any
 	}{
-		{"user/markis", `{"user_id":"42"}`, func(c *Client) (any, error) {
-			u, err := c.GetUserInfo(ctx, "markis")
+		{"user/alice", `{"user_id":"42"}`, func(c *Client) (any, error) {
+			u, err := c.GetUserInfo(ctx, "alice")
 			return *u.UserID, err
 		}, FlexString("42")},
 		{"user/42/leagues/nfl/2026", `[{"league_id":"1001"}]`, func(c *Client) (any, error) {

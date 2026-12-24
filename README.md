@@ -25,14 +25,15 @@ fantasy-football-engine (Go daemon)
 
 ## Quick start
 
-1. Copy `config.example.yaml` to `config.yaml` and adjust. Uncomment
-   `sleeper.userId` and set your own id, or the daemon stores the author's
-   leagues as yours. `compose.yml` starts only Postgres and the daemon, so point
-   `llm.url` and `embeddings.url` at servers the container can reach. Containers
-   on an existing `homelab-shared` network resolve by name once you uncomment
-   `external: true` in `compose.yml`
-2. Put `FF_PG_PASSWORD=<password>` in `.env`, and create `./secrets/llm-api-key`
-   and `./secrets/fantasypros-api`
+1. Copy `config.example.yaml` to `config.yaml` and adjust. Set your Sleeper
+   `user_id` (from `https://api.sleeper.app/v1/user/<username>`) in
+   `sleeper.userId` or via `SLEEPER_USER_ID` in `.env`. `compose.yml` starts
+   only Postgres and the daemon, so point `llm.url` and `embeddings.url` at
+   servers the container can reach. Containers on an existing `homelab-shared`
+   network resolve by name once you uncomment `external: true` in `compose.yml`
+2. Put `FF_PG_PASSWORD=<password>` (and `SLEEPER_USER_ID=<user_id>` if not set
+   in `config.yaml`) in `.env`, and create `./secrets/llm-api-key` and
+   `./secrets/fantasypros-api`
 3. `docker compose up -d`
 4. Connect an MCP client to `http://localhost:3102/mcp`
 
@@ -135,14 +136,15 @@ the item has not been enriched by then. An article that its site refuses, such a
 with a 404, and an unusable story from the model do not count as failures and are
 not tried again.
 
-The daemon syncs all current leagues of the Sleeper account in `sleeper.userId`.
-The default is the author's account, so set your own before the first start: your
-id is the `user_id` in `https://api.sleeper.app/v1/user/<username>`.
+The daemon syncs all current leagues of the Sleeper account configured in
+`sleeper.userId` (or the `SLEEPER_USER_ID` environment variable): your id is the
+`user_id` in `https://api.sleeper.app/v1/user/<username>`. Startup fails if no
+valid numeric `userId` is configured.
 
 `sleeper.leagues` does not change what is synced. It lists the leagues that the
 `assess_teams` job assesses, and the FantasyCalc market that `evaluate_roster`
-and `evaluate_trade` use for them. With your own `userId` and no list, the job
-assesses nothing and both tools use Dynasty Daddy values.
+and `evaluate_trade` use for them. When omitted, the job assesses nothing and
+both tools use Dynasty Daddy values.
 
 `evaluate_roster`, `evaluate_trade` and `get_free_agents` use superflex values in
 leagues that can start two quarterbacks. They take that from `sleeper.leagues`, or
@@ -154,11 +156,14 @@ Changing `userId` later does not clear the old owner's marks in the database.
 Restart the daemon with the new id, then correct them, here for the id `42`:
 
 ```sql
-UPDATE sleeper_user SET is_markis = (user_id = '42');
-UPDATE league_manager SET is_markis = (user_id = '42');
-UPDATE league SET is_markis_league = EXISTS (
+UPDATE sleeper_user SET is_owner = (user_id = '42');
+UPDATE league_manager SET is_owner = (user_id = '42');
+UPDATE league SET is_owner_league = EXISTS (
   SELECT 1 FROM league_manager m
   WHERE m.league_id = league.league_id AND m.user_id = '42');
+UPDATE leaguemate_transaction SET is_owner_league = EXISTS (
+  SELECT 1 FROM league l
+  WHERE l.league_id = leaguemate_transaction.league_id AND l.is_owner_league);
 ```
 
 The Sleeper GraphQL token is optional. Stats and scores work without it;

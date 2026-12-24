@@ -13,9 +13,19 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"ff-engine/internal/db"
 	"ff-engine/internal/llm"
 	"ff-engine/internal/models"
+	"ff-engine/internal/sleeper"
 )
+
+// dossierLLM is a chat stub that records the prompts and has nothing to say
+// about managers whose prompt contains "Silent".
+type dossierLLM struct {
+	client  *llm.Client
+	mu      gosync.Mutex
+	prompts []string
+}
 
 const (
 	dueManagersSQL  = "SELECT DISTINCT lm.user_id"
@@ -28,12 +38,18 @@ const (
 	valuePlayersSQL = "SELECT p.sleeper_player_id, p.full_name, p.position, p.age"
 )
 
-// dossierLLM is a chat stub that records the prompts and has nothing to say
-// about managers whose prompt contains "Silent".
-type dossierLLM struct {
-	client  *llm.Client
-	mu      gosync.Mutex
-	prompts []string
+var testLeagueFormats = map[string]models.LeagueFormat{
+	"lg-redraft": {Name: "Redraft", NumQbs: 2, Type: models.LeagueTypeRedraft},
+	"lg-1":       {Name: "1QB", NumQbs: 1, Market: new(1), Type: models.LeagueTypeDynasty},
+	"lg-2a":      {Name: "SF A", NumQbs: 2, Market: new(2), Type: models.LeagueTypeDynasty},
+	"lg-2b":      {Name: "SF B", NumQbs: 2, Market: new(2), Type: models.LeagueTypeDynasty},
+	"lg-3":       {Name: "10T SF", NumQbs: 2, Market: new(3), Type: models.LeagueTypeDynasty},
+}
+
+func newTestTeamAssessor(pool *db.Pool, sleeperClient *sleeper.Client) *TeamAssessor {
+	a := NewTeamAssessor(pool, sleeperClient)
+	a.SetOwner(testOwnerID, testLeagueFormats)
+	return a
 }
 
 func newDossierLLM(t *testing.T) *dossierLLM {
@@ -104,6 +120,7 @@ func TestLeaguemateAssessSnapshotsSignals(t *testing.T) {
 		}})...)
 	chat := newDossierLLM(t)
 	assessor := NewLeaguemateAssessor(database.pool, chat.client)
+	assessor.SetUserID(testOwnerID)
 
 	before := isoWeekStart(time.Now(), assessor.loc)
 	result, err := assessor.Assess(t.Context(), -1)
@@ -117,8 +134,8 @@ func TestLeaguemateAssessSnapshotsSignals(t *testing.T) {
 	}
 
 	due := database.calls(dueManagersSQL)[0].args
-	if due[0] != models.MarkisUserID || due[2] != int64(12) {
-		t.Errorf("read managers with %v, want Markis left out and the default batch of 12", due)
+	if due[0] != testOwnerID || due[2] != int64(12) {
+		t.Errorf("read managers with %v, want owner left out and the default batch of 12", due)
 	}
 	if due[1] != before && due[1] != after {
 		t.Errorf("looked for snapshots of %v, want this week's Monday %v", due[1], after)
@@ -232,8 +249,8 @@ func TestTeamAssessValuesOwnRosterPerLeagueFormat(t *testing.T) {
 	routes := map[string]string{}
 	wantMarkets := []int32{}
 	var skipped string
-	for _, id := range slices.Sorted(maps.Keys(models.LeagueFormats)) {
-		format := models.LeagueFormats[id]
+	for _, id := range slices.Sorted(maps.Keys(testLeagueFormats)) {
+		format := testLeagueFormats[id]
 		path := "/league/" + id + "/rosters"
 		switch {
 		case format.Type == "redraft":
@@ -242,14 +259,14 @@ func TestTeamAssessValuesOwnRosterPerLeagueFormat(t *testing.T) {
 			routes[path] = `[{"roster_id":1,"owner_id":"someone-else","players":["9"]}]`
 		case format.Market != nil:
 			routes[path] = `[{"roster_id":1,"owner_id":"someone-else","players":["9"]},
-				{"roster_id":2,"owner_id":"` + models.MarkisUserID + `","players":["4046","6794"]}]`
+				{"roster_id":2,"owner_id":"` + testOwnerID + `","players":["4046","6794"]}]`
 			wantMarkets = append(wantMarkets, int32(*format.Market))
 		}
 	}
 	database := newWireDB(t, valuationStmt())
 	api := newWireSleeper(t, routes)
 
-	result, err := NewTeamAssessor(database.pool, api.client).Assess(t.Context())
+	result, err := newTestTeamAssessor(database.pool, api.client).Assess(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +277,7 @@ func TestTeamAssessValuesOwnRosterPerLeagueFormat(t *testing.T) {
 	markets := make([]int32, 0, len(valued))
 	for _, call := range valued {
 		if call.args[0] != "FantasyCalc" || !slices.Equal(call.args[2].([]any), []any{"4046", "6794"}) {
-			t.Errorf("valued %v, want Markis's players on FantasyCalc", call.args)
+			t.Errorf("valued %v, want owner's players on FantasyCalc", call.args)
 		}
 		markets = append(markets, call.args[1].(int32))
 	}
@@ -276,10 +293,10 @@ func TestTeamAssessValuesOwnRosterPerLeagueFormat(t *testing.T) {
 
 func TestTeamAssessFailsWithoutReadableRosters(t *testing.T) {
 	routes := map[string]string{}
-	for id := range models.LeagueFormats {
+	for id := range testLeagueFormats {
 		routes["/league/"+id+"/rosters"] = `not json`
 	}
-	result, err := NewTeamAssessor(newWireDB(t).pool, newWireSleeper(t, routes).client).Assess(t.Context())
+	result, err := newTestTeamAssessor(newWireDB(t).pool, newWireSleeper(t, routes).client).Assess(t.Context())
 	if err == nil || result.LeaguesAssessed != 0 {
 		t.Errorf("got %+v, %v, want no league assessed and an error", result, err)
 	}

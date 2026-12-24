@@ -18,6 +18,7 @@ import (
 	"ff-engine/internal/db"
 	"ff-engine/internal/embed"
 	"ff-engine/internal/llm"
+	"ff-engine/internal/models"
 	"ff-engine/internal/pipeline"
 	"ff-engine/internal/scheduler"
 	"ff-engine/internal/sleeper"
@@ -51,14 +52,20 @@ func newStepSchedulerWithSleeper(t *testing.T, database *daemonDB, sleeperURL st
 	embedClient := embed.New(nowhere, "test")
 	llmClient := llm.New(llm.ProviderOpenAI, nowhere, "test", "", time.Second)
 	sleeperClient := sleeper.New(sleeperURL)
+	leaguemateSyncer := ffsync.NewLeaguemateSyncer(pool, sleeperClient)
+	leaguemateSyncer.SetUserID("42")
+	leaguemateAssessor := ffsync.NewLeaguemateAssessor(pool, llmClient)
+	leaguemateAssessor.SetUserID("42")
+	teamAssessor := ffsync.NewTeamAssessor(pool, sleeperClient)
+	teamAssessor.SetOwner("42", map[string]models.LeagueFormat{"7": {Type: models.LeagueTypeDynasty}})
 	registerSteps(sched, cfg, pipeline.NewRSSFetcher(pool, nil), pipeline.NewBodyFetcher(pool), pipeline.NewChunker(pool),
 		pipeline.NewEnricher(pool, llmClient, 1), pipeline.NewEmbedder(pool, embedClient, 1, 1), pipeline.NewDedupChecker(pool),
 		pipeline.NewClusterer(pool), pipeline.NewFactExtractor(pool, llmClient, embedClient),
 		pipeline.NewStoryGenerator(pool, llmClient), pipeline.NewFPNewsFetcher(pool, cfg),
 		ffsync.NewPlayerSyncer(pool, sleeperClient), ffsync.NewRankingsSyncer(pool), ffsync.NewFantasyCalcSyncer(pool),
 		ffsync.NewFPInjuriesSyncer(pool, cfg), ffsync.NewFPRankingsSyncer(pool, cfg),
-		ffsync.NewLeaguemateSyncer(pool, sleeperClient), ffsync.NewLeaguemateTradesSyncer(pool, sleeperClient),
-		ffsync.NewLeaguemateAssessor(pool, llmClient), ffsync.NewTeamAssessor(pool, sleeperClient))
+		leaguemateSyncer, ffsync.NewLeaguemateTradesSyncer(pool, sleeperClient),
+		leaguemateAssessor, teamAssessor)
 	return sched
 }
 
@@ -201,7 +208,7 @@ func oneTrackedLeague(sql string) (daemonReply, bool) {
 	return daemonReply{
 		types: []uint32{pgtype.TextOID, pgtype.TextOID, pgtype.BoolOID},
 		rows:  [][]string{{"L1", "in_season", "f"}},
-	}, strings.Contains(sql, "SELECT league_id, status, is_markis_league FROM league")
+	}, strings.Contains(sql, "SELECT league_id, status, is_owner_league FROM league")
 }
 
 func backfillConfig(t *testing.T, database *daemonDB, sleeperURL string) string {

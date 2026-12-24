@@ -191,7 +191,7 @@ type PlayerRankingHistory struct {
 	CreatedAt    time.Time `db:"created_at"    json:"createdAt"`
 }
 
-// League is a Sleeper league (Markis's or discovered leaguemate league).
+// League is a Sleeper league (the configured owner's or a discovered leaguemate league).
 type League struct {
 	LeagueID            string    `db:"league_id"              json:"leagueId"`
 	Name                *string   `db:"name"                   json:"name,omitempty"`
@@ -205,7 +205,7 @@ type League struct {
 	RosterPositions     []byte    `db:"roster_positions"       json:"rosterPositions"`
 	Settings            []byte    `db:"settings"               json:"settings"`
 	PreviousLeagueID    *string   `db:"previous_league_id"     json:"previousLeagueId,omitempty"`
-	IsMarkisLeague      bool      `db:"is_markis_league"       json:"isMarkisLeague"`
+	IsOwnerLeague       bool      `db:"is_owner_league"        json:"isOwnerLeague"`
 	DiscoveredViaUserID *string   `db:"discovered_via_user_id" json:"discoveredViaUserId,omitempty"`
 	FirstSeenAt         time.Time `db:"first_seen_at"          json:"firstSeenAt"`
 	LastSyncedAt        time.Time `db:"last_synced_at"         json:"lastSyncedAt"`
@@ -217,7 +217,7 @@ type SleeperUser struct {
 	Username     *string   `db:"username"       json:"username,omitempty"`
 	DisplayName  *string   `db:"display_name"   json:"displayName,omitempty"`
 	Avatar       *string   `db:"avatar"         json:"avatar,omitempty"`
-	IsMarkis     bool      `db:"is_markis"      json:"isMarkis"`
+	IsOwner      bool      `db:"is_owner"       json:"isOwner"`
 	FirstSeenAt  time.Time `db:"first_seen_at"  json:"firstSeenAt"`
 	LastSyncedAt time.Time `db:"last_synced_at" json:"lastSyncedAt"`
 }
@@ -229,7 +229,7 @@ type LeagueManager struct {
 	RosterID     int       `db:"roster_id"      json:"rosterId"`
 	TeamName     *string   `db:"team_name"      json:"teamName,omitempty"`
 	CoOwner      bool      `db:"co_owner"       json:"coOwner"`
-	IsMarkis     bool      `db:"is_markis"      json:"isMarkis"`
+	IsOwner      bool      `db:"is_owner"       json:"isOwner"`
 	Wins         *int      `db:"wins"           json:"wins,omitempty"`
 	Losses       *int      `db:"losses"         json:"losses,omitempty"`
 	Ties         *int      `db:"ties"           json:"ties,omitempty"`
@@ -258,7 +258,7 @@ type LeaguemateTransaction struct {
 	ConsenterIDs     []int      `db:"consenter_ids"      json:"consenterIDs"`
 	CreatedAt        *time.Time `db:"created_at"         json:"createdAt,omitempty"`
 	StatusUpdatedAt  *time.Time `db:"status_updated_at"  json:"statusUpdatedAt,omitempty"`
-	IsMarkisLeague   bool       `db:"is_markis_league"   json:"isMarkisLeague"`
+	IsOwnerLeague    bool       `db:"is_owner_league"    json:"isOwnerLeague"`
 	InvolvesWatchSet bool       `db:"involves_watch_set" json:"involvesWatchSet"`
 	Raw              []byte     `db:"raw"                json:"raw"`
 	LastSyncedAt     time.Time  `db:"last_synced_at"     json:"lastSyncedAt"`
@@ -339,16 +339,6 @@ type LeagueFormat struct {
 	Type   string  `json:"type"`
 }
 
-// LeagueFormats maps Markis's Sleeper league IDs to their scoring formats and
-// FantasyCalc market IDs. It is the default for sleeper.leagues in the config.
-var LeagueFormats = map[string]LeagueFormat{
-	"1343410990741479425": {Name: "Poor Life Choices", Teams: 18, NumQbs: 2, PPR: 1, TEP: tepPPPlus, Market: nil, Type: LeagueTypeRedraft},
-	"1312178509908545536": {Name: "Backyard Brawl", Teams: 12, NumQbs: 1, PPR: 1, TEP: typeNone, Market: new(1), Type: LeagueTypeDynasty},
-	"1312183009700499456": {Name: "Mama Says Foosball", Teams: 12, NumQbs: 2, PPR: 1, TEP: tepPPPlus, Market: new(2), Type: LeagueTypeDynasty},
-	"1312170789964898304": {Name: "Deja Vu Dynasty", Teams: 12, NumQbs: 2, PPR: 1, TEP: tepPPPlus, Market: new(2), Type: LeagueTypeDynasty},
-	"1312051514470055936": {Name: "Dave is the best", Teams: 10, NumQbs: 2, PPR: 0.5, TEP: typeNone, Market: new(3), Type: LeagueTypeDynasty},
-}
-
 // FormatCombo is a distinct dynasty format combo synced from FantasyCalc.
 type FormatCombo struct {
 	Market int     `json:"market"`
@@ -372,10 +362,6 @@ var MarketLabel = map[int]string{
 	2: "12t-SF-PPR-TEP1.0",
 	3: "10t-SF-HalfPPR-none",
 }
-
-// MarkisUserID is Markis's Sleeper user ID, the default for sleeper.userId in
-// the config.
-const MarkisUserID = "558115100726579200"
 
 // PickValue constants — 1QB dynasty pick values.
 var (

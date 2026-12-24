@@ -14,10 +14,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"ff-engine/internal/db"
-	"ff-engine/internal/models"
 	"ff-engine/internal/sleeper"
 	"ff-engine/internal/util"
 )
+
+var errUserIDRequired = errors.New("sleeper user id is required")
 
 const (
 	defaultMaxDiscoveredLeagues = 15
@@ -101,7 +102,7 @@ func NewLeaguemateSyncer(pool *db.Pool, sleeperClient *sleeper.Client) *Leaguema
 }
 
 func newLeaguemateSyncerWithDB(store leaguemateDB, sleeperClient *sleeper.Client) *LeaguemateSyncer {
-	return &LeaguemateSyncer{db: store, sleeper: sleeperClient, userID: models.MarkisUserID}
+	return &LeaguemateSyncer{db: store, sleeper: sleeperClient}
 }
 
 // SetUserID sets the Sleeper user whose leagues are synced.
@@ -142,13 +143,13 @@ type leagueManagerRow struct {
 	rosterID int
 	teamName string
 	coOwner  bool
-	isMarkis bool
+	isOwner  bool
 	wins     *int
 	losses   *int
 	ties     *int
 	fpts     *float32
 
-	markisRoster bool // Markis owns or co-owns this roster; not persisted
+	ownerRoster bool // the configured owner owns or co-owns this roster; not persisted
 }
 
 type rosterPlayerRow struct {
@@ -159,15 +160,18 @@ type rosterPlayerRow struct {
 }
 
 // Sync builds the 1-hop manager graph for season (defaulting to Sleeper's
-// current season). All of Markis's own leagues are always synced first so
-// 1-hop discoveries can never truncate or misclassify Markis's leagues;
+// current season). All of the owner's own leagues are always synced first so
+// 1-hop discoveries can never truncate or misclassify the owner's leagues;
 // maxLeagues (default 15) caps the total number of additional 1-hop leagues
-// discovered across Markis's leaguemates (with at most
+// discovered across the owner's leaguemates (with at most
 // maxOtherLeaguesPerManager newly discovered leagues per manager). A league
 // that fails to sync keeps its previous snapshot and is only logged; Sync
-// returns an error if Markis's leagues cannot be listed, no league could be
+// returns an error if the owner's leagues cannot be listed, no league could be
 // stored or ctx ends.
 func (s *LeaguemateSyncer) Sync(ctx context.Context, maxLeagues int, season string) (*LeaguemateSyncResult, error) {
+	if s.userID == "" {
+		return nil, errUserIDRequired
+	}
 	if season == "" {
 		season = s.sleeper.CurrentSeason(ctx)
 	}
@@ -176,42 +180,18 @@ func (s *LeaguemateSyncer) Sync(ctx context.Context, maxLeagues int, season stri
 	}
 	result := &LeaguemateSyncResult{Status: "ok"}
 
-	markisLeagues, err := s.sleeper.GetUserLeagues(ctx, s.userID, season)
+	ownerLeagues, err := s.sleeper.GetUserLeagues(ctx, s.userID, season)
 	if err != nil {
 		return nil, fmt.Errorf("get leagues of user %s: %w", s.userID, err)
 	}
 
-	seenLeagues := make(map[string]bool, len(markisLeagues))
+	seenLeagues := make(map[string]bool, len(ownerLeagues))
 	seenManagers := make(map[string]bool)
-	directSeen := make(map[string]bool)
-	var directManagers []string
 
-	// Pass 1: sync all of Markis's own leagues unconditionally.
-	for i := range markisLeagues {
-		if ctx.Err() != nil {
-			break
-		}
-		lg := &markisLeagues[i]
-		leagueID := string(lg.LeagueID)
-		if leagueID == "" || seenLeagues[leagueID] {
-			continue
-		}
-		seenLeagues[leagueID] = true
+	// Pass 1: sync all of the owner's own leagues unconditionally.
+	directManagers := s.syncOwnerLeagues(ctx, ownerLeagues, seenLeagues, seenManagers, result)
 
-		managers, rows, stored := s.syncLeague(ctx, lg, true, "")
-		result.record(rows, stored)
-		for j := range managers {
-			m := &managers[j]
-			seenManagers[m.userID] = true
-			// A co-owner of Markis's own roster is a partner, not a leaguemate.
-			if !m.markisRoster && !directSeen[m.userID] {
-				directSeen[m.userID] = true
-				directManagers = append(directManagers, m.userID)
-			}
-		}
-	}
-
-	// Pass 2: discover 1-hop leagues via Markis's direct leaguemates,
+	// Pass 2: discover 1-hop leagues via the owner's direct leaguemates,
 	// capped at maxLeagues newly discovered leagues overall.
 	discovered := 0
 	for _, ownerID := range directManagers {
@@ -230,6 +210,40 @@ func (s *LeaguemateSyncer) Sync(ctx context.Context, maxLeagues int, season stri
 	return result, checkStored("store leagues", len(seenLeagues), result.LeaguesSeen)
 }
 
+func (s *LeaguemateSyncer) syncOwnerLeagues(
+	ctx context.Context,
+	ownerLeagues []sleeper.League,
+	seenLeagues, seenManagers map[string]bool,
+	result *LeaguemateSyncResult,
+) []string {
+	directSeen := make(map[string]bool)
+	var directManagers []string
+	for i := range ownerLeagues {
+		if ctx.Err() != nil {
+			break
+		}
+		lg := &ownerLeagues[i]
+		leagueID := string(lg.LeagueID)
+		if leagueID == "" || seenLeagues[leagueID] {
+			continue
+		}
+		seenLeagues[leagueID] = true
+
+		managers, rows, stored := s.syncLeague(ctx, lg, true, "")
+		result.record(rows, stored)
+		for j := range managers {
+			m := &managers[j]
+			seenManagers[m.userID] = true
+			// A co-owner of the owner's own roster is a partner, not a leaguemate.
+			if !m.ownerRoster && !directSeen[m.userID] {
+				directSeen[m.userID] = true
+				directManagers = append(directManagers, m.userID)
+			}
+		}
+	}
+	return directManagers
+}
+
 // syncLeague upserts one league and atomically replaces its managers and
 // roster players from Sleeper. It returns the managers present on its rosters,
 // the number of roster player rows committed, and whether the snapshot was
@@ -237,11 +251,11 @@ func (s *LeaguemateSyncer) Sync(ctx context.Context, maxLeagues int, season stri
 func (s *LeaguemateSyncer) syncLeague(
 	ctx context.Context,
 	lg *sleeper.League,
-	isMarkis bool,
+	isOwner bool,
 	discoveredVia string,
 ) ([]leagueManagerRow, int, bool) {
 	leagueID := string(lg.LeagueID)
-	if err := s.upsertLeague(ctx, lg, isMarkis, discoveredVia); err != nil {
+	if err := s.upsertLeague(ctx, lg, isOwner, discoveredVia); err != nil {
 		slog.Warn("upsert league", "id", leagueID, "err", err)
 		return nil, 0, false
 	}
@@ -277,7 +291,7 @@ func (s *LeaguemateSyncer) syncLeague(
 		}
 		ensured[m.userID] = true
 		if userMap[m.userID] == nil {
-			s.upsertSleeperUser(ctx, m.userID, nil, m.isMarkis)
+			s.upsertSleeperUser(ctx, m.userID, nil, m.isOwner)
 		}
 	}
 
@@ -308,7 +322,7 @@ func (s *LeaguemateSyncer) buildUserMap(ctx context.Context, users []sleeper.Use
 // buildLeagueSnapshot projects Sleeper rosters and league users into the exact
 // league_manager and leaguemate_roster_player rows to persist for a league.
 func buildLeagueSnapshot(
-	leagueID, markisUserID string,
+	leagueID, ownerUserID string,
 	rosters []sleeper.Roster,
 	userMap map[string]*sleeper.User,
 ) ([]leagueManagerRow, []rosterPlayerRow) {
@@ -329,7 +343,7 @@ func buildLeagueSnapshot(
 			continue
 		}
 
-		markisRoster := ownerID == markisUserID || contains(coOwners, markisUserID)
+		ownerRoster := ownerID == ownerUserID || contains(coOwners, ownerUserID)
 		standings := extractRosterStandings(roster.Settings)
 		ownerTeam := teamNameFor(userMap[ownerID], roster)
 
@@ -340,13 +354,13 @@ func buildLeagueSnapshot(
 				rosterID: rid,
 				teamName: ownerTeam,
 				coOwner:  false,
-				isMarkis: ownerID == markisUserID,
+				isOwner:  ownerID == ownerUserID,
 				wins:     standings.wins,
 				losses:   standings.losses,
 				ties:     standings.ties,
 				fpts:     standings.fpts,
 
-				markisRoster: markisRoster,
+				ownerRoster: ownerRoster,
 			})
 		}
 
@@ -361,13 +375,13 @@ func buildLeagueSnapshot(
 				rosterID: rid,
 				teamName: coTeam,
 				coOwner:  true,
-				isMarkis: coID == markisUserID,
+				isOwner:  coID == ownerUserID,
 				wins:     standings.wins,
 				losses:   standings.losses,
 				ties:     standings.ties,
 				fpts:     standings.fpts,
 
-				markisRoster: markisRoster,
+				ownerRoster: ownerRoster,
 			})
 		}
 	}
@@ -576,27 +590,27 @@ func (s *LeaguemateSyncer) replaceLeagueSnapshot(
 func upsertLeagueManager(ctx context.Context, execer sqlExecer, m *leagueManagerRow) error {
 	if _, err := execer.Exec(ctx, `
 		INSERT INTO league_manager (
-			league_id, user_id, roster_id, team_name, co_owner, is_markis,
+			league_id, user_id, roster_id, team_name, co_owner, is_owner,
 			wins, losses, ties, fpts, last_synced_at
 		)
 		VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, $7, $8, $9, $10, now())
 		ON CONFLICT (league_id, roster_id, user_id) DO UPDATE SET
 			team_name = EXCLUDED.team_name,
 			co_owner = EXCLUDED.co_owner,
-			is_markis = EXCLUDED.is_markis,
+			is_owner = EXCLUDED.is_owner,
 			wins = EXCLUDED.wins,
 			losses = EXCLUDED.losses,
 			ties = EXCLUDED.ties,
 			fpts = EXCLUDED.fpts,
 			last_synced_at = now()
-	`, m.leagueID, m.userID, m.rosterID, m.teamName, m.coOwner, m.isMarkis,
+	`, m.leagueID, m.userID, m.rosterID, m.teamName, m.coOwner, m.isOwner,
 		m.wins, m.losses, m.ties, m.fpts); err != nil {
 		return fmt.Errorf("upsert league_manager %s/%d/%s: %w", m.leagueID, m.rosterID, m.userID, err)
 	}
 	return nil
 }
 
-func (s *LeaguemateSyncer) upsertLeague(ctx context.Context, lg *sleeper.League, isMarkis bool, discoveredVia string) error {
+func (s *LeaguemateSyncer) upsertLeague(ctx context.Context, lg *sleeper.League, isOwner bool, discoveredVia string) error {
 	leagueID := string(lg.LeagueID)
 	rosterPositions, err := json.Marshal(lg.RosterPositions)
 	if err != nil {
@@ -621,7 +635,7 @@ func (s *LeaguemateSyncer) upsertLeague(ctx context.Context, lg *sleeper.League,
 	if _, err := s.db.Exec(ctx, `
 		INSERT INTO league (league_id, name, season, sport, status, num_teams,
 			has_superflex, is_best_ball, league_type, roster_positions, settings,
-			previous_league_id, is_markis_league, discovered_via_user_id, last_synced_at)
+			previous_league_id, is_owner_league, discovered_via_user_id, last_synced_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now())
 		ON CONFLICT (league_id) DO UPDATE SET
 			name = COALESCE(EXCLUDED.name, league.name),
@@ -629,18 +643,18 @@ func (s *LeaguemateSyncer) upsertLeague(ctx context.Context, lg *sleeper.League,
 			num_teams = EXCLUDED.num_teams, has_superflex = EXCLUDED.has_superflex,
 			is_best_ball = EXCLUDED.is_best_ball, league_type = EXCLUDED.league_type,
 			roster_positions = EXCLUDED.roster_positions, settings = EXCLUDED.settings,
-			is_markis_league = league.is_markis_league OR EXCLUDED.is_markis_league,
+			is_owner_league = league.is_owner_league OR EXCLUDED.is_owner_league,
 			last_synced_at = now()
 	`, leagueID, name, lg.Season.Ptr(), "nfl", lg.Status.Ptr(), int(lg.TotalRosters),
 		hasSuperflex(lg), isBestBall(lg), leagueType,
 		rosterPositions, settings, lg.PreviousLeagueID.Ptr(),
-		isMarkis, nilIfEmpty(discoveredVia)); err != nil {
+		isOwner, nilIfEmpty(discoveredVia)); err != nil {
 		return fmt.Errorf("upsert league %s: %w", leagueID, err)
 	}
 	return nil
 }
 
-func (s *LeaguemateSyncer) upsertSleeperUser(ctx context.Context, userID string, user *sleeper.User, isMarkis bool) {
+func (s *LeaguemateSyncer) upsertSleeperUser(ctx context.Context, userID string, user *sleeper.User, isOwner bool) {
 	if userID == "" || userID == nilStr {
 		return
 	}
@@ -652,15 +666,15 @@ func (s *LeaguemateSyncer) upsertSleeperUser(ctx context.Context, userID string,
 	}
 
 	_, err := s.db.Exec(ctx, `
-		INSERT INTO sleeper_user (user_id, username, display_name, avatar, is_markis, last_synced_at)
+		INSERT INTO sleeper_user (user_id, username, display_name, avatar, is_owner, last_synced_at)
 		VALUES ($1, NULLIF($2, ''), NULLIF($3, ''), NULLIF($4, ''), $5, now())
 		ON CONFLICT (user_id) DO UPDATE SET
 			username = COALESCE(NULLIF(EXCLUDED.username, ''), sleeper_user.username),
 			display_name = COALESCE(NULLIF(EXCLUDED.display_name, ''), sleeper_user.display_name),
 			avatar = COALESCE(NULLIF(EXCLUDED.avatar, ''), sleeper_user.avatar),
-			is_markis = sleeper_user.is_markis OR EXCLUDED.is_markis,
+			is_owner = sleeper_user.is_owner OR EXCLUDED.is_owner,
 			last_synced_at = now()
-	`, userID, username, displayName, avatar, isMarkis)
+	`, userID, username, displayName, avatar, isOwner)
 	if err != nil {
 		slog.Warn("upsert sleeper_user", "id", userID, "err", err)
 	}

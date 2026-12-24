@@ -9,7 +9,7 @@ import (
 
 const (
 	watchSetSQL     = "SELECT DISTINCT lrp.sleeper_player_id"
-	seasonLeagueSQL = "SELECT league_id, status, is_markis_league FROM league"
+	seasonLeagueSQL = "SELECT league_id, status, is_owner_league FROM league"
 	tradeUpsertSQL  = "INSERT INTO leaguemate_transaction"
 	tradeAssetSQL   = "INSERT INTO leaguemate_trade_asset"
 	countAssetsSQL  = "SELECT count(*) FROM leaguemate_trade_asset"
@@ -85,8 +85,8 @@ func TestTradesSyncStoresCompletedTradesOfActiveLeagues(t *testing.T) {
 		t.Fatalf("stored %d trades, want t1 and t2", len(trades))
 	}
 	for i, want := range []map[string]any{
-		{"transaction_id": "t1", "league_id": "mine", "is_markis_league": true, "involves_watch_set": true, "week": int32(5)},
-		{"transaction_id": "t2", "league_id": "nostatus", "is_markis_league": false, "involves_watch_set": false},
+		{"transaction_id": "t1", "league_id": "mine", "is_owner_league": true, "involves_watch_set": true, "week": int32(5)},
+		{"transaction_id": "t2", "league_id": "nostatus", "is_owner_league": false, "involves_watch_set": false},
 	} {
 		for column, value := range want {
 			if got := trades[i].byCol[column]; got != value {

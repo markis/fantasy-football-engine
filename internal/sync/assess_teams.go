@@ -23,7 +23,7 @@ type TeamAssessor struct {
 
 // NewTeamAssessor creates a new team assessor.
 func NewTeamAssessor(pool *db.Pool, sleeperClient *sleeper.Client) *TeamAssessor {
-	return &TeamAssessor{pool: pool, sleeper: sleeperClient, userID: models.MarkisUserID, leagues: models.LeagueFormats}
+	return &TeamAssessor{pool: pool, sleeper: sleeperClient}
 }
 
 // SetOwner sets the Sleeper user whose teams are assessed and their leagues.
@@ -49,8 +49,8 @@ func valuationTarget(lf *models.LeagueFormat) (string, int, bool) {
 	return defaultRankingsSource, defaultRankingsMarket, lf.NumQbs >= 2
 }
 
-// Assess runs the team assessment for all of Markis's leagues. A league that
-// fails is logged; Assess returns an error if every league fails or ctx ends.
+// Assess runs the team assessment for all configured dynasty leagues. A league
+// that fails is logged; Assess returns an error if every league fails or ctx ends.
 func (a *TeamAssessor) Assess(ctx context.Context) (*TeamAssessResult, error) {
 	result := &TeamAssessResult{Status: "ok"}
 
@@ -70,7 +70,7 @@ func (a *TeamAssessor) Assess(ctx context.Context) (*TeamAssessResult, error) {
 			continue
 		}
 
-		// Find Markis's roster
+		// Find the configured owner's roster
 		var myRoster *sleeper.Roster
 		for i := range rosters {
 			if util.StrOrEmpty(rosters[i].OwnerID.Ptr()) == a.userID {

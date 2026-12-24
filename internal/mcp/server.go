@@ -16,7 +16,6 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
 	"ff-engine/internal/health"
-	"ff-engine/internal/models"
 	"ff-engine/internal/query"
 )
 
@@ -66,7 +65,6 @@ func New(addr string, queryService *query.Service) *Server {
 		query:          queryService,
 		addr:           addr,
 		tools:          make(map[string]Tool),
-		defaultUserID:  models.MarkisUserID,
 		baseContext:    func(net.Listener) context.Context { return baseCtx },
 		cancelRequests: cancelRequests,
 	}
