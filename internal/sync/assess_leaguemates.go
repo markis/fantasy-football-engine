@@ -2,8 +2,10 @@ package sync
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,15 +14,73 @@ import (
 	"ff-engine/internal/models"
 )
 
+const defaultAssessorTimezone = "America/New_York"
+
+var (
+	errNilSignals   = errors.New("nil leaguemate signals")
+	errEmptyDossier = errors.New("empty LLM dossier")
+)
+
 // LeaguemateAssessor computes tendency signals and LLM dossiers.
 type LeaguemateAssessor struct {
 	pool *db.Pool
 	llm  *llm.Client
+	loc  *time.Location
 }
 
-// NewLeaguemateAssessor creates a new leaguemate assessor.
+// NewLeaguemateAssessor creates a new leaguemate assessor defaulting to
+// America/New_York for ISO week boundaries (matching the scheduler timezone).
 func NewLeaguemateAssessor(pool *db.Pool, llmClient *llm.Client) *LeaguemateAssessor {
-	return &LeaguemateAssessor{pool: pool, llm: llmClient}
+	return &LeaguemateAssessor{
+		pool: pool,
+		llm:  llmClient,
+		loc:  defaultAssessorLocation(),
+	}
+}
+
+// SetLocation overrides the timezone used for ISO week snapshot dates.
+func (a *LeaguemateAssessor) SetLocation(loc *time.Location) {
+	if loc != nil {
+		a.loc = loc
+	}
+}
+
+// SetTimezone loads tz and applies it to ISO week snapshot dates, logging a
+// warning and keeping the current location if tz is invalid.
+func (a *LeaguemateAssessor) SetTimezone(tz string) {
+	if tz == "" {
+		return
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		slog.Warn("load assessor timezone", "timezone", tz, "err", err)
+		return
+	}
+	a.loc = loc
+}
+
+func defaultAssessorLocation() *time.Location {
+	loc, err := time.LoadLocation(defaultAssessorTimezone)
+	if err != nil {
+		return time.UTC
+	}
+	return loc
+}
+
+// isoWeekStart returns the Monday calendar date (00:00 UTC) for the ISO week
+// containing now in loc. Using the configured local timezone prevents Sunday
+// evening runs (e.g. 9pm ET = Monday 01:00/02:00 UTC) from rolling the ISO
+// week early.
+func isoWeekStart(now time.Time, loc *time.Location) time.Time {
+	if loc == nil {
+		loc = defaultAssessorLocation()
+	}
+	local := now.In(loc)
+	// time.Weekday is Sunday=0..Saturday=6, so "days since Monday" needs a
+	// +6 %7 rotation — a bare -Weekday()+1 lands a week early on Sundays.
+	daysSinceMonday := (int(local.Weekday()) + 6) % 7
+	monday := local.AddDate(0, 0, -daysSinceMonday)
+	return time.Date(monday.Year(), monday.Month(), monday.Day(), 0, 0, 0, 0, time.UTC)
 }
 
 // AssessResult is the result of a leaguemate assessment batch.
@@ -31,29 +91,27 @@ type AssessResult struct {
 
 // Assess computes signals and LLM dossiers for leaguemates not yet snapshotted this week.
 func (a *LeaguemateAssessor) Assess(ctx context.Context, batch int) (*AssessResult, error) {
-	if batch == 0 {
+	if batch <= 0 {
 		batch = 12
 	}
 	result := &AssessResult{Status: "ok"}
 
-	// Get current ISO week (anchored to Monday). time.Weekday is Sunday=0..
-	// Saturday=6, so "days since Monday" needs a +6 %7 rotation — a bare
-	// -Weekday()+1 lands a week early on Sundays.
-	now := time.Now().UTC()
-	daysSinceMonday := (int(now.Weekday()) + 6) % 7
-	isoWeekStart := now.AddDate(0, 0, -daysSinceMonday)
-	snapshotDate := isoWeekStart
+	snapshotDate := isoWeekStart(time.Now(), a.loc)
 
-	// Get leaguemates not yet snapshotted for this week
+	// Get leaguemates not yet snapshotted for this week in deterministic order.
+	// A league renewed for a new season keeps its old row and managers, so
+	// replaced leagues are left out, here and in computeSignals.
 	rows, err := a.pool.Query(ctx, `
 		SELECT DISTINCT lm.user_id
 		FROM league_manager lm
 		JOIN league l ON l.league_id = lm.league_id
 		WHERE l.is_markis_league AND lm.user_id != $1
+		AND NOT EXISTS (SELECT 1 FROM league renewed WHERE renewed.previous_league_id = l.league_id)
 		AND NOT EXISTS (
 			SELECT 1 FROM leaguemate_signal ls
 			WHERE ls.user_id = lm.user_id AND ls.snapshot_date = $2
 		)
+		ORDER BY lm.user_id
 		LIMIT $3
 	`, models.MarkisUserID, snapshotDate, batch)
 	if err != nil {
@@ -69,6 +127,9 @@ func (a *LeaguemateAssessor) Assess(ctx context.Context, batch int) (*AssessResu
 		}
 		userIDs = append(userIDs, uid)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate leaguemates for assessment: %w", err)
+	}
 
 	for _, uid := range userIDs {
 		signals, err := a.computeSignals(ctx, uid)
@@ -76,8 +137,15 @@ func (a *LeaguemateAssessor) Assess(ctx context.Context, batch int) (*AssessResu
 			slog.Warn("compute leaguemate signals", "user", uid, "err", err)
 			continue
 		}
-		dossier := a.generateDossier(ctx, signals)
-		a.snapshotSignal(ctx, snapshotDate, uid, signals, dossier)
+		dossier, err := a.generateDossier(ctx, signals)
+		if err != nil {
+			slog.Warn("generate dossier", "user", uid, "err", err)
+			continue
+		}
+		if err := a.snapshotSignal(ctx, snapshotDate, uid, signals, dossier); err != nil {
+			slog.Warn("snapshot signal", "user", uid, "err", err)
+			continue
+		}
 		result.Assessed++
 	}
 
@@ -89,6 +157,7 @@ type leaguemateSignals struct {
 	Username       string
 	DisplayName    string
 	LeaguesCount   int
+	GamesPlayed    int
 	WinPct         float32
 	AvgCoreAge     float32
 	ContenderScore int
@@ -114,32 +183,39 @@ func (a *LeaguemateAssessor) computeSignals(ctx context.Context, userID string) 
 	}
 
 	// League count
-	if err := a.pool.QueryRow(ctx,
-		"SELECT count(DISTINCT league_id) FROM league_manager WHERE user_id = $1", userID).Scan(&s.LeaguesCount); err != nil {
+	if err := a.pool.QueryRow(ctx, `
+		SELECT count(DISTINCT lm.league_id) FROM league_manager lm
+		WHERE lm.user_id = $1
+		AND NOT EXISTS (SELECT 1 FROM league renewed WHERE renewed.previous_league_id = lm.league_id)
+	`, userID).Scan(&s.LeaguesCount); err != nil {
 		return nil, fmt.Errorf("query leagues count: %w", err)
 	}
 
 	// Win pct
 	var wins, losses, ties int
-	if err := a.pool.QueryRow(ctx,
-		"SELECT COALESCE(sum(wins), 0), COALESCE(sum(losses), 0), COALESCE(sum(ties), 0) FROM league_manager WHERE user_id = $1",
-		userID).Scan(&wins, &losses, &ties); err != nil {
+	if err := a.pool.QueryRow(ctx, `
+		SELECT COALESCE(sum(lm.wins), 0), COALESCE(sum(lm.losses), 0), COALESCE(sum(lm.ties), 0) FROM league_manager lm
+		WHERE lm.user_id = $1
+		AND NOT EXISTS (SELECT 1 FROM league renewed WHERE renewed.previous_league_id = lm.league_id)
+	`, userID).Scan(&wins, &losses, &ties); err != nil {
 		return nil, fmt.Errorf("query win/loss: %w", err)
 	}
-	total := wins + losses + ties
-	if total > 0 {
-		s.WinPct = float32(wins) / float32(total)
+	s.GamesPlayed = wins + losses + ties
+	if s.GamesPlayed > 0 {
+		s.WinPct = float32(wins) / float32(s.GamesPlayed)
 	}
 
 	// Contender score: based on win pct + roster value
 	s.ContenderScore = min(int(s.WinPct*100), 100)
 
-	// Trade counts. roster_id is only unique within a league (per
-	// internal/db/migrations/004_leaguemates_tier2.sql), so the roster_id lookup must be
-	// correlated on a.league_id — otherwise it also matches unrelated
-	// managers who happen to hold the same roster_id in a different league.
+	// Trade counts. Count DISTINCT transaction_id (not rows over the joined
+	// leaguemate_trade_asset table, which has multiple assets per trade).
+	// roster_id is only unique within a league (per 004_leaguemates_tier2.sql),
+	// so the roster_id lookup must be correlated on a.league_id.
 	if err := a.pool.QueryRow(ctx, `
-		SELECT count(*), count(*) FILTER (WHERE created_at > now() - interval '30 days')
+		SELECT
+			count(DISTINCT t.transaction_id),
+			count(DISTINCT t.transaction_id) FILTER (WHERE t.created_at > now() - interval '30 days')
 		FROM leaguemate_transaction t
 		JOIN leaguemate_trade_asset a ON a.transaction_id = t.transaction_id
 		WHERE t.type = 'trade' AND t.status = 'complete'
@@ -186,30 +262,47 @@ func (a *LeaguemateAssessor) computeSignals(ctx context.Context, userID string) 
 	return s, nil
 }
 
-func (a *LeaguemateAssessor) generateDossier(ctx context.Context, s *leaguemateSignals) string {
-	if s == nil {
-		return ""
+// standingsForPrompt renders the win percentage and contender score, or "n/a"
+// for both when no games are recorded, so the LLM does not mistake missing
+// standings for a winless team.
+func standingsForPrompt(s *leaguemateSignals) (string, string) {
+	if s.GamesPlayed == 0 {
+		return "n/a", "n/a"
 	}
-	promptTmpl := `Write a concise "how to trade with this manager" dossier (3-4 sentences) for a fantasy football dynasty league manager.
+	return fmt.Sprintf("%.1f", s.WinPct*100), strconv.Itoa(s.ContenderScore)
+}
+
+func buildDossierPrompt(s *leaguemateSignals) string {
+	const promptTmpl = `Write a concise "how to trade with this manager" dossier (3-4 sentences) for a fantasy football dynasty league manager.
 
 Manager: %s (%s)
-Leagues: %d | Win%%: %.1f | Contender score: %d
+Leagues: %d | Win%%: %s | Contender score: %s
 Trades total: %d | Last 30d: %d
 Picks acquired: %d | Picks traded: %d | Net 1sts: %d
 
-Based on these signals, describe their tendency (contender/rebuilder, pick-hoarder or win-now,
-overpayer or value-shopper) and how to approach trades with them. Be concise and direct.
+Based strictly on the signals provided above, describe their apparent tendency (contender/rebuilder,
+pick-hoarder or win-now, trade activity) and how to approach trades with them.
+Do not invent or speculate about signals not provided above. Be concise and direct.
 Output ONLY the dossier prose.`
-	prompt := fmt.Sprintf(promptTmpl,
-		s.DisplayName, s.Username, s.LeaguesCount, s.WinPct*100, s.ContenderScore,
+	winPct, contenderScore := standingsForPrompt(s)
+	return fmt.Sprintf(promptTmpl,
+		s.DisplayName, s.Username, s.LeaguesCount, winPct, contenderScore,
 		s.TradeCount, s.TradeCount30d, s.PicksAcquired, s.PicksTraded, s.NetFirsts)
+}
 
-	dossier, err := a.llm.Chat(ctx, prompt, 0.3)
-	if err != nil {
-		slog.Warn("generate dossier", "err", err)
-		return ""
+func (a *LeaguemateAssessor) generateDossier(ctx context.Context, s *leaguemateSignals) (string, error) {
+	if s == nil {
+		return "", errNilSignals
 	}
-	return strings.TrimSpace(dossier)
+	dossier, err := a.llm.Chat(ctx, buildDossierPrompt(s), 0.3)
+	if err != nil {
+		return "", fmt.Errorf("chat dossier: %w", err)
+	}
+	trimmed := strings.TrimSpace(dossier)
+	if trimmed == "" {
+		return "", errEmptyDossier
+	}
+	return trimmed, nil
 }
 
 func (a *LeaguemateAssessor) snapshotSignal(
@@ -218,10 +311,16 @@ func (a *LeaguemateAssessor) snapshotSignal(
 	userID string,
 	s *leaguemateSignals,
 	dossier string,
-) {
+) error {
 	posBiasJSON := []byte("{}")
 	if len(s.PositionBias) > 0 {
 		posBiasJSON = []byte("{}") // simplified
+	}
+	// win_pct and contender_score stay NULL until games are recorded.
+	var winPct *float32
+	var contenderScore *int
+	if s.GamesPlayed > 0 {
+		winPct, contenderScore = &s.WinPct, &s.ContenderScore
 	}
 
 	_, err := a.pool.Exec(ctx, `
@@ -231,14 +330,25 @@ func (a *LeaguemateAssessor) snapshotSignal(
 			dossier, raw_signals, created_at)
 		VALUES ($1, $2, NULLIF($3, ''), NULLIF($4, ''), $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, now())
 		ON CONFLICT (snapshot_date, user_id) DO UPDATE SET
-			dossier = EXCLUDED.dossier, raw_signals = EXCLUDED.raw_signals,
-			trade_count = EXCLUDED.trade_count, trade_count_30d = EXCLUDED.trade_count_30d,
-			contender_score = EXCLUDED.contender_score, win_pct = EXCLUDED.win_pct
+			username = EXCLUDED.username,
+			display_name = EXCLUDED.display_name,
+			leagues_count = EXCLUDED.leagues_count,
+			win_pct = EXCLUDED.win_pct,
+			contender_score = EXCLUDED.contender_score,
+			position_bias = EXCLUDED.position_bias,
+			trade_count = EXCLUDED.trade_count,
+			trade_count_30d = EXCLUDED.trade_count_30d,
+			picks_acquired = EXCLUDED.picks_acquired,
+			picks_traded = EXCLUDED.picks_traded,
+			net_firsts = EXCLUDED.net_firsts,
+			dossier = EXCLUDED.dossier,
+			raw_signals = EXCLUDED.raw_signals
 	`, snapshotDate, userID, s.Username, s.DisplayName,
-		s.LeaguesCount, s.WinPct, s.ContenderScore, posBiasJSON,
+		s.LeaguesCount, winPct, contenderScore, posBiasJSON,
 		s.TradeCount, s.TradeCount30d, s.PicksAcquired, s.PicksTraded, s.NetFirsts,
 		dossier, posBiasJSON)
 	if err != nil {
-		slog.Warn("snapshot signal", "user", userID, "err", err)
+		return fmt.Errorf("upsert leaguemate_signal for %s: %w", userID, err)
 	}
+	return nil
 }

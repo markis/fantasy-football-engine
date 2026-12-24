@@ -30,6 +30,11 @@ func sid2pidMap(ctx context.Context, pool *db.Pool) (map[string]uuid.UUID, error
 			sid2pid[sid] = id
 		}
 	}
+	// With only some of the players, the syncs would delete the rankings of the
+	// others as stale.
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate players: %w", err)
+	}
 	return sid2pid, nil
 }
 

@@ -338,15 +338,25 @@ func nflSeasonFromDate(t time.Time) string {
 	return strconv.Itoa(year)
 }
 
-// CurrentWeek returns the current NFL week (1-18); 0 if offseason.
+// CurrentWeek returns the current regular-season NFL week (1-18). During
+// post-season ("post", where Sleeper resets week to 1..4) and off-season
+// ("off"), all 18 regular-season weeks are complete so it returns 18. That is
+// about the season just played: during the off-season CurrentSeason moves on to
+// the next one, whose leagues book their transactions under week 1. Returns 0
+// if the state cannot be fetched, the season type is unrecognized, or no
+// preseason week has started.
 func (c *Client) CurrentWeek(ctx context.Context) int {
 	state, err := c.GetNFLState(ctx)
 	if err != nil {
 		return 0
 	}
-	if state.SeasonType == "regular" || state.SeasonType == "post" || state.SeasonType == "pre" {
+	switch state.SeasonType {
+	case "regular", "pre":
 		w := max(state.Week, 0)
 		return min(w, 18)
+	case "post", "off":
+		return 18
+	default:
+		return 0
 	}
-	return 0
 }

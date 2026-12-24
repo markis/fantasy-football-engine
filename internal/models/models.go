@@ -324,13 +324,13 @@ const (
 // LeagueFormat describes a Sleeper league's scoring format and its
 // FantasyCalc market mapping.
 type LeagueFormat struct {
-	Name   string `json:"name"`
-	Teams  int    `json:"teams"`
-	NumQbs int    `json:"numQbs"`
-	PPR    int    `json:"ppr"`
-	TEP    string `json:"tep"`
-	Market *int   `json:"market"`
-	Type   string `json:"type"`
+	Name   string  `json:"name"`
+	Teams  int     `json:"teams"`
+	NumQbs int     `json:"numQbs"`
+	PPR    float64 `json:"ppr"`
+	TEP    string  `json:"tep"`
+	Market *int    `json:"market"`
+	Type   string  `json:"type"`
 }
 
 // LeagueFormats is the authoritative mapping of Markis's Sleeper league IDs
@@ -340,24 +340,24 @@ var LeagueFormats = map[string]LeagueFormat{
 	"1312178509908545536": {Name: "Backyard Brawl", Teams: 12, NumQbs: 1, PPR: 1, TEP: typeNone, Market: new(1), Type: typeType},
 	"1312183009700499456": {Name: "Mama Says Foosball", Teams: 12, NumQbs: 2, PPR: 1, TEP: tepPPPlus, Market: new(2), Type: typeType},
 	"1312170789964898304": {Name: "Deja Vu Dynasty", Teams: 12, NumQbs: 2, PPR: 1, TEP: tepPPPlus, Market: new(2), Type: typeType},
-	"1312051514470055936": {Name: "Dave is the best", Teams: 10, NumQbs: 2, PPR: 0, TEP: typeNone, Market: new(3), Type: typeType},
+	"1312051514470055936": {Name: "Dave is the best", Teams: 10, NumQbs: 2, PPR: 0.5, TEP: typeNone, Market: new(3), Type: typeType},
 }
 
 // FormatCombo is a distinct dynasty format combo synced from FantasyCalc.
 type FormatCombo struct {
-	Market int    `json:"market"`
-	Teams  int    `json:"teams"`
-	NumQbs int    `json:"numQbs"`
-	PPR    int    `json:"ppr"`
-	TEP    string `json:"tep"`
-	Label  string `json:"label"`
+	Market int     `json:"market"`
+	Teams  int     `json:"teams"`
+	NumQbs int     `json:"numQbs"`
+	PPR    float64 `json:"ppr"`
+	TEP    string  `json:"tep"`
+	Label  string  `json:"label"`
 }
 
 // FormatCombos are the distinct dynasty format combos to sync.
 var FormatCombos = []FormatCombo{
 	{Market: 1, Teams: 12, NumQbs: 1, PPR: 1, TEP: typeNone, Label: "12t-1QB-PPR-none"},
 	{Market: 2, Teams: 12, NumQbs: 2, PPR: 1, TEP: tepPPPlus, Label: "12t-SF-PPR-TEP1.0"},
-	{Market: 3, Teams: 10, NumQbs: 2, PPR: 0, TEP: typeNone, Label: "10t-SF-HalfPPR-none"},
+	{Market: 3, Teams: 10, NumQbs: 2, PPR: 0.5, TEP: typeNone, Label: "10t-SF-HalfPPR-none"},
 }
 
 // MarketLabel maps a FantasyCalc market ID to its label.

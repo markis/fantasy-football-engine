@@ -232,8 +232,8 @@ type DraftPick struct {
 // The three any-typed fields are deliberately untyped because the API is
 // genuinely polymorphic for them and the ingest coerces at project time:
 //   - Active: bool, number, string, or null -> bool (see sync.projectPlayer)
-//   - DepthChartPosition: int or string; the player column is TEXT and pgx
-//     coerces either form, so the raw value is passed through.
+//   - DepthChartPosition: int or string; coerced to *string in sync.projectPlayer
+//     for the TEXT column (pgx/v5 does not coerce float64 to TEXT).
 //   - NewsUpdated: epoch-ms number or null; converted to a timestamp.
 //
 // JSON tags are snake_case to match the Sleeper API; the package is exempted

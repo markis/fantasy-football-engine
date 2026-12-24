@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"ff-engine/internal/config"
 	"ff-engine/internal/db"
 	"ff-engine/internal/telemetry"
@@ -83,8 +85,8 @@ func (s *FPInjuriesSyncer) fetchFPInjuriesData(ctx context.Context) ([]map[strin
 
 // injuryPlayerLookups holds the lookups built by playerLookupMaps.
 type injuryPlayerLookups struct {
-	byYahoo    map[string]any
-	byNameTeam map[string]any
+	byYahoo    map[string]uuid.UUID
+	byNameTeam map[string]uuid.UUID
 }
 
 // playerLookupMaps builds the yahoo-id and (lower(name)|team) lookups used to
@@ -98,11 +100,11 @@ func (s *FPInjuriesSyncer) playerLookupMaps(ctx context.Context) (injuryPlayerLo
 	defer rows.Close()
 
 	lookups := injuryPlayerLookups{
-		byYahoo:    make(map[string]any),
-		byNameTeam: make(map[string]any),
+		byYahoo:    make(map[string]uuid.UUID),
+		byNameTeam: make(map[string]uuid.UUID),
 	}
 	for rows.Next() {
-		var id any
+		var id uuid.UUID
 		var sleeperID, yahooID, fullName, team *string
 		if err := rows.Scan(&id, &sleeperID, &yahooID, &fullName, &team); err != nil {
 			continue
@@ -114,45 +116,60 @@ func (s *FPInjuriesSyncer) playerLookupMaps(ctx context.Context) (injuryPlayerLo
 			lookups.byNameTeam[*fullName+"|"+*team] = id
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return injuryPlayerLookups{}, fmt.Errorf("iterate active players: %w", err)
+	}
 	return lookups, nil
 }
 
 // matchInjuryPlayer resolves an injury record to a player id, preferring a
 // yahoo-id match and falling back to a (lower(name)|team) match.
-func matchInjuryPlayer(it, byYahoo, byNameTeam map[string]any) (any, bool) {
-	yid := fmt.Sprint(it["yahoo_id"])
-	if yid != "" && yid != nilStr {
+func matchInjuryPlayer(it map[string]any, byYahoo, byNameTeam map[string]uuid.UUID) (uuid.UUID, bool) {
+	if yid := formatID(it["yahoo_id"]); yid != "" {
 		if v, ok := byYahoo[yid]; ok {
 			return v, true
 		}
 	}
-	nameKey := strings.ToLower(fmt.Sprint(it["name"])) + "|" + fmt.Sprint(it["team_id"])
-	if v, ok := byNameTeam[nameKey]; ok {
-		return v, true
+	name := mapStr(it, "name")
+	team := sleeperTeam(mapStr(it, "team_id"))
+	if name != "" && team != "" {
+		nameKey := strings.ToLower(name) + "|" + team
+		if v, ok := matchNameKey(byNameTeam, nameKey); ok {
+			return v, true
+		}
 	}
-	return nil, false
+	return uuid.UUID{}, false
+}
+
+type injuryFields struct {
+	status       string
+	injuryType   string
+	comment      string
+	practice     string
+	practiceDesc string
+}
+
+// extractInjuryFields normalizes nullable FantasyPros injury fields so
+// missing/nil values become "" (converted to SQL NULL via NULLIF) and never
+// literal "<nil>".
+func extractInjuryFields(it map[string]any) injuryFields {
+	injuryType := mapStr(it, "injury_type")
+	if injuryType == "" {
+		injuryType = mapStr(it, "practice_report_injury_type")
+	}
+	return injuryFields{
+		status:       mapStr(it, "status"),
+		injuryType:   injuryType,
+		comment:      mapStr(it, "comment"),
+		practice:     latestPractice(it),
+		practiceDesc: mapStr(it, "practice_report_injury_type"),
+	}
 }
 
 // updatePlayerInjury writes a single injury record's status fields onto the
 // matched player row.
-func (s *FPInjuriesSyncer) updatePlayerInjury(ctx context.Context, it map[string]any, pid any) error {
-	status := fmt.Sprint(it["status"])
-	injuryType := fmt.Sprint(it["injury_type"])
-	if injuryType == nilStr {
-		injuryType = fmt.Sprint(it["practice_report_injury_type"])
-	}
-	if injuryType == nilStr {
-		injuryType = ""
-	}
-	comment := fmt.Sprint(it["comment"])
-	if comment == nilStr {
-		comment = ""
-	}
-	practice := latestPractice(it)
-	practiceDesc := fmt.Sprint(it["practice_report_injury_type"])
-	if practiceDesc == nilStr {
-		practiceDesc = ""
-	}
+func (s *FPInjuriesSyncer) updatePlayerInjury(ctx context.Context, it map[string]any, pid uuid.UUID) error {
+	f := extractInjuryFields(it)
 
 	_, err := s.pool.Exec(ctx, `
 		UPDATE player SET
@@ -163,20 +180,17 @@ func (s *FPInjuriesSyncer) updatePlayerInjury(ctx context.Context, it map[string
 			practice_description = NULLIF($5, ''),
 			updated_at = now()
 		WHERE id = $6
-	`, status, injuryType, comment, practice, practiceDesc, pid)
+	`, f.status, f.injuryType, f.comment, f.practice, f.practiceDesc, pid)
 	if err != nil {
-		return fmt.Errorf("update player %s injury status: %w", pid, err)
+		return fmt.Errorf("update player %v injury status: %w", pid, err)
 	}
 	return nil
 }
 
 func latestPractice(item map[string]any) string {
 	for _, k := range []string{"practice_3", "practice_2", "practice_1"} {
-		if v, ok := item[k]; ok && v != nil {
-			s := fmt.Sprint(v)
-			if s != "" && s != nilStr {
-				return s
-			}
+		if s := mapStr(item, k); s != "" {
+			return s
 		}
 	}
 	return ""
