@@ -40,7 +40,8 @@ steps {
   ["go-test"] {
     glob = List(
       "**/*.go", "go.mod", "go.sum", "internal/db/migrations/*.sql",
-      "config.example.yaml", "compose.yml", "Containerfile", "README.md"
+      "config.example.yaml", "compose.yml", "Containerfile", "README.md",
+      "eval/cases.yaml"
     )
     check = "go test -race ./..."
   }
