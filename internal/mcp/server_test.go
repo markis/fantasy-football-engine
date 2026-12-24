@@ -8,8 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -805,37 +803,6 @@ func TestSearchNewsDaysNull(t *testing.T) {
 		}
 		if gotDays != nil {
 			t.Fatalf("days: %s must pass nil, got %d", days, *gotDays)
-		}
-	}
-}
-
-func TestTriggerPipelineDescriptionUsesRealSteps(t *testing.T) {
-	s := New(":0", nil)
-	tl, ok := s.tools["trigger_pipeline"]
-	if !ok {
-		t.Fatal("trigger_pipeline not registered")
-	}
-	for _, bogus := range []string{"fetch_rss", "publish_daily"} {
-		if strings.Contains(tl.Description, bogus) {
-			t.Errorf("trigger_pipeline description must not mention non-existent step %q: %s", bogus, tl.Description)
-		}
-	}
-	// Enriching alone hides new duplicates from the dedup step for good.
-	if strings.Contains(tl.Description, "pipeline.enrich,") {
-		t.Errorf("trigger_pipeline description must name the combined step, not pipeline.enrich: %s", tl.Description)
-	}
-	for _, realStep := range []string{"pipeline.fetch", "pipeline.enrich_embed_dedup_cluster", "sync.players", "sync.fantasycalc"} {
-		if !strings.Contains(tl.Description, realStep) {
-			t.Errorf("trigger_pipeline description should mention real step %q: %s", realStep, tl.Description)
-		}
-	}
-	registrations, err := os.ReadFile("../../cmd/fantasy-football-engine/main.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, step := range regexp.MustCompile(`(?:pipeline|sync)\.\w+`).FindAllString(tl.Description, -1) {
-		if !strings.Contains(string(registrations), `RegisterStep("`+step+`"`) {
-			t.Errorf("trigger_pipeline description names %q, which main.go does not register", step)
 		}
 	}
 }

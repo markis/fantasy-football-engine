@@ -3,46 +3,50 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
 	"ff-engine/internal/health"
 )
 
-var errGuardStepFailed = errors.New("step failed")
-
-// newGuardServer returns a server that needs a token and records the pipeline
-// steps it is asked to run.
-func newGuardServer(t *testing.T) (*Server, *[]string) {
+// newGuardServer returns a server that needs a token and counts the calls of its
+// tool "effect".
+func newGuardServer(t *testing.T) (*Server, *int) {
 	t.Helper()
 	s := New(":0", nil)
 	s.SetAuthToken("s3cret")
-	steps := &[]string{}
-	s.SetTrigger(func(_ context.Context, step string) error {
-		*steps = append(*steps, step)
-		if step == "broken" {
-			return errGuardStepFailed
-		}
-		return nil
+	calls := new(int)
+	s.registerTool(Tool{
+		Name:        "effect",
+		InputSchema: map[string]any{schemaType: schemaTypeObject},
+		Handler: func(context.Context, map[string]any) (any, error) {
+			*calls++
+			return statusOK, nil
+		},
 	})
-	return s, steps
+	return s, calls
 }
 
-// postGuardStep asks for a pipeline step with the headers of an accepted
-// request, changed by edit.
-func postGuardStep(s *Server, step string, edit func(h http.Header)) *httptest.ResponseRecorder {
+// postGuardCall calls "effect" with the headers of an accepted request, changed
+// by edit.
+func postGuardCall(s *Server, edit func(h http.Header)) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(
-		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"trigger_pipeline","arguments":{"step":"`+step+`"}}}`))
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"effect"}}`))
 	req.Header.Set("Content-Type", contentTypeJSON)
 	req.Header.Set("Authorization", "Bearer s3cret")
 	edit(req.Header)
 	rec := httptest.NewRecorder()
 	s.handleMCP(rec, req)
 	return rec
+}
+
+func TestAcceptedRequestRunsTool(t *testing.T) {
+	s, calls := newGuardServer(t)
+	if rec := postGuardCall(s, func(http.Header) {}); rec.Code != http.StatusOK || *calls != 1 {
+		t.Errorf("got %d %s after %d calls", rec.Code, rec.Body, *calls)
+	}
 }
 
 // The point of the request checks is that a refused request has no effect, not
@@ -63,44 +67,14 @@ func TestRefusedRequestsRunNoTool(t *testing.T) {
 		{"form post", func(h http.Header) { h.Set("Content-Type", "text/plain") }, http.StatusUnsupportedMediaType},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			s, steps := newGuardServer(t)
-			if rec := postGuardStep(s, "fetch", tt.edit); rec.Code != tt.want {
+			s, calls := newGuardServer(t)
+			if rec := postGuardCall(s, tt.edit); rec.Code != tt.want {
 				t.Errorf("status = %d, want %d", rec.Code, tt.want)
 			}
-			if len(*steps) != 0 {
-				t.Errorf("ran %v", *steps)
+			if *calls != 0 {
+				t.Errorf("the tool ran %d times", *calls)
 			}
 		})
-	}
-}
-
-func TestTriggerPipelineRunsStep(t *testing.T) {
-	s, steps := newGuardServer(t)
-	rec := postGuardStep(s, "sync.players", func(http.Header) {})
-	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), isErrorKey) {
-		t.Errorf("got %d %s", rec.Code, rec.Body)
-	}
-	if !slices.Equal(*steps, []string{"sync.players"}) {
-		t.Errorf("ran %v, want the requested step", *steps)
-	}
-}
-
-func TestTriggerPipelineReportsFailure(t *testing.T) {
-	s, _ := newGuardServer(t)
-	var resp map[string]any
-	if err := json.Unmarshal(postGuardStep(s, "broken", func(http.Header) {}).Body.Bytes(), &resp); err != nil {
-		t.Fatal(err)
-	}
-	if text := toolErrorText(t, resp); !strings.Contains(text, errGuardStepFailed.Error()) {
-		t.Errorf("got %q", text)
-	}
-}
-
-func TestTriggerPipelineWithoutTrigger(t *testing.T) {
-	resp := postMCP(t, New(":0", nil),
-		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"trigger_pipeline","arguments":{"step":"fetch"}}}`)
-	if text := toolErrorText(t, resp); !strings.Contains(text, "not enabled") {
-		t.Errorf("got %q", text)
 	}
 }
 

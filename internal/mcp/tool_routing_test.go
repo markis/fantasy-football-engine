@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"context"
 	"errors"
 	"net"
 	"net/http"
@@ -192,28 +191,6 @@ func TestToolDispatch_StudyMaterialHours(t *testing.T) {
 	text, failed := backends.callTool(t, "get_study_material", `{"hours":6}`)
 	if failed || !strings.Contains(text, "last 6 hours") {
 		t.Errorf("got %s", text)
-	}
-}
-
-func TestToolDispatch_TriggerPipeline(t *testing.T) {
-	backends := newDispatchBackends(t)
-	const arguments = `{"step":"pipeline.fetch"}`
-	text, failed := backends.callTool(t, "trigger_pipeline", arguments)
-	if !failed || !strings.Contains(text, errPipelineTriggerNotEnabled.Error()) {
-		t.Errorf("without a trigger: %s", text)
-	}
-	var step string
-	var result error
-	backends.server.SetTrigger(func(_ context.Context, name string) error {
-		step = name
-		return result
-	})
-	if text, failed := backends.callTool(t, "trigger_pipeline", arguments); failed || step != "pipeline.fetch" {
-		t.Errorf("triggered %q: %s", step, text)
-	}
-	result = errors.ErrUnsupported
-	if text, failed := backends.callTool(t, "trigger_pipeline", arguments); !failed || !strings.Contains(text, result.Error()) {
-		t.Errorf("a refused step was reported as started: %s", text)
 	}
 }
 

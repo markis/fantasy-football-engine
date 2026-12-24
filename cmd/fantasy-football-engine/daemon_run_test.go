@@ -52,23 +52,8 @@ func pollDaemon(t *testing.T, url string, done <-chan int) (int, string) {
 	}
 }
 
-func triggerStepOverMCP(t *testing.T, addr, step string) string {
-	t.Helper()
-	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"trigger_pipeline","arguments":{"step":"` + step + `"}}}`
-	resp, err := http.Post("http://"+addr+"/mcp", "application/json", strings.NewReader(body))
-	if err != nil {
-		t.Fatalf("trigger %s: %v", step, err)
-	}
-	defer resp.Body.Close()
-	answer, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatalf("read answer: %v", err)
-	}
-	return string(answer)
-}
-
-// TestRun_ServesUntilSignal drives the whole daemon: startup, readiness, a step
-// triggered over MCP, and the shutdown that a SIGTERM starts.
+// TestRun_ServesUntilSignal drives the whole daemon: startup, readiness, a
+// scheduled job, and the shutdown that a SIGTERM starts.
 func TestRun_ServesUntilSignal(t *testing.T) {
 	restoreDaemonLogger(t)
 	allowSelfSIGTERM(t)
@@ -83,7 +68,7 @@ scheduler:
   timezone: UTC
   jobs:
     - {name: broken, schedule: "0 0 0 1 1 *", step: no.such.step}
-    - {name: yearly, schedule: "0 0 0 1 1 *", step: pipeline.cluster}
+    - {name: cluster, schedule: "* * * * * *", step: pipeline.cluster}
 `)
 	done := make(chan int, 1)
 	go func() { done <- run([]string{"-config", path}) }()
@@ -93,12 +78,6 @@ scheduler:
 	}
 	// Any answer will do: without an OTel endpoint there are no metrics to serve.
 	pollDaemon(t, "http://"+metricsAddr+"/metrics", done)
-	if answer := triggerStepOverMCP(t, addr, "no.such.step"); !strings.Contains(answer, "step not registered") {
-		t.Errorf("unknown step was accepted: %s", answer)
-	}
-	if answer := triggerStepOverMCP(t, addr, "pipeline.cluster"); strings.Contains(answer, "isError") {
-		t.Errorf("pipeline.cluster was refused: %s", answer)
-	}
 	database.waitForStatement(t, "cluster_id IS NULL")
 
 	sendSelfSIGTERM(t)

@@ -4,6 +4,7 @@
 server:
   mcpAddr: ":3100"          # MCP Streamable HTTP endpoint; use "127.0.0.1:3100" outside a container
   # mcpAuthToken: ""        # optional Bearer token for /mcp, or one "${VAR}" (or env FF_MCP_AUTH_TOKEN)
+  # mcpReadOnly: true       # hide sleeper_create_transaction, which changes your roster, e.g. on a public endpoint
   # mcpAllowedOrigins: []   # optional extra browser Origins, as scheme://host[:port], allowed alongside loopback.
   #                         # CORS preflight is refused, so a page on another origin than /mcp also needs a
   #                         # proxy that serves both on one origin or answers the preflight itself.
