@@ -71,5 +71,11 @@
       matchManagers: ["docker-compose"],
       enabled: false,
     },
+    {
+      description: "CI tests the Postgres that compose.yml runs; change both together",
+      matchManagers: ["github-actions"],
+      matchPackageNames: ["pgvector/pgvector"],
+      enabled: false,
+    },
   ],
 }
