@@ -17,6 +17,7 @@ var (
 	errEmptySecretName = errors.New("empty secret name")
 	errEmptySecret     = errors.New("secret file is empty")
 	errSecretEscape    = errors.New("secret name escapes secrets directory")
+	errBlankAuthToken  = errors.New("server.mcpAuthToken or FF_MCP_AUTH_TOKEN is set but resolves to a blank token")
 )
 
 // defaultSecretsDir is where Docker (and most runtimes) mount secrets.
@@ -37,7 +38,9 @@ type Config struct {
 }
 
 type ServerConfig struct {
-	MCPAddr string `default:":3100" yaml:"mcpAddr"`
+	MCPAddr           string   `default:":3100"          yaml:"mcpAddr"`
+	MCPAuthToken      string   `yaml:"mcpAuthToken"`
+	MCPAllowedOrigins []string `yaml:"mcpAllowedOrigins"`
 }
 
 type DatabaseConfig struct {
@@ -142,6 +145,9 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("set config defaults: %w", err)
 	}
 	cfg.resolveSecrets()
+	if err := cfg.resolveMCPAuthToken(); err != nil {
+		return nil, err
+	}
 	return &cfg, nil
 }
 
@@ -180,9 +186,43 @@ func (c *Config) resolveSecrets() {
 	}
 }
 
+// resolveMCPAuthToken resolves the optional Bearer token for /mcp: the config
+// value, or env FF_MCP_AUTH_TOKEN when that is blank. An empty token turns
+// authentication off, so one that is set but resolves to blank (say, a
+// reference to an unset variable) is an error.
+func (c *Config) resolveMCPAuthToken() error {
+	configured, fromEnv := c.Server.MCPAuthToken, os.Getenv("FF_MCP_AUTH_TOKEN")
+	token := strings.TrimSpace(configured)
+	// Expanding a literal token that contains a "$" would cut it short.
+	if isEnvReference(token) {
+		token = strings.TrimSpace(expandEnv(token))
+	}
+	if token == "" {
+		token = strings.TrimSpace(fromEnv)
+	}
+	if token == "" {
+		if configured != "" || fromEnv != "" {
+			return errBlankAuthToken
+		}
+		slog.Info("MCP auth token not configured; /mcp accepts requests without one")
+	}
+	c.Server.MCPAuthToken = token
+	return nil
+}
+
 // expandEnv replaces ${VAR} with the environment variable value.
 func expandEnv(s string) string {
 	return os.Expand(s, os.Getenv)
+}
+
+// isEnvReference reports whether s is a $VAR or ${VAR} reference and no other text.
+func isEnvReference(s string) bool {
+	found := false
+	rest := os.Expand(s, func(string) string {
+		found = true
+		return ""
+	})
+	return found && rest == ""
 }
 
 // secretsDir returns the directory where secret files are mounted.

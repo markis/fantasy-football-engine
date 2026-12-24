@@ -25,6 +25,10 @@ var (
 	errConfirmRequired      = errors.New("confirm must be true to create a transaction")
 	errTransactionEmpty     = errors.New("a transaction needs at least one add or one drop")
 	errTransactionOverlap   = errors.New("a player cannot be both added and dropped")
+	errTransactionType      = errors.New("unsupported transaction type: only free_agent is allowed")
+	errTransactionRoster    = errors.New("roster_id does not match the authenticated account's roster")
+
+	errTransactionNotConfirmed = errors.New("transaction not confirmed: check the league's transactions before retrying")
 )
 
 const (
@@ -46,10 +50,10 @@ func (s *Service) SetSleeperGraphQL(gql *sleeper.GraphQLClient) {
 // TransactionRequest is one add/drop transaction for CreateLeagueTransaction.
 type TransactionRequest struct {
 	LeagueID string
-	Type     string // "free_agent" when empty
+	Type     string // "free_agent" when empty; only "free_agent" is permitted
 	Adds     []string
 	Drops    []string
-	RosterID int  // 0 uses the roster the account owns in the league
+	RosterID int  // optional; if non-zero must match the account's own roster in the league
 	Confirm  bool // must be true
 }
 
@@ -172,49 +176,83 @@ func (s *Service) Scores(
 	return games, nil
 }
 
-// CreateLeagueTransaction adds and drops players on a roster through Sleeper's
-// "Add / Drop Player" mutation. It takes effect at once on a real league.
-// When RosterID is unset the roster the account owns in the league is used, so
-// a caller that only names players cannot move another team's.
+// CreateLeagueTransaction adds and drops players on the authenticated
+// account's own roster through Sleeper's "Add / Drop Player" mutation. It takes
+// effect at once on a real league. Only "free_agent" transactions are allowed,
+// and the target roster is always resolved via MyRosterID so a caller cannot
+// mutate another manager's roster (even as commissioner).
 func (s *Service) CreateLeagueTransaction(ctx context.Context, req *TransactionRequest) (sleeper.Transaction, error) {
-	if req == nil || !req.Confirm {
-		return sleeper.Transaction{}, errConfirmRequired
-	}
-	if req.LeagueID == "" {
-		return sleeper.Transaction{}, errGraphQLLeagueID
-	}
-	adds := uniqueNonEmpty(req.Adds)
-	drops := uniqueNonEmpty(req.Drops)
-	if len(adds) == 0 && len(drops) == 0 {
-		return sleeper.Transaction{}, errTransactionEmpty
-	}
-	for _, pid := range drops {
-		if slices.Contains(adds, pid) {
-			return sleeper.Transaction{}, fmt.Errorf("%w: %s", errTransactionOverlap, pid)
-		}
+	txnType, adds, drops, err := validateTransactionRequest(req)
+	if err != nil {
+		return sleeper.Transaction{}, err
 	}
 	client, err := s.graphqlClient(true)
 	if err != nil {
 		return sleeper.Transaction{}, withGraphQLErrorHint(err)
 	}
-	rosterID := req.RosterID
-	if rosterID == 0 {
-		if rosterID, err = client.MyRosterID(ctx, req.LeagueID); err != nil {
-			return sleeper.Transaction{}, withGraphQLErrorHint(err)
-		}
+	rosterID, err := client.MyRosterID(ctx, req.LeagueID)
+	if err != nil {
+		return sleeper.Transaction{}, withGraphQLErrorHint(err)
 	}
-	txnType := orDefault(req.Type, txnTypeFreeAgent)
+	if req.RosterID != 0 && req.RosterID != rosterID {
+		return sleeper.Transaction{}, fmt.Errorf(
+			"%w: requested %d, own roster is %d", errTransactionRoster, req.RosterID, rosterID,
+		)
+	}
 	slog.Info("sleeper: creating transaction",
 		"league_id", req.LeagueID, "type", txnType, "roster_id", rosterID, "adds", adds, "drops", drops)
 	txn, err := client.CreateLeagueTransaction(
 		ctx, req.LeagueID, txnType, rosterMap(adds, rosterID), rosterMap(drops, rosterID))
 	if err != nil {
-		slog.Warn("sleeper: transaction not created", "league_id", req.LeagueID, "err", err)
-		return sleeper.Transaction{}, withGraphQLErrorHint(err)
+		// Sleeper may have applied it all the same, for example when only the
+		// reply was lost.
+		slog.Warn("sleeper: transaction not confirmed", "league_id", req.LeagueID, "err", err)
+		return sleeper.Transaction{}, fmt.Errorf("%w: %w", errTransactionNotConfirmed, withGraphQLErrorHint(err))
+	}
+	if txn.TxnID == "" {
+		slog.Warn("sleeper: transaction not confirmed: reply holds no transaction", "league_id", req.LeagueID)
+		return sleeper.Transaction{}, errTransactionNotConfirmed
 	}
 	slog.Info("sleeper: transaction created",
 		"league_id", req.LeagueID, "transaction_id", txn.TxnID, "status", txn.Status)
 	return txn, nil
+}
+
+// validateTransactionRequest checks the static preconditions of a transaction
+// before any Sleeper API call is made.
+func validateTransactionRequest(req *TransactionRequest) (string, []string, []string, error) {
+	if req == nil || !req.Confirm {
+		return "", nil, nil, errConfirmRequired
+	}
+	if req.LeagueID == "" {
+		return "", nil, nil, errGraphQLLeagueID
+	}
+	txnType := orDefault(strings.TrimSpace(req.Type), txnTypeFreeAgent)
+	if !isAllowedTransactionType(txnType) {
+		return "", nil, nil, fmt.Errorf("%w: %q", errTransactionType, txnType)
+	}
+	adds := uniqueNonEmpty(req.Adds)
+	drops := uniqueNonEmpty(req.Drops)
+	if len(adds) == 0 && len(drops) == 0 {
+		return "", nil, nil, errTransactionEmpty
+	}
+	for _, pid := range drops {
+		if slices.Contains(adds, pid) {
+			return "", nil, nil, fmt.Errorf("%w: %s", errTransactionOverlap, pid)
+		}
+	}
+	return txnType, adds, drops, nil
+}
+
+// isAllowedTransactionType enforces the transaction type allowlist so callers
+// cannot escalate into commissioner, waiver, or trade mutations.
+func isAllowedTransactionType(txnType string) bool {
+	switch txnType {
+	case txnTypeFreeAgent:
+		return true
+	default:
+		return false
+	}
 }
 
 // graphqlClient returns the GraphQL client. accountScoped asks for one that
