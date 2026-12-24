@@ -58,6 +58,8 @@ type League struct {
 //     present string/number yields a non-nil pointer whose string form matches
 //     the raw value; a JSON null yields nil (so callers can distinguish "no
 //     owner" from an empty id).
+//   - CoOwners is Sleeper's co_owners user id array (FlexStringSlice; null ->
+//     nil, empty entries dropped).
 //   - LeagueID is the league id (*FlexString; null -> nil).
 //   - Players/Starters/Taxi/Reserve are coerced []string via FlexStringSlice
 //     (nil/empty entries dropped).
@@ -68,6 +70,7 @@ type Roster struct {
 	RosterID  FlexInt         `json:"roster_id"`
 	OwnerID   *FlexString     `json:"owner_id"`
 	CoOwnerID *FlexString     `json:"co_owner_id"`
+	CoOwners  FlexStringSlice `json:"co_owners"`
 	LeagueID  *FlexString     `json:"league_id"`
 	Players   FlexStringSlice `json:"players"`
 	Starters  FlexStringSlice `json:"starters"`
