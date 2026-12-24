@@ -24,7 +24,8 @@ var (
 		match: "SELECT id, etag, last_modified FROM source",
 		rows:  [][]string{{rssSourceID, `"v1"`, "Mon, 01 Jan 2026 00:00:00 GMT"}},
 	}
-	rssRawReply = scriptedReply{match: "INSERT INTO raw_document", rows: [][]string{{rssRawID}}}
+	rssRawReply    = scriptedReply{match: "INSERT INTO raw_document", rows: [][]string{{rssRawID}}}
+	rssLengthReply = scriptedReply{match: "SELECT COALESCE(length(content_text), 0)", rows: [][]string{{"5000"}}}
 )
 
 // rssItem renders a feed entry published at the given time.
@@ -51,6 +52,7 @@ func TestRSSFetch_IngestsNewItemsOnly(t *testing.T) {
 	recent := time.Now().Add(-time.Hour)
 	pool, pg := newScriptedPostgres(t, rssSourceReply, rssRawReply,
 		scriptedReply{match: "external_id = 'known'", rows: [][]string{{rssItemID}}},
+		rssLengthReply,
 	)
 	body := rssFeed(
 		rssItem("fresh", "Back signs", "He signed today.", recent),
@@ -184,7 +186,7 @@ func TestRSSFetch_ContinuesAfterFailedItem(t *testing.T) {
 func TestRSSFetch_RetiresEvergreenItems(t *testing.T) {
 	t.Parallel()
 	pool, pg := newScriptedPostgres(t, rssSourceReply, rssRawReply,
-		scriptedReply{match: "external_id = 'tracker-known'", rows: [][]string{{rssItemID}}})
+		scriptedReply{match: "external_id = 'tracker-known'", rows: [][]string{{rssItemID}}}, rssLengthReply)
 	var req *http.Request
 	body := rssFeed(
 		rssItem("tracker-new", "Injury tracker", "All injuries.", time.Now()),
@@ -205,7 +207,7 @@ func TestRSSFetch_MatchesKnownItemByURL(t *testing.T) {
 	t.Parallel()
 	hash := urlHash("https://news.test/renamed")
 	pool, pg := newScriptedPostgres(t, rssSourceReply, rssRawReply,
-		scriptedReply{match: "canonical_url_hash = '" + hash + "'", rows: [][]string{{rssItemID}}})
+		scriptedReply{match: "canonical_url_hash = '" + hash + "'", rows: [][]string{{rssItemID}}}, rssLengthReply)
 	var req *http.Request
 	body := rssFeed(rssItem("renamed", "Same story", "Text.", time.Now()))
 	fetcher := &RSSFetcher{pool: pool, client: feedClient(http.StatusOK, http.Header{}, body, &req)}

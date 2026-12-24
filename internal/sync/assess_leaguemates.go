@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
-	"strings"
 	"time"
 
 	"ff-engine/internal/db"
@@ -16,10 +15,7 @@ import (
 
 const defaultAssessorTimezone = "America/New_York"
 
-var (
-	errNilSignals   = errors.New("nil leaguemate signals")
-	errEmptyDossier = errors.New("empty LLM dossier")
-)
+var errNilSignals = errors.New("nil leaguemate signals")
 
 // LeaguemateAssessor computes tendency signals and LLM dossiers.
 type LeaguemateAssessor struct {
@@ -300,11 +296,7 @@ func (a *LeaguemateAssessor) generateDossier(ctx context.Context, s *leaguemateS
 	if err != nil {
 		return "", fmt.Errorf("chat dossier: %w", err)
 	}
-	trimmed := strings.TrimSpace(dossier)
-	if trimmed == "" {
-		return "", errEmptyDossier
-	}
-	return trimmed, nil
+	return dossier, nil
 }
 
 func (a *LeaguemateAssessor) snapshotSignal(

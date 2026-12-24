@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -81,6 +83,7 @@ func (g *StoryGenerator) GenerateBatch(ctx context.Context, limit int) (*StoryRe
 	rows, err := g.pool.Query(ctx, `
 		SELECT id FROM news_item
 		WHERE news_story IS NULL
+		  AND news_story_generated_at IS NULL
 		  AND is_relevant = true
 		  AND COALESCE(is_news, true)
 		  AND body_fetch_status IN ('fetched', 'skipped')
@@ -90,59 +93,74 @@ func (g *StoryGenerator) GenerateBatch(ctx context.Context, limit int) (*StoryRe
 	if err != nil {
 		return nil, fmt.Errorf("query items for stories: %w", err)
 	}
-	defer rows.Close()
 
 	var itemIDs []uuid.UUID
 	for rows.Next() {
 		var id uuid.UUID
 		if err := rows.Scan(&id); err != nil {
+			rows.Close()
 			return nil, fmt.Errorf("scan news item id: %w", err)
 		}
 		itemIDs = append(itemIDs, id)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("iterate story candidates: %w", err)
+	}
+	rows.Close()
 
 	result := &StoryResult{Candidates: len(itemIDs), Status: "ok"}
 	for _, id := range itemIDs {
-		err := g.generateOne(ctx, id)
+		generated, err := g.generateOne(ctx, id)
 		if err != nil {
 			slog.Warn("generate story", "id", id, "err", err)
 			result.Errors++
 			continue
 		}
 		result.Processed++
-		result.StoriesGenerated++
+		if generated {
+			result.StoriesGenerated++
+		}
 	}
 	slog.Info("story generation complete", "generated", result.StoriesGenerated, "errors", result.Errors)
 	return result, nil
 }
 
-func (g *StoryGenerator) generateOne(ctx context.Context, itemID uuid.UUID) error {
+func (g *StoryGenerator) markStorySkipped(ctx context.Context, itemID uuid.UUID, reason string) {
+	if _, err := g.pool.Exec(ctx, `
+		UPDATE news_item SET news_story_generated_at = now(), news_story_model = $1
+		WHERE id = $2
+	`, "skipped:"+reason, itemID); err != nil {
+		slog.Warn("mark story skipped", "id", itemID, "reason", reason, "err", err)
+	}
+}
+
+func (g *StoryGenerator) generateOne(ctx context.Context, itemID uuid.UUID) (bool, error) {
 	var title, summary, body *string
 	err := g.pool.QueryRow(ctx, `
 		SELECT title, summary_short, content_text FROM news_item WHERE id = $1
 	`, itemID).Scan(&title, &summary, &body)
 	if err != nil {
-		return fmt.Errorf("query news item %s: %w", itemID, err)
+		return false, fmt.Errorf("query news item %s: %w", itemID, err)
 	}
 
 	summaryStr := strings.TrimSpace(util.StrOrEmpty(summary))
-	bodyExcerpt := ""
-	if summaryStr == "" {
-		bodyExcerpt = truncate(util.StrOrEmpty(body), 600)
-	}
+	bodyExcerpt := truncate(util.StrOrEmpty(body), maxBodyCharsStory)
 	if summaryStr == "" && bodyExcerpt == "" {
-		return nil
+		g.markStorySkipped(ctx, itemID, "empty")
+		return false, nil
 	}
 
 	facts := g.compactFacts(ctx, itemID)
 	raw, err := g.llm.ChatWithSystem(ctx, storySystemPrompt, storyUserPrompt(title, summary, bodyExcerpt, facts), 0.3)
 	if err != nil {
-		return fmt.Errorf("llm: %w", err)
+		return false, fmt.Errorf("llm: %w", err)
 	}
 
 	story := validateStory(raw)
 	if story == "" {
-		return errStoryValidation
+		g.markStorySkipped(ctx, itemID, "invalid")
+		return false, errStoryValidation
 	}
 
 	modelTag := g.llm.ModelTag()
@@ -151,9 +169,9 @@ func (g *StoryGenerator) generateOne(ctx context.Context, itemID uuid.UUID) erro
 		WHERE id = $3
 	`, story, modelTag, itemID)
 	if err != nil {
-		return fmt.Errorf("update news item %s: %w", itemID, err)
+		return false, fmt.Errorf("update news item %s: %w", itemID, err)
 	}
-	return nil
+	return true, nil
 }
 
 // storyUserPrompt lays out the untrusted article fields for the story prompt.
@@ -161,10 +179,16 @@ func (g *StoryGenerator) generateOne(ctx context.Context, itemID uuid.UUID) erro
 // facts:" section, which the system prompt tells the model to trust. truncate
 // has already done that for bodyExcerpt and facts.
 func storyUserPrompt(title, summary *string, bodyExcerpt string, facts []string) string {
+	orElse := func(text, placeholder string) string {
+		if text == "" {
+			return placeholder
+		}
+		return text
+	}
 	return fmt.Sprintf("Item title: %s\nSummary: %s\nBody excerpt: %s\nAtomic facts:\n%s\n",
-		llm.SanitizeInline(util.StrOr(title, "(untitled)"), 300),
-		llm.SanitizeInline(util.StrOr(summary, "(no summary)"), maxSummaryCharsStory),
-		bodyExcerpt,
+		orElse(llm.SanitizeInline(util.StrOrEmpty(title), 300), "(untitled)"),
+		orElse(llm.SanitizeInline(util.StrOrEmpty(summary), maxSummaryCharsStory), "(no summary)"),
+		orElse(bodyExcerpt, "(no body excerpt)"),
 		strings.Join(facts, "\n"))
 }
 
@@ -192,10 +216,56 @@ func (g *StoryGenerator) compactFacts(ctx context.Context, itemID uuid.UUID) []s
 
 func truncate(text string, limit int) string {
 	text = llm.SanitizeInline(text, 0)
-	if len(text) <= limit {
+	if limit <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(text) <= limit {
 		return text
 	}
-	return strings.TrimRight(util.TruncateRunes(text, limit-1), " ") + "\u2026"
+	return strings.TrimRight(takeRunes(text, limit-1), " ") + "\u2026"
+}
+
+func takeRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i]
+		}
+		count++
+	}
+	return s
+}
+
+// stripWrappingQuotes removes the pair of quotes around a whole answer. In
+// `"Ready to roll," he said. "No doubt."` the outer quotes are not a pair,
+// because the first one inside closes, so the text stays as it is.
+func stripWrappingQuotes(s string) string {
+	if len(s) < 2 || (s[0] != '"' && s[0] != '\'') || s[len(s)-1] != s[0] {
+		return s
+	}
+	inner := s[1 : len(s)-1]
+	if firstQuoteCloses(inner, rune(s[0])) {
+		return s
+	}
+	return strings.TrimSpace(inner)
+}
+
+// firstQuoteCloses reports whether the first quote in s ends a quotation, which
+// it does after a word or punctuation. An apostrophe in a word is not a quote.
+func firstQuoteCloses(s string, quote rune) bool {
+	isWord := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+	runes := []rune(" " + s + " ")
+	for i := 1; i < len(runes)-1; i++ {
+		prev, next := runes[i-1], runes[i+1]
+		if runes[i] != quote || (isWord(prev) && isWord(next)) {
+			continue
+		}
+		return isWord(prev) || strings.ContainsRune(".,!?;:)%\u2026", prev)
+	}
+	return false
 }
 
 var (
@@ -209,13 +279,13 @@ func validateStory(text string) string {
 	text = codeFenceStartRe.ReplaceAllString(text, "")
 	text = codeFenceEndRe.ReplaceAllString(text, "")
 	text = strings.TrimSpace(text)
-	text = strings.Trim(text, `"'`)
+	text = stripWrappingQuotes(text)
 	text = strings.TrimSpace(text)
-	if text == "" || len(text) < 40 {
+	if text == "" || utf8.RuneCountInString(text) < 40 {
 		return ""
 	}
-	if len(text) > maxStoryChars {
-		text = strings.TrimRight(util.TruncateRunes(text, maxStoryChars-1), " ") + "\u2026"
+	if utf8.RuneCountInString(text) > maxStoryChars {
+		text = strings.TrimRight(takeRunes(text, maxStoryChars-1), " ") + "\u2026"
 	}
 	// Reject if it looks like a list
 	listCount := 0

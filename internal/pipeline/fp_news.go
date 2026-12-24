@@ -176,10 +176,18 @@ func (f *FPNewsFetcher) upsertNews(ctx context.Context, sourceID uuid.UUID, item
 	// every other source, so they get real relevance classification and
 	// entity/topic extraction instead of a blanket, always-relevant default.
 	if existingID != nil {
+		// FantasyPros adds to a note after publishing it. When the text changed,
+		// an item that gave no facts or no story from the old text is queued again.
 		_, err := f.pool.Exec(ctx, `
 			UPDATE news_item SET title = $1, summary_short = $2, content_text = $3,
 				content_hash = $4, simhash = $5, published_at = COALESCE($6, published_at),
-				body_fetch_status = 'fetched', fetched_at = now()
+				body_fetch_status = 'fetched', fetched_at = now(),
+				facts_extracted_at = CASE
+					WHEN content_hash IS NOT DISTINCT FROM $4 THEN facts_extracted_at END,
+				news_story_generated_at = CASE
+					WHEN news_story IS NOT NULL OR content_hash IS NOT DISTINCT FROM $4 THEN news_story_generated_at END,
+				news_story_model = CASE
+					WHEN news_story IS NOT NULL OR content_hash IS NOT DISTINCT FROM $4 THEN news_story_model END
 			WHERE id = $7
 		`, title, desc, content, cHash, sh, published, *existingID)
 		if err != nil {

@@ -1,10 +1,19 @@
 package pipeline
 
 import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mmcdole/gofeed"
+
+	"ff-engine/internal/llm"
 )
 
 // --- simhash ---
@@ -178,6 +187,24 @@ func TestNormalizeFeedItem(t *testing.T) {
 	}
 }
 
+// The chunker re-chunks an item when content_hash changes, so the hash must
+// follow the article text even when the feed's description stays the same.
+func TestNormalizeFeedItem_ContentHashFollowsText(t *testing.T) {
+	const desc = "Barkley is dealing with a knee issue."
+	before := normalizeFeedItem(feedItem("https://example.com/x", "T", "<p>Barkley is questionable.</p>", desc, nil))
+	after := normalizeFeedItem(feedItem("https://example.com/x", "T", "<p>Barkley is questionable. UPDATE: he is out.</p>", desc, nil))
+	if before.cHash == after.cHash {
+		t.Fatal("content hash must change with the article text")
+	}
+	if before.cHash != contentHash(before.contentText) {
+		t.Fatal("content hash must be the hash of the stored text")
+	}
+	imageOnly := normalizeFeedItem(feedItem("https://example.com/x", "T", `<img src="a.png">`, "", nil))
+	if imageOnly.cHash == "" {
+		t.Fatal("an item without text must still get a content hash")
+	}
+}
+
 func TestStripHTML(t *testing.T) {
 	// Tags collapse to spaces, so punctuation separates from words.
 	if got := stripHTML("<p>Hello <b>world</b>!</p>"); got != "Hello world !" {
@@ -270,18 +297,50 @@ func TestComputeQuality(t *testing.T) {
 func TestParseFactsJSON(t *testing.T) {
 	raw := `Here are the facts: [{"fact":"Saquon Barkley was limited in practice.","confidence":"high",` +
 		`"occurredAt":null,"entities":["Saquon Barkley"],"topics":["injury"]},{"fact":"","confidence":"low"}] trailing prose`
-	facts := parseFactsJSON(raw)
+	facts, err := parseFactsJSON(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(facts) != 1 {
 		t.Fatalf("empty fact strings must be dropped: %d", len(facts))
 	}
 	if facts[0].Fact == "" || facts[0].Confidence != "high" {
 		t.Fatalf("fact wrong: %+v", facts[0])
 	}
-	if parseFactsJSON("no json here") != nil {
-		t.Fatal("no array must yield nil")
+}
+
+// An answer that means "no facts" retires the item, so it must not be mixed up
+// with an answer that could not be read.
+func TestParseFactsJSON_NoFactsVersusUnreadable(t *testing.T) {
+	for _, answer := range []string{"[]", "```json\n[]\n```", "There are no fantasy-relevant facts here."} {
+		if facts, err := parseFactsJSON(answer); err != nil || len(facts) != 0 {
+			t.Errorf("answer %q: facts = %v, err = %v, want none and no error", answer, facts, err)
+		}
 	}
-	if parseFactsJSON(`{"fact":"not an array"}`) != nil {
-		t.Fatal("non-array json must yield nil")
+	for name, answer := range map[string]string{
+		"cut off in first fact":  `[{"fact":"Saquon Barkley was limi`,
+		"cut off in second fact": `[{"fact":"A","entities":[],"topics":[]},{"fact":"B`,
+		"entities as string":     `[{"fact":"A","entities":"Saquon Barkley"}]`,
+		"single object":          `{"fact":"not an array"}`,
+		"trailing comma":         `[{"fact":"A"},]`,
+	} {
+		if facts, err := parseFactsJSON(answer); !errors.Is(err, errMalformedFacts) || facts != nil {
+			t.Errorf("%s: facts = %v, err = %v, want errMalformedFacts", name, facts, err)
+		}
+	}
+}
+
+func TestFactSource_RetryExpired(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	fresh, old := now.Add(-time.Hour), now.Add(-factsRetryWindow-time.Minute)
+	if (&factSource{createdAt: &fresh}).retryExpired(now) {
+		t.Error("a fresh item must be retried")
+	}
+	if !(&factSource{createdAt: &old}).retryExpired(now) {
+		t.Error("an old item must be given up, or it holds a batch slot forever")
+	}
+	if !(&factSource{}).retryExpired(now) {
+		t.Error("an item of unknown age must not be retried forever")
 	}
 }
 
@@ -419,5 +478,334 @@ func TestPipelineGetStr(t *testing.T) {
 	}
 	if got := getStr(map[string]any{"k": 42}, "k"); got != "42" {
 		t.Fatalf("numeric: %q", got)
+	}
+}
+
+// --- fetch helpers ---
+
+func TestURLHashEmpty(t *testing.T) {
+	if got := urlHash(""); got != "" {
+		t.Fatalf("urlHash(\"\") = %q, want empty string", got)
+	}
+}
+
+func TestIsLongerContent_MultiByteUTF8(t *testing.T) {
+	// 10 em-dashes are 30 UTF-8 bytes but only 10 runes; must NOT beat an
+	// existing 15-rune body (Postgres length() counts runes, not bytes).
+	tenRunes := strings.Repeat("—", 10)
+	if isLongerContent(15, tenRunes) {
+		t.Fatalf("10 runes (%d bytes) must not be treated as longer than 15 runes", len(tenRunes))
+	}
+	if !isLongerContent(9, tenRunes) {
+		t.Fatal("10 runes must be treated as longer than 9 runes")
+	}
+}
+
+// --- chunker helpers ---
+
+func TestBuildItemChunks(t *testing.T) {
+	// Plain-text-only item (FantasyPros news where content_html is NULL).
+	chunks := buildItemChunks("Saquon Barkley Update", "", "Barkley returned to full practice on Wednesday.")
+	if len(chunks) != 1 {
+		t.Fatalf("text-only item: got %d chunks, want 1", len(chunks))
+	}
+	want := "Saquon Barkley Update Barkley returned to full practice on Wednesday."
+	if chunks[0].Text != want {
+		t.Errorf("text-only chunk = %q, want %q", chunks[0].Text, want)
+	}
+
+	// Empty HTML container with no plain text yields 0 chunks.
+	if empty := buildItemChunks("Empty", "<div><p>   </p></div>", ""); len(empty) != 0 {
+		t.Errorf("empty HTML: got %d chunks, want 0", len(empty))
+	}
+
+	// Nested HTML splits by heading.
+	nested := "<main><article><h2>Overview</h2><p>First.</p><h2>Impact</h2><p>Second.</p></article></main>"
+	htmlChunks := buildItemChunks("Report", nested, "")
+	if len(htmlChunks) != 2 {
+		t.Fatalf("nested HTML: got %d chunks, want 2", len(htmlChunks))
+	}
+}
+
+// --- enricher helpers ---
+
+func TestExtractTopics_WordBoundaries(t *testing.T) {
+	// Substring traps ("ir" in first/third, "out" in about/route, "add" in
+	// madden/address, "dc" in podcast/broadcast, "td" in outdated) must not
+	// trigger false-positive topics.
+	traps := "Our first and third podcast broadcast talks about route running, madden ratings, address details, and outdated notes."
+	if got := extractTopics(traps, ""); len(got) != 0 {
+		t.Fatalf("substring traps produced false-positive topics: %v", got)
+	}
+
+	// Whole-word short tokens MUST match.
+	matched := "Placed on IR and ruled out; add his backup off waivers after the DC gave up a TD."
+	got := extractTopics(matched, "")
+	set := make(map[string]bool, len(got))
+	for _, topic := range got {
+		set[topic] = true
+	}
+	for _, want := range []string{"injury", "waiver wire", "coaching", "performance"} {
+		if !set[want] {
+			t.Errorf("missing expected topic %q in %v", want, got)
+		}
+	}
+}
+
+func TestExtractTopics_InflectedForms(t *testing.T) {
+	for text, want := range map[string]string{
+		"Saquon Barkley practiced in full":        "practice",
+		"Rookies impress at OTAs":                 "practice",
+		"Eagles make two trades":                  "transaction",
+		"Aaron Rodgers retired on Monday":         "transaction",
+		"Allen threw three TDs":                   "performance",
+		"The rushing attack stalls":               "performance",
+		"Coaches praise Bijan Robinson":           "coaching",
+		"Best matchups for Week 5":                "matchup",
+		"Injuries pile up in Dallas":              "injury",
+		"Starters and backups at every position":  "depth chart",
+		"DFS lineups for the main slate":          "dfs",
+		"Top adds of the week":                    "waiver wire",
+		"First picks of the night":                "draft",
+		"Snap counts from Sunday, by each player": "performance",
+	} {
+		if got := extractTopics(text, ""); !slices.Contains(got, want) {
+			t.Errorf("extractTopics(%q) = %v, want %q in it", text, got, want)
+		}
+	}
+	if got := extractTopics("Jalen Hurts leads the Eagles", ""); len(got) != 0 {
+		t.Errorf("a player name must not be a topic: %v", got)
+	}
+}
+
+func TestClassifyRelevance_PropagatesErrors(t *testing.T) {
+	var status int
+	var reply string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(reply))
+	}))
+	defer srv.Close()
+
+	e := NewEnricher(nil, llm.New(llm.ProviderOpenAI, srv.URL, "m", "", time.Minute), 1)
+
+	status = http.StatusServiceUnavailable
+	reply = `{"error":"overloaded"}`
+	if _, err := e.classifyRelevance(context.Background(), "Title", "Summary"); err == nil {
+		t.Fatal("expected LLM error to be propagated, got nil")
+	}
+
+	status = http.StatusOK
+	reply = `{"choices":[{"message":{"content":"YES"}}]}`
+	rel, err := e.classifyRelevance(context.Background(), "Title", "Summary")
+	if err != nil || !rel {
+		t.Fatalf("YES response: rel=%v, err=%v", rel, err)
+	}
+
+	reply = `{"choices":[{"message":{"content":"NO"}}]}`
+	rel, err = e.classifyRelevance(context.Background(), "Title", "Summary")
+	if err != nil || rel {
+		t.Fatalf("NO response: rel=%v, err=%v", rel, err)
+	}
+}
+
+// --- facts prompt ---
+
+func TestFactsPrompt_OccurredAtAndPublishedAt(t *testing.T) {
+	pub := time.Date(2026, 9, 10, 15, 30, 0, 0, time.UTC)
+	prompt := factsUserPrompt(&factSource{
+		title:       "Barkley Injury Update",
+		body:        "Saquon Barkley practiced in full.",
+		publishedAt: &pub,
+	})
+	if !strings.Contains(factsSystemPrompt, `"occurredAt"`) {
+		t.Errorf("facts prompt missing camelCase occurredAt key: %s", factsSystemPrompt)
+	}
+	if strings.Contains(factsSystemPrompt, "occurred_at") {
+		t.Errorf("facts prompt still contains snake_case occurred_at key: %s", factsSystemPrompt)
+	}
+	if !strings.Contains(prompt, "2026-09-10T15:30:00Z") {
+		t.Errorf("facts prompt missing RFC3339 publishedAt: %s", prompt)
+	}
+
+	unknownPrompt := factsUserPrompt(&factSource{title: "T", body: "B"})
+	if !strings.Contains(unknownPrompt, "Published at: unknown") {
+		t.Errorf("nil publishedAt should render unknown: %s", unknownPrompt)
+	}
+}
+
+// --- story helpers ---
+
+func TestStoryUserPrompt_IncludesBodyWithSummary(t *testing.T) {
+	body := strings.Repeat("Detailed practice report. ", 100)
+	title, summary, blank := "Headline", "Short summary here.", " \n"
+	prompt := storyUserPrompt(&title, &summary, truncate(body, maxBodyCharsStory), []string{"- Fact 1"})
+	if !strings.Contains(prompt, "Short summary here.") {
+		t.Error("story prompt missing summary")
+	}
+	if !strings.Contains(prompt, "Detailed practice report.") {
+		t.Error("story prompt omitted body excerpt when summary was present")
+	}
+
+	want := "Item title: (untitled)\nSummary: (no summary)\nBody excerpt: (no body excerpt)\nAtomic facts:\n\n"
+	for _, field := range []*string{nil, &blank} {
+		if got := storyUserPrompt(field, field, "", nil); got != want {
+			t.Errorf("prompt without fields = %q, want %q", got, want)
+		}
+	}
+}
+
+func TestValidateStory_PreservesValidQuotesAndRuneTruncation(t *testing.T) {
+	quoted := `Coach said Saquon Barkley is "ready to roll" and called him "explosive."`
+	if got := validateStory(quoted); got != quoted {
+		t.Errorf("valid closing quote was stripped:\n  got:  %q\n  want: %q", got, quoted)
+	}
+
+	singleWrapped := `'Saquon Barkley returned to full practice on Wednesday and is set to start.'`
+	wantSingle := `Saquon Barkley returned to full practice on Wednesday and is set to start.`
+	if got := validateStory(singleWrapped); got != wantSingle {
+		t.Errorf("wrapping single quotes not unwrapped: got %q, want %q", got, wantSingle)
+	}
+
+	// 800 multi-byte runes (2400 bytes) must NOT be truncated (under 800-rune cap).
+	exactRunes := strings.Repeat("—", maxStoryChars)
+	if got := validateStory(exactRunes); got != exactRunes {
+		t.Errorf("exact %d-rune story was truncated: got %d runes", maxStoryChars, utf8.RuneCountInString(got))
+	}
+
+	// 850 multi-byte runes must truncate cleanly to maxStoryChars runes (799 + ellipsis).
+	overRunes := strings.Repeat("—", maxStoryChars+50)
+	got := validateStory(overRunes)
+	if !utf8.ValidString(got) {
+		t.Fatal("truncated story has invalid UTF-8")
+	}
+	if rc := utf8.RuneCountInString(got); rc != maxStoryChars {
+		t.Errorf("truncated rune count = %d, want %d", rc, maxStoryChars)
+	}
+}
+
+func TestStripWrappingQuotes(t *testing.T) {
+	tests := map[string]string{
+		`"Allen is out."`: `Allen is out.`,
+		`"Coach said Barkley is "ready to roll" for Sunday."`:      `Coach said Barkley is "ready to roll" for Sunday.`,
+		`"Coach on Barkley: "He is ready.""`:                       `Coach on Barkley: "He is ready."`,
+		`'Saquon Barkley isn't practicing and won't play Sunday.'`: `Saquon Barkley isn't practicing and won't play Sunday.`,
+		`"Ready to roll," the coach said. "No doubt."`:             `"Ready to roll," the coach said. "No doubt."`,
+		`'I'm ready,' he said. 'No doubt.'`:                        `'I'm ready,' he said. 'No doubt.'`,
+		`Barkley is "ready to roll"`:                               `Barkley is "ready to roll"`,
+		`"`:                                                        `"`,
+	}
+	for in, want := range tests {
+		if got := stripWrappingQuotes(in); got != want {
+			t.Errorf("stripWrappingQuotes(%s) = %s, want %s", in, got, want)
+		}
+	}
+}
+
+// --- body fetcher helpers ---
+
+func TestBodyFetcher_StatusAndContentType(t *testing.T) {
+	statusCases := []struct {
+		code int
+		want bodyFetchOutcome
+	}{
+		{http.StatusOK, bodyOutcomeFetched},
+		{http.StatusTooManyRequests, bodyOutcomeRetry},
+		{http.StatusRequestTimeout, bodyOutcomeRetry},
+		{http.StatusInternalServerError, bodyOutcomeRetry},
+		{http.StatusBadGateway, bodyOutcomeRetry},
+		{http.StatusServiceUnavailable, bodyOutcomeRetry},
+		{http.StatusNotFound, bodyOutcomePermanent},
+		{http.StatusForbidden, bodyOutcomePermanent},
+		{http.StatusGone, bodyOutcomePermanent},
+	}
+	for _, tc := range statusCases {
+		if got := classifyBodyHTTPStatus(tc.code); got != tc.want {
+			t.Errorf("classifyBodyHTTPStatus(%d) = %v, want %v", tc.code, got, tc.want)
+		}
+	}
+
+	for _, ok := range []string{"text/html", "text/html; charset=utf-8", "TEXT/PLAIN", "application/xhtml+xml"} {
+		if !isHTMLContentType(ok) {
+			t.Errorf("isHTMLContentType(%q) = false, want true", ok)
+		}
+	}
+	for _, bad := range []string{"", "application/pdf", "image/png", "application/json", "application/octet-stream"} {
+		if isHTMLContentType(bad) {
+			t.Errorf("isHTMLContentType(%q) = true, want false", bad)
+		}
+	}
+
+	if shouldSkipBody(bodyOutcomeRetry, 1) || shouldSkipBody(bodyOutcomeRetry, 2) {
+		t.Error("transient failure below maxBodyAttempts must retry")
+	}
+	if !shouldSkipBody(bodyOutcomeRetry, maxBodyAttempts) {
+		t.Error("transient failure at maxBodyAttempts must skip")
+	}
+	if !shouldSkipBody(bodyOutcomePermanent, 1) {
+		t.Error("permanent failure on first attempt must skip")
+	}
+}
+
+func TestBodyFetcher_FetchArticleHTML(t *testing.T) {
+	longHTML := "<html><body><article><p>" + strings.Repeat("Saquon Barkley practiced in full today. ", 25) + "</p></article></body></html>"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ok":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(longHTML))
+		case "/pdf":
+			w.Header().Set("Content-Type", "application/pdf")
+			_, _ = w.Write([]byte(strings.Repeat("%PDF-1.7 ", 100)))
+		case "/503":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "/429":
+			w.WriteHeader(http.StatusTooManyRequests)
+		case "/404":
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusForbidden)
+		}
+	}))
+	defer srv.Close()
+
+	// The default client refuses the test server's loopback address.
+	bf := &BodyFetcher{client: srv.Client()}
+
+	if body, outcome := bf.fetchArticleHTML(context.Background(), srv.URL+"/ok"); outcome != bodyOutcomeFetched || body == "" {
+		t.Errorf("/ok: outcome=%v len=%d, want fetched", outcome, len(body))
+	}
+	if _, outcome := bf.fetchArticleHTML(context.Background(), srv.URL+"/pdf"); outcome != bodyOutcomePermanent {
+		t.Errorf("/pdf: outcome=%v, want permanent", outcome)
+	}
+	if _, outcome := bf.fetchArticleHTML(context.Background(), srv.URL+"/503"); outcome != bodyOutcomeRetry {
+		t.Errorf("/503: outcome=%v, want retry", outcome)
+	}
+	if _, outcome := bf.fetchArticleHTML(context.Background(), srv.URL+"/429"); outcome != bodyOutcomeRetry {
+		t.Errorf("/429: outcome=%v, want retry", outcome)
+	}
+	if _, outcome := bf.fetchArticleHTML(context.Background(), srv.URL+"/404"); outcome != bodyOutcomePermanent {
+		t.Errorf("/404: outcome=%v, want permanent", outcome)
+	}
+	if _, outcome := bf.fetchArticleHTML(context.Background(), "https://www.espn.com/nfl/story"); outcome != bodyOutcomePermanent {
+		t.Errorf("bot-blocked host: outcome=%v, want permanent", outcome)
+	}
+}
+
+// Postgres rejects text that is not valid UTF-8.
+func TestDecodePage(t *testing.T) {
+	tests := []struct{ name, page, contentType, want string }{
+		{"UTF-8", "Barkley\u2019s status", "text/html", "Barkley\u2019s status"},
+		{"declared windows-1252", "Barkley\x92s status", "text/html; charset=windows-1252", "Barkley\u2019s status"},
+		{"undeclared windows-1252", "Barkley\x92s status", "text/html", "Barkley\u2019s status"},
+		{"UTF-8 cut off inside a character", "Barkley \xe2\x80", "text/html; charset=utf-8", "Barkley \uFFFD"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := decodePage([]byte(tt.page), tt.contentType); got != tt.want {
+				t.Errorf("decodePage() = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

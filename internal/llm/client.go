@@ -16,8 +16,10 @@ import (
 )
 
 var (
-	errChatHTTP  = errors.New("chat HTTP error")
-	errNoChoices = errors.New("chat response has no choices")
+	errChatHTTP        = errors.New("chat HTTP error")
+	errNoChoices       = errors.New("chat response has no choices")
+	errEmptyContent    = errors.New("chat response has no content")
+	errUnknownProvider = errors.New("unknown LLM provider")
 )
 
 // maxErrorBodyBytes caps how much of a non-200 response body is read for
@@ -109,7 +111,32 @@ type openaiChatChoice struct {
 	Message chatMessage `json:"message"`
 }
 
+// buildRequest constructs the endpoint URL and wire payload for the
+// configured provider, rejecting unrecognized provider identifiers.
+func (c *Client) buildRequest(messages []chatMessage, temperature float64) (string, any, error) {
+	switch c.provider {
+	case ProviderOllamaCloud:
+		return c.url + "/api/chat", chatRequest{
+			Model:    c.model,
+			Messages: messages,
+			Stream:   false,
+			Think:    false,
+			Options:  chatOptions{Temperature: temperature},
+		}, nil
+	case ProviderAgentgateway, ProviderOpenAI:
+		return c.url + "/v1/chat/completions", openaiChatRequest{
+			Model:       c.model,
+			Messages:    messages,
+			Stream:      false,
+			Temperature: temperature,
+		}, nil
+	default:
+		return "", nil, fmt.Errorf("%w: %q", errUnknownProvider, c.provider)
+	}
+}
+
 // Chat sends a single-turn user message and returns the assistant's response.
+// The response is never empty: a completion without text is an error.
 func (c *Client) Chat(ctx context.Context, prompt string, temperature float64) (string, error) {
 	return c.ChatWithSystem(ctx, "", prompt, temperature)
 }
@@ -117,7 +144,8 @@ func (c *Client) Chat(ctx context.Context, prompt string, temperature float64) (
 // ChatWithSystem sends a chat completion with an optional system instruction
 // message separated from the user data message, and returns the assistant's
 // response. Separating trusted instructions (system role) from untrusted
-// external text (user role) reduces prompt-injection surface.
+// external text (user role) reduces prompt-injection surface. Like Chat, it
+// never returns an empty response.
 func (c *Client) ChatWithSystem(ctx context.Context, systemPrompt, userPrompt string, temperature float64) (string, error) {
 	messages := make([]chatMessage, 0, 2)
 	if systemPrompt != "" {
@@ -125,27 +153,9 @@ func (c *Client) ChatWithSystem(ctx context.Context, systemPrompt, userPrompt st
 	}
 	messages = append(messages, chatMessage{Role: "user", Content: userPrompt})
 
-	var (
-		endpoint string
-		body     any
-	)
-	if c.openaiCompatible() {
-		endpoint = c.url + "/v1/chat/completions"
-		body = openaiChatRequest{
-			Model:       c.model,
-			Messages:    messages,
-			Stream:      false,
-			Temperature: temperature,
-		}
-	} else {
-		endpoint = c.url + "/api/chat"
-		body = chatRequest{
-			Model:    c.model,
-			Messages: messages,
-			Stream:   false,
-			Think:    false,
-			Options:  chatOptions{Temperature: temperature},
-		}
+	endpoint, body, err := c.buildRequest(messages, temperature)
+	if err != nil {
+		return "", err
 	}
 
 	bodyBytes, err := json.Marshal(body)
@@ -171,19 +181,24 @@ func (c *Client) ChatWithSystem(ctx context.Context, systemPrompt, userPrompt st
 	if resp.StatusCode != http.StatusOK {
 		errBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 		if readErr != nil {
-			errBody = []byte("(unable to read response body)")
+			return "", fmt.Errorf("%w (%d): read error body: %w", errChatHTTP, resp.StatusCode, readErr)
 		}
 		return "", fmt.Errorf("%w (%d): %s", errChatHTTP, resp.StatusCode, string(errBody))
 	}
 
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxChatResponseBytes))
-	if err != nil {
-		return "", fmt.Errorf("read chat response: %w", err)
+	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxChatResponseBytes))
+	if readErr != nil {
+		return "", fmt.Errorf("read chat response: %w", readErr)
 	}
 
 	content, err := c.decodeContent(respBody)
 	if err != nil {
 		return "", err
+	}
+	// Callers record the answer for good ("not relevant", "no facts", "no
+	// story"), so a completion without text must not look like an answer.
+	if content == "" {
+		return "", errEmptyContent
 	}
 	return content, nil
 }
@@ -191,7 +206,8 @@ func (c *Client) ChatWithSystem(ctx context.Context, systemPrompt, userPrompt st
 // decodeContent extracts the assistant message text from the response body
 // for the configured wire format.
 func (c *Client) decodeContent(respBody []byte) (string, error) {
-	if c.openaiCompatible() {
+	switch c.provider {
+	case ProviderAgentgateway, ProviderOpenAI:
 		var result openaiChatResponse
 		if err := json.Unmarshal(respBody, &result); err != nil {
 			return "", fmt.Errorf("decode chat response: %w", err)
@@ -200,13 +216,15 @@ func (c *Client) decodeContent(respBody []byte) (string, error) {
 			return "", errNoChoices
 		}
 		return strings.TrimSpace(result.Choices[0].Message.Content), nil
+	case ProviderOllamaCloud:
+		var result chatResponse
+		if err := json.Unmarshal(respBody, &result); err != nil {
+			return "", fmt.Errorf("decode chat response: %w", err)
+		}
+		return strings.TrimSpace(result.Message.Content), nil
+	default:
+		return "", fmt.Errorf("%w: %q", errUnknownProvider, c.provider)
 	}
-
-	var result chatResponse
-	if err := json.Unmarshal(respBody, &result); err != nil {
-		return "", fmt.Errorf("decode chat response: %w", err)
-	}
-	return strings.TrimSpace(result.Message.Content), nil
 }
 
 // ModelTag returns the model tag string for storage (e.g.
