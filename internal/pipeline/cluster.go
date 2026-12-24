@@ -180,7 +180,12 @@ func (c *Clusterer) tryReuseCluster(ctx context.Context, itemID uuid.UUID, chunk
 }
 
 func (c *Clusterer) assignToCluster(ctx context.Context, itemID, clusterID uuid.UUID) error {
-	if _, err := c.pool.Exec(ctx, "UPDATE news_item SET cluster_id = $1 WHERE id = $2", clusterID, itemID); err != nil {
+	ctx, done, err := db.WriteGroup(ctx)
+	if err != nil {
+		return fmt.Errorf("assign item to cluster: %w", err)
+	}
+	defer done()
+	if _, err = c.pool.Exec(ctx, "UPDATE news_item SET cluster_id = $1 WHERE id = $2", clusterID, itemID); err != nil {
 		return fmt.Errorf("assign item to cluster: %w", err)
 	}
 	if _, err := c.pool.Exec(ctx, `
@@ -195,9 +200,16 @@ func (c *Clusterer) assignToCluster(ctx context.Context, itemID, clusterID uuid.
 }
 
 func (c *Clusterer) createCluster(ctx context.Context, itemID uuid.UUID, title string, _ uuid.UUID) error {
+	// tryReuseCluster takes a failed lookup for "no match". WriteGroup refuses to
+	// start after a cancellation, so that can't create a duplicate cluster.
+	ctx, done, err := db.WriteGroup(ctx)
+	if err != nil {
+		return fmt.Errorf("create cluster: %w", err)
+	}
+	defer done()
 	clusterKey := clusterKeyHash(title, itemID.String())
 	var clusterID uuid.UUID
-	err := c.pool.QueryRow(ctx, `
+	err = c.pool.QueryRow(ctx, `
 		INSERT INTO story_cluster (cluster_key, representative_title, item_ids)
 		VALUES ($1, $2, ARRAY[$3]::uuid[])
 		ON CONFLICT (cluster_key) DO UPDATE
