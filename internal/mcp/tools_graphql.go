@@ -172,7 +172,7 @@ func (s *Server) registerSleeperGraphQLTools() {
 		},
 		Annotations: map[string]any{
 			"destructiveHint": true,
-			"readOnlyHint":    false,
+			readOnlyHint:      false,
 			"openWorldHint":   true,
 		},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {

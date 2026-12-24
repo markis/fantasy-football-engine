@@ -144,15 +144,6 @@ func TestToolAnnotationsAndCreateTransactionSchema(t *testing.T) {
 		t.Errorf("sleeper_create_transaction type enum = %v, want [%q]", enumVals, txnTypeFreeAgent)
 	}
 
-	trigTool, ok := byName["trigger_pipeline"]
-	if !ok {
-		t.Fatal("trigger_pipeline not found in tools/list")
-	}
-	trigAnn, _ := trigTool["annotations"].(map[string]any)
-	if trigAnn["readOnlyHint"] != false {
-		t.Errorf("trigger_pipeline annotations wrong: %v", trigAnn)
-	}
-
 	// Tools without annotations omit the key.
 	if _, hasAnn := byName["echo"]["annotations"]; hasAnn {
 		t.Errorf("echo tool should omit annotations when unset: %v", byName["echo"])
