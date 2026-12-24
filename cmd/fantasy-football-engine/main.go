@@ -490,10 +490,11 @@ func registerSteps(
 	// Combined step: chunk+embed + dedup + enrich + cluster (cron #5).
 	// Order matters: dedup and enrich both claim work from the same
 	// `quality_score IS NULL` queue, so dedup must run first — otherwise
-	// enrich (which unconditionally sets quality_score) empties that queue
-	// before dedup ever sees it. chunk+embed runs before dedup so semantic
-	// dedup has chunk embeddings to compare; cluster runs last since it also
-	// reads embeddings and is independent of quality_score.
+	// enrich (which sets quality_score on every item it classifies) empties
+	// that queue before dedup ever sees it. chunk+embed runs before dedup so
+	// semantic dedup has chunk embeddings to compare; cluster runs last since
+	// it takes only embedded items that enrich found relevant and that dedup
+	// did not mark as duplicates (quality_score >= 0).
 	sched.RegisterStep("pipeline.enrich_embed_dedup_cluster", func(ctx context.Context, job config.JobConfig) error {
 		limit := 10
 		if job.Limit > 0 {

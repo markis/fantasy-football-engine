@@ -21,6 +21,11 @@ var (
 	longArticlePage = "<html><script>track()</script><nav>Menu</nav><p>" + longArticleText + "</p></html>"
 )
 
+// claimReply answers the statement that claims an item with its attempt number.
+func claimReply(attempt string) scriptedReply {
+	return scriptedReply{match: "RETURNING body_fetch_attempts", rows: [][]string{{attempt}}}
+}
+
 // pageClient answers a request with the page for its URL, or with 404.
 func pageClient(pages map[string]string, seen *[]*http.Request) *http.Client {
 	return &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
@@ -30,13 +35,14 @@ func pageClient(pages map[string]string, seen *[]*http.Request) *http.Client {
 		if !found {
 			status, page = http.StatusNotFound, longArticlePage
 		}
-		return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(page)), Request: req}, nil
+		header := http.Header{"Content-Type": {"text/html; charset=utf-8"}}
+		return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(page)), Request: req}, nil
 	})}
 }
 
 func TestBodyFetchBatch_StoresArticleText(t *testing.T) {
 	t.Parallel()
-	pool, pg := newScriptedPostgres(t, scriptedReply{
+	pool, pg := newScriptedPostgres(t, claimReply("1"), scriptedReply{
 		match: "SELECT id, url, title",
 		rows:  [][]string{{bodyItemA, "https://news.test/a", "Title", sqlNull, sqlNull}},
 	})
@@ -70,7 +76,7 @@ func TestBodyFetchBatch_SkipsUnusablePages(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			pool, pg := newScriptedPostgres(t, scriptedReply{
+			pool, pg := newScriptedPostgres(t, claimReply("1"), scriptedReply{
 				match: "SELECT id, url, title", rows: [][]string{{bodyItemA, target, "Title", "Summary", ""}},
 			})
 			var requests []*http.Request
@@ -88,7 +94,7 @@ func TestBodyFetchBatch_SkipsUnusablePages(t *testing.T) {
 // the item must not stay in the 'fetching' state.
 func TestBodyFetchBatch_KeepsLongerFeedContent(t *testing.T) {
 	t.Parallel()
-	pool, pg := newScriptedPostgres(t, scriptedReply{
+	pool, pg := newScriptedPostgres(t, claimReply("1"), scriptedReply{
 		match: "SELECT id, url, title",
 		rows:  [][]string{{bodyItemA, "https://news.test/a", "Title", "Summary", longArticleText + " And more."}},
 	})
@@ -105,6 +111,7 @@ func TestBodyFetchBatch_KeepsLongerFeedContent(t *testing.T) {
 func TestBodyFetchBatch_FailedStoreCountsAsSkipped(t *testing.T) {
 	t.Parallel()
 	pool, pg := newScriptedPostgres(t,
+		claimReply("3"), // the last attempt
 		scriptedReply{match: "SELECT id, url, title", rows: [][]string{
 			{bodyItemA, "https://news.test/a", "Title", "", ""},
 			{bodyItemB, "https://news.test/a", "Title", "", longArticleText},
@@ -131,8 +138,8 @@ func TestZeroValueFetchers_UseGuardedClient(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if status := (&BodyFetcher{}).processItem(t.Context(), &pendingItem{url: server.URL}); status != statusSkipped {
-		t.Errorf("processItem() = %q, want %q", status, statusSkipped)
+	if outcome := (&BodyFetcher{}).processItem(t.Context(), &pendingItem{url: server.URL}); outcome != bodyOutcomePermanent {
+		t.Errorf("processItem() = %v, want a permanent failure", outcome)
 	}
 	resp, err := (&RSSFetcher{}).doConditionalFetch(t.Context(), server.URL, nil, nil)
 	if resp != nil {

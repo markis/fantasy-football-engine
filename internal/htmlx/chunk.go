@@ -30,65 +30,136 @@ var headingTags = map[string]bool{
 // MaxChunkChars is the per-chunk character budget. Chunks exceeding this are
 // further split at sentence boundaries so each sub-chunk gets its own full
 // embedding instead of being truncated by the embedder's 7000-char cap.
-const MaxChunkChars = 6000
+const (
+	MaxChunkChars  = 6000
+	maxPrefixBytes = MaxChunkChars / 4
+)
+
+type headingSplitter struct {
+	articleTitle   string
+	currentHeading string
+	currentBuf     strings.Builder
+	// carried holds the headings of sections without text, in page order.
+	carried string
+	chunks  []Chunk
+}
+
+// flush ends the current section and turns it into a chunk. A section without
+// text, such as a ranking entry that is only a heading, gets no chunk of its
+// own: its heading becomes part of the next chunk's text.
+func (hs *headingSplitter) flush() {
+	text := normalizeSpace(hs.currentBuf.String())
+	hs.currentBuf.Reset()
+	if text == "" {
+		if !strings.EqualFold(hs.currentHeading, strings.TrimSpace(hs.articleTitle)) {
+			hs.carried = strings.TrimSpace(hs.carried + " " + hs.currentHeading)
+		}
+		return
+	}
+	text = strings.TrimSpace(hs.carried + " " + text)
+	hs.carried = ""
+	prefix := buildPrefix(hs.articleTitle, hs.currentHeading)
+	fullText := text
+	if prefix != "" {
+		fullText = prefix + " " + text
+	}
+	hs.chunks = append(hs.chunks, Chunk{
+		Heading: hs.currentHeading,
+		Text:    fullText,
+		Prefix:  prefix,
+	})
+}
+
+// finish ends the last section. Headings after the last text have no next
+// chunk to go to, so they are added to the end of the last one.
+func (hs *headingSplitter) finish() {
+	hs.flush()
+	if hs.carried != "" && len(hs.chunks) > 0 {
+		hs.chunks[len(hs.chunks)-1].Text += " " + hs.carried
+	}
+}
+
+func (hs *headingSplitter) walk(n *html.Node) {
+	if n == nil {
+		return
+	}
+	switch n.Type {
+	case html.TextNode:
+		hs.currentBuf.WriteString(nodeText(n))
+	case html.ElementNode:
+		tag := strings.ToLower(n.Data)
+		if skipTextTags[tag] {
+			hs.currentBuf.WriteByte(' ')
+			return
+		}
+		if headingTags[tag] {
+			hs.flush()
+			var hb strings.Builder
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				writeNodeText(&hb, c)
+			}
+			hs.currentHeading = normalizeSpace(hb.String())
+			return
+		}
+		isBlock := blockTags[tag]
+		if isBlock || touchesPrevElement(n) {
+			hs.currentBuf.WriteByte(' ')
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			hs.walk(c)
+		}
+		if isBlock {
+			hs.currentBuf.WriteByte(' ')
+		}
+	case html.DocumentNode:
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			hs.walk(c)
+		}
+	case html.ErrorNode, html.CommentNode, html.DoctypeNode, html.RawNode:
+		return
+	}
+}
+
+func buildPrefix(articleTitle, heading string) string {
+	articleTitle = strings.TrimSpace(articleTitle)
+	heading = strings.TrimSpace(heading)
+	switch {
+	case articleTitle != "" && heading != "":
+		return fmt.Sprintf("%s > %s", articleTitle, heading)
+	case heading != "":
+		return heading
+	default:
+		return articleTitle
+	}
+}
 
 // SplitByHeadings parses HTML and splits it into chunks at heading tags
-// (h1–h6). Each chunk's Text is prefixed with "{articleTitle} > {heading}"
-// (or just "{articleTitle}" for the intro chunk before the first heading).
-// Articles with no headings produce a single chunk containing the full text.
+// (h1–h6), recursively walking nested containers (<div>, <article>, <main>,
+// <section>, etc.) and preserving whitespace across block element boundaries.
+// Each chunk's Text is prefixed with "{articleTitle} > {heading}" (or just
+// "{articleTitle}" for the intro chunk before the first heading). Articles
+// with no headings produce a single chunk containing the full text.
 func SplitByHeadings(htmlStr, articleTitle string) []Chunk {
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(htmlStr))
 	if err != nil || doc == nil {
 		return singleChunk(htmlStr, articleTitle)
 	}
 
-	body := doc.Find("body")
-	if body.Length() == 0 {
-		body = doc.Selection
+	root := doc.Find("body")
+	if root.Length() == 0 {
+		root = doc.Selection
 	}
 
-	var chunks []Chunk
-	var currentHeading string
-	var currentParts []string
-
-	flush := func() {
-		if currentHeading == "" && len(currentParts) == 0 {
-			return
-		}
-		prefix := articleTitle
-		if currentHeading != "" {
-			prefix = fmt.Sprintf("%s > %s", articleTitle, currentHeading)
-		}
-		text := strings.TrimSpace(strings.Join(currentParts, " "))
-		if text == "" {
-			return
-		}
-		chunks = append(chunks, Chunk{
-			Heading: currentHeading,
-			Text:    prefix + " " + text,
-			Prefix:  prefix,
-		})
-		currentParts = nil
+	splitter := &headingSplitter{articleTitle: articleTitle}
+	for _, node := range root.Nodes {
+		splitter.walk(node)
 	}
+	splitter.finish()
 
-	body.Contents().Each(func(_ int, s *goquery.Selection) {
-		node := s.Nodes[0]
-		if node.Type == html.ElementNode && headingTags[node.Data] {
-			flush()
-			currentHeading = strings.TrimSpace(s.Text())
-			return
-		}
-		text := strings.TrimSpace(s.Text())
-		if text != "" {
-			currentParts = append(currentParts, text)
-		}
-	})
-	flush()
-
-	if len(chunks) == 0 {
+	if len(splitter.chunks) == 0 {
 		return singleChunk(htmlStr, articleTitle)
 	}
-	return SplitLongChunks(chunks)
+	return SplitLongChunks(splitter.chunks)
 }
 
 func singleChunk(text, articleTitle string) []Chunk {
@@ -96,7 +167,12 @@ func singleChunk(text, articleTitle string) []Chunk {
 	if clean == "" {
 		return nil
 	}
-	return SplitLongChunks([]Chunk{{Heading: "", Text: articleTitle + " " + clean, Prefix: articleTitle}})
+	prefix := strings.TrimSpace(articleTitle)
+	fullText := clean
+	if prefix != "" {
+		fullText = prefix + " " + clean
+	}
+	return SplitLongChunks([]Chunk{{Heading: "", Text: fullText, Prefix: prefix}})
 }
 
 // SplitLongChunks splits any chunk whose Text exceeds MaxChunkChars into
@@ -114,25 +190,44 @@ func SplitLongChunks(chunks []Chunk) []Chunk {
 	return out
 }
 
+func capPrefix(prefix string) string {
+	if len(prefix) <= maxPrefixBytes {
+		return prefix
+	}
+	return strings.TrimSpace(util.TruncateRunes(prefix, maxPrefixBytes))
+}
+
+func prefixByteOverhead(prefix string) int {
+	if prefix == "" {
+		return 0
+	}
+	return len(prefix) + 1
+}
+
 // splitOne splits a single oversized chunk at sentence boundaries into
 // sub-chunks, each prefixed with the original heading context.
 func splitOne(c Chunk) []Chunk {
-	prefix := c.Prefix
-	if prefix == "" {
-		prefix = c.Heading
+	origPrefix := c.Prefix
+	if origPrefix == "" {
+		origPrefix = c.Heading
 	}
 	rest := c.Text
-	// Strip the prefix from Text to get just the body.
-	if prefix != "" {
-		rest = strings.TrimPrefix(rest, prefix)
+	// Strip the original prefix from Text before capping prefix length so we
+	// don't leave a partial prefix in the body.
+	if origPrefix != "" {
+		rest = strings.TrimPrefix(rest, origPrefix)
 		rest = strings.TrimSpace(rest)
 	}
+	if rest == "" {
+		return hardSplitSentence(c.Heading, "", c.Text)
+	}
 
+	prefix := capPrefix(origPrefix)
 	sentences := splitSentences(rest)
 	var sub []Chunk
 	var current strings.Builder
 	// Budget for the prefix + space that prepends each sub-chunk's text.
-	prefixOverhead := len(prefix) + 1
+	prefixOverhead := prefixByteOverhead(prefix)
 	for _, s := range sentences {
 		// If a single sentence itself exceeds the cap, hard-split it,
 		// accounting for the prefix overhead on each piece.
@@ -162,22 +257,19 @@ func splitOne(c Chunk) []Chunk {
 }
 
 // hardSplitSentence splits a single sentence longer than the chunk budget
-// into fixed-size pieces, each carrying the heading/prefix. Cuts land on
-// rune boundaries — cutting mid-rune produces invalid UTF-8 that Postgres
-// rejects (SQLSTATE 22021).
+// into fixed-size pieces, each carrying the heading/prefix. Oversized
+// prefixes are truncated to maxPrefixBytes so maxBody is always large enough
+// to hold complete multi-byte UTF-8 runes without dropping any runes.
 func hardSplitSentence(heading, prefix, s string) []Chunk {
-	prefixOverhead := len(prefix) + 1
+	prefix = capPrefix(prefix)
+	maxBody := MaxChunkChars - prefixByteOverhead(prefix)
 	var sub []Chunk
 	for s != "" {
-		end := min(MaxChunkChars-prefixOverhead, len(s))
-		if end <= 0 {
-			end = 1
-		}
+		end := min(maxBody, len(s))
 		cut := util.TruncateRunes(s, end)
 		if cut == "" {
-			// A single rune larger than the whole chunk budget (only
-			// possible with the end==1 fallback): drop it rather than
-			// loop forever.
+			// Defensive guard against corrupt/unexpected input so the loop
+			// always makes forward progress.
 			_, size := utf8.DecodeRuneInString(s)
 			if size == 0 {
 				size = 1
@@ -185,7 +277,11 @@ func hardSplitSentence(heading, prefix, s string) []Chunk {
 			s = s[min(size, len(s)):]
 			continue
 		}
-		sub = append(sub, Chunk{Heading: heading, Text: prefix + " " + cut, Prefix: prefix})
+		text := cut
+		if prefix != "" {
+			text = prefix + " " + cut
+		}
+		sub = append(sub, Chunk{Heading: heading, Text: text, Prefix: prefix})
 		s = s[len(cut):]
 	}
 	return sub
@@ -198,7 +294,11 @@ func appendChunk(sub []Chunk, heading, prefix, text string) []Chunk {
 	if text == "" {
 		return sub
 	}
-	return append(sub, Chunk{Heading: heading, Text: prefix + " " + text, Prefix: prefix})
+	full := text
+	if prefix != "" {
+		full = prefix + " " + text
+	}
+	return append(sub, Chunk{Heading: heading, Text: full, Prefix: prefix})
 }
 
 // sentenceEndRe matches sentence-ending punctuation followed by whitespace.

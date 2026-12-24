@@ -152,7 +152,9 @@ func TestExtractBatch_StoresFactsWithEmbeddings(t *testing.T) {
 	if err != nil || *result != (FactsResult{Processed: 1, FactsExtracted: 2, Errors: 1, Status: "ok"}) {
 		t.Fatalf("ExtractBatch() = %+v, %v", result, err)
 	}
-	if want := factsUserPrompt("Practice report", "Barkley was limited."); len(chat.prompts) != 1 || chat.prompts[0] != want {
+	published := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	want := factsUserPrompt(&factSource{title: "Practice report", body: "Barkley was limited.", publishedAt: &published})
+	if len(chat.prompts) != 1 || chat.prompts[0] != want {
 		t.Errorf("prompts = %q, want only %q", chat.prompts, want)
 	}
 	pg.wantOne(t, "INSERT INTO fact", "'Saquon Barkley (PHI) was limited in practice.'", "'high'", "'[1]'", "2026-11-05", llmItemA)
@@ -181,7 +183,7 @@ func TestExtractOne_PicksFirstNonEmptyText(t *testing.T) {
 			if result.err != nil || result.count != 0 {
 				t.Errorf("extractOne() = %d, %v, want no facts", result.count, result.err)
 			}
-			if want := factsUserPrompt(tt.title, tt.want); len(chat.prompts) != 1 || chat.prompts[0] != want {
+			if want := factsUserPrompt(&factSource{title: tt.title, body: tt.want}); len(chat.prompts) != 1 || chat.prompts[0] != want {
 				t.Errorf("prompts = %q, want only %q", chat.prompts, want)
 			}
 		})
@@ -269,10 +271,12 @@ func TestGenerateBatch_StoresStories(t *testing.T) {
 		t.Fatalf("GenerateBatch() = %+v, %v", result, err)
 	}
 	pg.wantOne(t, "UPDATE news_item SET news_story = '"+barkleyStory+"'", "news_story_model = '"+chat.client.ModelTag()+"'", llmItemA)
-	pg.wantNone(t, "UPDATE news_item", llmItemB)
+	pg.wantNone(t, "SET news_story = ", llmItemB)
+	pg.wantOne(t, "'skipped:invalid'", llmItemB)
 
 	longFact := "- " + strings.TrimSpace(strings.Repeat("long ", 43)) + " long…"
-	want := "Item title: Barkley limited\nSummary: Knee issue.\nBody excerpt: \nAtomic facts:\n- Barkley was limited.\n" + longFact + "\n"
+	want := "Item title: Barkley limited\nSummary: Knee issue.\nBody excerpt: The whole article.\n" +
+		"Atomic facts:\n- Barkley was limited.\n" + longFact + "\n"
 	if got := chat.prompts[0]; got != want {
 		t.Errorf("prompt = %q, want %q", got, want)
 	}
@@ -280,10 +284,10 @@ func TestGenerateBatch_StoresStories(t *testing.T) {
 
 func TestGenerateOne_UsesBodyWithoutSummary(t *testing.T) {
 	t.Parallel()
-	body := "Barkley was\nlimited. " + strings.Repeat("More. ", 200)
+	body := "Barkley was\nlimited. " + strings.Repeat("More. ", 400)
 	pool, _ := newScriptedPostgres(t, scriptedReply{match: "content_text FROM news_item", rows: [][]string{{sqlNull, "  ", body}}})
 	chat := newChatStub(t, map[string]string{"Barkley": barkleyStory})
-	if err := NewStoryGenerator(pool, chat.client).generateOne(t.Context(), [16]byte{1}); err != nil {
+	if _, err := NewStoryGenerator(pool, chat.client).generateOne(t.Context(), [16]byte{1}); err != nil {
 		t.Fatal(err)
 	}
 	prompt := chat.prompts[0]
@@ -294,7 +298,7 @@ func TestGenerateOne_UsesBodyWithoutSummary(t *testing.T) {
 			t.Errorf("prompt %q lacks %q", prompt, part)
 		}
 	}
-	if len(prompt) > 800 {
+	if len(prompt) > maxBodyCharsStory+200 {
 		t.Errorf("prompt has %d bytes: the body was not cut", len(prompt))
 	}
 }
@@ -303,14 +307,14 @@ func TestGenerateOne_ReportsFailures(t *testing.T) {
 	t.Parallel()
 	row := scriptedReply{match: "content_text FROM news_item", rows: [][]string{{"Barkley", "Summary", ""}}}
 	pool, pg := newScriptedPostgres(t, row)
-	if err := NewStoryGenerator(pool, newChatStub(t, nil).client).generateOne(t.Context(), [16]byte{1}); err == nil {
+	if _, err := NewStoryGenerator(pool, newChatStub(t, nil).client).generateOne(t.Context(), [16]byte{1}); err == nil {
 		t.Error("the model's failure was not reported")
 	}
 	pg.wantNone(t, "UPDATE news_item")
 
 	pool, _ = newScriptedPostgres(t, row, scriptedReply{match: "UPDATE news_item", fails: true})
 	chat := newChatStub(t, map[string]string{"Barkley": barkleyStory})
-	if err := NewStoryGenerator(pool, chat.client).generateOne(t.Context(), [16]byte{1}); err == nil {
+	if _, err := NewStoryGenerator(pool, chat.client).generateOne(t.Context(), [16]byte{1}); err == nil {
 		t.Error("the failed update was not reported")
 	}
 }

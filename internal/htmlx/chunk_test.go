@@ -187,3 +187,126 @@ func TestSplitLongChunks_GiantSentenceMultiByteRunes(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitByHeadings_NestedContainers(t *testing.T) {
+	doc := `
+	<main>
+		<article>
+			<div class="intro">
+				<p>Intro end.</p><p>Next paragraph.</p>
+			</div>
+			<section>
+				<h2>Quarterbacks</h2>
+				<div class="body">
+					<p>Josh <strong>Allen</strong> leads the tier.</p>
+					<ul><li>Lamar Jackson</li><li>Jalen Hurts</li></ul>
+				</div>
+			</section>
+			<section>
+				<h3>Sleepers</h3>
+				<blockquote>Watch Jayden Daniels<br>in Week 1.</blockquote>
+			</section>
+		</article>
+	</main>`
+
+	chunks := SplitByHeadings(doc, "QB Ranks")
+	if len(chunks) != 3 {
+		t.Fatalf("got %d chunks, want 3: %+v", len(chunks), chunks)
+	}
+	if chunks[0].Heading != "" || chunks[0].Text != "QB Ranks Intro end. Next paragraph." {
+		t.Errorf("chunk[0] = %+v", chunks[0])
+	}
+	if chunks[1].Heading != "Quarterbacks" ||
+		chunks[1].Text != "QB Ranks > Quarterbacks Josh Allen leads the tier. Lamar Jackson Jalen Hurts" {
+		t.Errorf("chunk[1] = %+v", chunks[1])
+	}
+	if chunks[2].Heading != "Sleepers" ||
+		chunks[2].Text != "QB Ranks > Sleepers Watch Jayden Daniels in Week 1." {
+		t.Errorf("chunk[2] = %+v", chunks[2])
+	}
+}
+
+func TestSplitByHeadings_EmptyContainerReturnsNil(t *testing.T) {
+	if chunks := SplitByHeadings("<div><p>   </p><script>var a=1;</script></div>", "Title"); chunks != nil {
+		t.Fatalf("expected nil for empty container HTML, got %+v", chunks)
+	}
+}
+
+func TestHardSplitSentence_OversizedPrefixPreservesMultiByteRunes(t *testing.T) {
+	giantPrefix := strings.Repeat("H", MaxChunkChars+500)
+	body := strings.Repeat("—", 2000) // 6000 bytes of 3-byte UTF-8 runes
+
+	chunks := hardSplitSentence("Giant", giantPrefix, body)
+	if len(chunks) < 2 {
+		t.Fatalf("expected multiple sub-chunks, got %d", len(chunks))
+	}
+
+	var reassembled strings.Builder
+	for i, c := range chunks {
+		if !utf8.ValidString(c.Text) {
+			t.Errorf("sub-chunk %d contains invalid UTF-8", i)
+		}
+		if len(c.Text) > MaxChunkChars {
+			t.Errorf("sub-chunk %d exceeds cap: %d bytes", i, len(c.Text))
+		}
+		if len(c.Prefix) > maxPrefixBytes {
+			t.Errorf("sub-chunk %d prefix not capped: %d bytes", i, len(c.Prefix))
+		}
+		piece := strings.TrimPrefix(c.Text, c.Prefix+" ")
+		reassembled.WriteString(piece)
+	}
+	if reassembled.String() != body {
+		t.Errorf("multi-byte runes dropped or corrupted: got %d bytes, want %d bytes", reassembled.Len(), len(body))
+	}
+}
+
+func TestSplitLongChunks_OversizedHeadingPrefix(t *testing.T) {
+	giantPrefix := strings.Repeat("P", MaxChunkChars+200)
+	body := strings.Repeat("é", 500) // 1000 bytes of 2-byte UTF-8 runes
+
+	chunks := SplitLongChunks([]Chunk{{
+		Heading: giantPrefix,
+		Prefix:  giantPrefix,
+		Text:    giantPrefix + " " + body,
+	}})
+	if len(chunks) == 0 {
+		t.Fatal("expected at least one chunk")
+	}
+	for i, c := range chunks {
+		if !utf8.ValidString(c.Text) {
+			t.Errorf("chunk %d invalid UTF-8", i)
+		}
+		if len(c.Text) > MaxChunkChars {
+			t.Errorf("chunk %d exceeds MaxChunkChars: %d", i, len(c.Text))
+		}
+		if !strings.Contains(c.Text, "é") {
+			t.Errorf("chunk %d dropped multi-byte body runes", i)
+		}
+	}
+}
+
+// A heading without text of its own, such as a ranking entry, must still end
+// up in a chunk: search only sees chunks.
+func TestSplitByHeadings_HeadingWithoutText(t *testing.T) {
+	doc := `<div><p>Week 3 ranks.</p>
+		<h3>1. Trey McBride</h3><h3>2. Brock Bowers</h3><h2>Sleepers</h2><p>Watch the waiver wire.</p>
+		<h2>Allen ruled out</h2><img src="x.png"></div>`
+	chunks := SplitByHeadings(doc, "TE Ranks")
+	if len(chunks) != 2 {
+		t.Fatalf("got %d chunks, want 2: %+v", len(chunks), chunks)
+	}
+	if chunks[0].Text != "TE Ranks Week 3 ranks." {
+		t.Errorf("chunk[0] = %+v", chunks[0])
+	}
+	if chunks[1].Heading != "Sleepers" ||
+		chunks[1].Text != "TE Ranks > Sleepers 1. Trey McBride 2. Brock Bowers Watch the waiver wire. Allen ruled out" {
+		t.Errorf("chunk[1] = %+v", chunks[1])
+	}
+}
+
+func TestSplitByHeadings_RepeatedArticleTitleIsNotCarried(t *testing.T) {
+	chunks := SplitByHeadings(`<h1>QB Ranks</h1><h2>Tier 1</h2><p>Josh Allen.</p>`, "QB Ranks")
+	if len(chunks) != 1 || chunks[0].Text != "QB Ranks > Tier 1 Josh Allen." {
+		t.Fatalf("chunks = %+v", chunks)
+	}
+}

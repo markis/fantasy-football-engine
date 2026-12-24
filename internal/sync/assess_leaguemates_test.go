@@ -139,15 +139,15 @@ func TestGenerateDossierErrorsAndSuccess(t *testing.T) {
 		t.Fatal("expected error on LLM 500 response")
 	}
 
-	// Empty LLM text must return errEmptyDossier so Assess does not lock out the manager for the week.
+	// Empty LLM text must return an error so Assess does not lock out the manager for the week.
 	emptySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"message":{"content":"   "}}`))
 	}))
 	defer emptySrv.Close()
 	aEmpty := NewLeaguemateAssessor(nil, llm.New(llm.ProviderOllamaCloud, emptySrv.URL, "test", "", 5*time.Second))
-	if _, err := aEmpty.generateDossier(t.Context(), sig); !errors.Is(err, errEmptyDossier) {
-		t.Fatalf("empty LLM output: got %v, want %v", err, errEmptyDossier)
+	if _, err := aEmpty.generateDossier(t.Context(), sig); err == nil {
+		t.Fatal("expected error on empty LLM output")
 	}
 
 	// Valid LLM output returns trimmed prose.

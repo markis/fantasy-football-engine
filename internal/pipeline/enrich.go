@@ -68,21 +68,31 @@ type EnrichResult struct {
 
 // EnrichBatch enriches news items that haven't been enriched yet.
 func (e *Enricher) EnrichBatch(ctx context.Context, limit int) (*EnrichResult, error) {
-	rows, err := e.pool.Query(ctx,
-		`SELECT id FROM news_item WHERE quality_score IS NULL ORDER BY created_at DESC LIMIT $1`, limit)
+	rows, err := e.pool.Query(ctx, `
+		SELECT id FROM news_item
+		WHERE quality_score IS NULL
+		  AND COALESCE(is_news, true) = true
+		ORDER BY created_at DESC
+		LIMIT $1
+	`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query unenriched items: %w", err)
 	}
-	defer rows.Close()
 
 	var itemIDs []uuid.UUID
 	for rows.Next() {
 		var id uuid.UUID
 		if err := rows.Scan(&id); err != nil {
+			rows.Close()
 			return nil, fmt.Errorf("scan news item id: %w", err)
 		}
 		itemIDs = append(itemIDs, id)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("iterate unenriched items: %w", err)
+	}
+	rows.Close()
 
 	result := &EnrichResult{Status: "ok"}
 	var mu sync.Mutex
@@ -138,8 +148,12 @@ func (e *Enricher) enrichOne(ctx context.Context, itemID uuid.UUID) (bool, error
 		text = titleStr
 	}
 
-	// Classify relevance via LLM
-	isRelevant := e.classifyRelevance(ctx, titleStr, summaryStr)
+	// Classify relevance via LLM; propagate errors so transient outages do
+	// not permanently write is_relevant = false with a non-NULL quality_score.
+	isRelevant, err := e.classifyRelevance(ctx, titleStr, summaryStr)
+	if err != nil {
+		return false, err
+	}
 
 	entities := extractEntities(text, titleStr)
 	topics := extractTopics(text, titleStr)
@@ -147,9 +161,9 @@ func (e *Enricher) enrichOne(ctx context.Context, itemID uuid.UUID) (bool, error
 
 	_, err = e.pool.Exec(ctx, `
 		UPDATE news_item SET
-			is_relevant = $1, is_news = true, entities = $2, topics = $3,
+			is_relevant = $1, is_news = COALESCE(is_news, true), entities = $2, topics = $3,
 			language = 'en', quality_score = $4
-		WHERE id = $5
+		WHERE id = $5 AND COALESCE(is_news, true) = true
 	`, isRelevant, entities, topics, quality, itemID)
 	if err != nil {
 		return false, fmt.Errorf("update news item %s: %w", itemID, err)
@@ -157,14 +171,13 @@ func (e *Enricher) enrichOne(ctx context.Context, itemID uuid.UUID) (bool, error
 	return isRelevant, nil
 }
 
-func (e *Enricher) classifyRelevance(ctx context.Context, title, summary string) bool {
+func (e *Enricher) classifyRelevance(ctx context.Context, title, summary string) (bool, error) {
 	userPrompt := fmt.Sprintf("Title: %s\nSummary: %s", llm.SanitizeInline(title, 300), llm.SanitizeInline(summary, 500))
 	answer, err := e.llm.ChatWithSystem(ctx, fantasySystemPrompt, userPrompt, 0)
 	if err != nil {
-		slog.Warn("classify relevance LLM error", "err", err)
-		return false
+		return false, fmt.Errorf("classify relevance: %w", err)
 	}
-	return strings.HasPrefix(strings.ToUpper(strings.TrimSpace(answer)), "YES")
+	return strings.HasPrefix(strings.ToUpper(strings.TrimSpace(answer)), "YES"), nil
 }
 
 // maxEntityScanChars bounds the text scanned for entities/topics. Content
@@ -225,29 +238,63 @@ func extractEntities(text, title string) []string {
 	return result
 }
 
+// topicKeywords maps each topic to the words that signal it. extractTopics
+// matches whole words only, so list every form that should count. "hurts" is
+// left out on purpose: it would tag every Jalen Hurts headline as an injury.
 var topicKeywords = map[string][]string{
 	"injury": {
-		"injury", "injured", "hurt", "concussion", "hamstring", "ankle", "knee", "shoulder",
-		"questionable", "doubtful", "out", "ir", "injured reserve", "physically unable", "pup", "dnp", "limited",
+		"injury", "injuries", "injured", "hurt", "concussion", "concussions", "hamstring", "hamstrings",
+		"ankle", "ankles", "knee", "knees", "shoulder", "questionable", "doubtful", "out", "ir",
+		"injured reserve", "physically unable", "pup", "dnp", "limited",
 	},
 	"depth chart": {
-		"depth chart", "starter", "backup", "benched", "demoted", "promoted",
-		"number one", "number 1", "rb1", "rb2", "wr1", "wr2", "te1", "starting",
+		"depth chart", "depth charts", "starter", "starters", "backup", "backups", "benched", "demoted", "promoted",
+		"number one", "number 1", "rb1", "rb1s", "rb2", "rb2s", "wr1", "wr1s", "wr2", "wr2s", "te1", "te1s", "starting",
 	},
 	"transaction": {
-		"trade", "traded", "signing", "signed", "released", "cut", "waived", "claimed",
-		"free agent", "free agency", "contract", "extension", "retire", "retirement", "suspended", "suspension",
+		"trade", "trades", "traded", "trading", "signing", "signings", "signed", "released", "cut", "cuts", "waived", "claimed",
+		"free agent", "free agents", "free agency", "contract", "contracts", "extension", "extensions",
+		"retire", "retires", "retired", "retiring", "retirement", "suspended", "suspension", "suspensions",
 	},
 	"performance": {
-		"snap count", "snaps", "targets", "touchdown", "td", "yards", "receptions", "carries",
-		"rush", "receiving", "passing", "fantasy points", "ppr", "half ppr",
+		"snap count", "snap counts", "snaps", "targets", "touchdown", "touchdowns", "td", "tds", "yards", "receptions", "carries",
+		"rush", "rushes", "rushed", "rushing", "receiving", "passing", "fantasy points", "ppr", "half ppr",
 	},
-	"matchup":     {"matchup", "vs", "versus", "against", "defense", "defense", "secondary", "pass rush", "blitz"},
-	"coaching":    {"coach", "coordinator", "offensive coordinator", "dc", "head coach", "fired", "hired", "playcaller", "play caller"},
-	"practice":    {"practice", "mini camp", "minicamp", "ota", "training camp", "preseason", "walk-through"},
-	"dfs":         {"dfs", "draftkings", "fanduel", "salary", "lineup", "cash game", "tournament", "gpp", "stack", "value"},
-	"waiver wire": {"waiver", "waivers", "add", "drop", "pickup", "claim"},
-	"draft":       {"draft", "drafted", "pick", "first round", "round 1", "rookie", "combine", "pro day"},
+	"matchup": {
+		"matchup", "matchups", "vs", "versus", "against", "defense", "defenses", "secondary",
+		"pass rush", "pass rusher", "pass rushers", "blitz", "blitzes", "blitzed", "blitzing",
+	},
+	"coaching": {
+		"coach", "coaches", "coached", "coaching", "coordinator", "coordinators", "offensive coordinator", "dc", "head coach",
+		"fired", "hired", "playcaller", "playcallers", "play caller", "play callers",
+	},
+	"practice": {
+		"practice", "practices", "practiced", "practicing", "mini camp", "mini camps", "minicamp", "minicamps", "ota", "otas",
+		"training camp", "training camps", "preseason", "walk-through", "walk-throughs",
+	},
+	"dfs": {
+		"dfs", "draftkings", "fanduel", "salary", "salaries", "lineup", "lineups", "cash game", "cash games",
+		"tournament", "tournaments", "gpp", "gpps", "stack", "stacks", "stacked", "stacking", "value", "values",
+	},
+	"waiver wire": {"waiver", "waivers", "add", "adds", "drop", "drops", "pickup", "pickups", "claim", "claims"},
+	"draft": {
+		"draft", "drafts", "drafted", "drafting", "pick", "picks", "first round", "round 1",
+		"rookie", "rookies", "combine", "pro day", "pro days",
+	},
+}
+
+var topicPatterns = compileTopicPatterns()
+
+func compileTopicPatterns() map[string]*regexp.Regexp {
+	patterns := make(map[string]*regexp.Regexp, len(topicKeywords))
+	for topic, keywords := range topicKeywords {
+		escaped := make([]string, len(keywords))
+		for i, kw := range keywords {
+			escaped[i] = regexp.QuoteMeta(kw)
+		}
+		patterns[topic] = regexp.MustCompile(`\b(?:` + strings.Join(escaped, "|") + `)\b`)
+	}
+	return patterns
 }
 
 func extractTopics(text, title string) []string {
@@ -255,18 +302,11 @@ func extractTopics(text, title string) []string {
 	if len(textLower) > maxEntityScanChars {
 		textLower = util.TruncateRunes(textLower, maxEntityScanChars)
 	}
-	topics := make(map[string]bool)
-	for topic, keywords := range topicKeywords {
-		for _, kw := range keywords {
-			if strings.Contains(textLower, kw) {
-				topics[topic] = true
-				break
-			}
+	result := make([]string, 0, len(topicPatterns))
+	for topic, pattern := range topicPatterns {
+		if pattern.MatchString(textLower) {
+			result = append(result, topic)
 		}
-	}
-	result := make([]string, 0, len(topics))
-	for t := range topics {
-		result = append(result, t)
 	}
 	return result
 }

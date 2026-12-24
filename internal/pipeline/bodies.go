@@ -12,8 +12,10 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"golang.org/x/net/html/charset"
 
 	"ff-engine/internal/db"
 	"ff-engine/internal/htmlx"
@@ -61,7 +63,9 @@ func checkBodyFetchURL(u *url.URL) error {
 const (
 	maxBodyAttempts      = 3
 	staleFetchingMinutes = 10
+	stuckItemDays        = 7
 	minBodyChars         = 200
+	minRawBodyBytes      = 500
 	bodyUserAgent        = "Mozilla/5.0 (X11; Linux x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
 
 	// maxBodyFetchBytes caps how much of an article page is read into
@@ -72,6 +76,14 @@ const (
 var botBlockedHosts = map[string]bool{
 	"www.espn.com": true,
 }
+
+type bodyFetchOutcome int
+
+const (
+	bodyOutcomeFetched bodyFetchOutcome = iota
+	bodyOutcomeRetry
+	bodyOutcomePermanent
+)
 
 // BodyFetchResult is the result of a body fetch batch.
 type BodyFetchResult struct {
@@ -90,18 +102,118 @@ type pendingItem struct {
 	content string
 }
 
+// classifyBodyHTTPStatus maps an HTTP response status code to a body-fetch
+// outcome: 200 OK proceeds, 408/429/5xx are transient retries, and 4xx/other
+// non-200 responses are treated as permanent failures.
+func classifyBodyHTTPStatus(statusCode int) bodyFetchOutcome {
+	switch {
+	case statusCode == http.StatusOK:
+		return bodyOutcomeFetched
+	case statusCode == http.StatusTooManyRequests ||
+		statusCode == http.StatusRequestTimeout ||
+		statusCode >= http.StatusInternalServerError:
+		return bodyOutcomeRetry
+	default:
+		return bodyOutcomePermanent
+	}
+}
+
+// classifyBodyFetchError maps a failed request to a body-fetch outcome. A URL
+// that the HTTP client refuses to follow is refused again on the next try;
+// anything else is a network failure.
+func classifyBodyFetchError(err error) bodyFetchOutcome {
+	for _, refused := range []error{
+		errBotBlockedHost, telemetry.ErrBlockedAddress, telemetry.ErrDisallowedScheme,
+		telemetry.ErrMissingHost, telemetry.ErrTooManyRedirects,
+	} {
+		if errors.Is(err, refused) {
+			return bodyOutcomePermanent
+		}
+	}
+	return bodyOutcomeRetry
+}
+
+// isHTMLContentType reports whether the HTTP Content-Type header indicates an
+// HTML or text document suitable for article body extraction.
+func isHTMLContentType(contentType string) bool {
+	ct := strings.ToLower(strings.TrimSpace(contentType))
+	return strings.HasPrefix(ct, "text/") || strings.HasPrefix(ct, "application/xhtml")
+}
+
+// shouldSkipBody reports whether a failed body fetch should transition
+// permanently to 'skipped' rather than returning to 'pending' for retry.
+func shouldSkipBody(outcome bodyFetchOutcome, attempts int) bool {
+	return outcome == bodyOutcomePermanent || attempts >= maxBodyAttempts
+}
+
+// releaseStuckItems returns items that an interrupted run left in 'fetching' to
+// the queue. Items with no attempts left become 'skipped' instead, also when
+// they are 'pending': loadPendingItems never selects them again, and facts and
+// stories wait for a final status. Pending items older than stuckItemDays stay
+// as they are, because releasing them all would queue months of news for the LLM.
+func (b *BodyFetcher) releaseStuckItems(ctx context.Context) {
+	if _, err := b.pool.Exec(ctx, `
+		UPDATE news_item
+		SET body_fetch_status = CASE WHEN body_fetch_attempts >= $1 THEN 'skipped' ELSE 'pending' END
+		WHERE (body_fetch_status = 'fetching' AND body_fetched_at < now() - make_interval(mins => $2))
+		   OR (body_fetch_status = 'pending' AND body_fetch_attempts >= $1
+		       AND created_at > now() - make_interval(days => $3))
+	`, maxBodyAttempts, staleFetchingMinutes, stuckItemDays); err != nil {
+		slog.Warn("release stuck items", "err", err)
+	}
+}
+
 // FetchBatch fetches bodies for pending items.
 func (b *BodyFetcher) FetchBatch(ctx context.Context, limit int) (*BodyFetchResult, error) {
-	// Reset stale 'fetching' items
-	if _, err := b.pool.Exec(ctx, `
-		UPDATE news_item SET body_fetch_status = 'pending'
-		WHERE body_fetch_status = 'fetching'
-		  AND body_fetched_at < now() - interval '10 minutes'
-	`); err != nil {
-		slog.Warn("reset stale fetch status", "err", err)
+	b.releaseStuckItems(ctx)
+
+	items, err := b.loadPendingItems(ctx, limit)
+	if err != nil {
+		return nil, err
 	}
 
-	// Get pending items
+	result := &BodyFetchResult{Checked: len(items), Status: "ok"}
+
+	for i := range items {
+		item := &items[i]
+		// Claim the row atomically and retrieve the incremented attempt count.
+		var attempts int
+		if claimErr := b.pool.QueryRow(ctx, `
+			UPDATE news_item SET body_fetch_status = 'fetching',
+				body_fetch_attempts = body_fetch_attempts + 1, body_fetched_at = now()
+			WHERE id = $1 AND body_fetch_status = 'pending'
+			RETURNING body_fetch_attempts
+		`, item.id).Scan(&attempts); claimErr != nil {
+			slog.Warn("mark fetching", "id", item.id, "err", claimErr)
+			continue
+		}
+
+		outcome := b.processItem(ctx, item)
+		switch {
+		case outcome == bodyOutcomeFetched:
+			result.Fetched++
+		case shouldSkipBody(outcome, attempts):
+			if _, execErr := b.pool.Exec(ctx,
+				"UPDATE news_item SET body_fetch_status = 'skipped', body_fetched_at = now() WHERE id = $1",
+				item.id); execErr != nil {
+				slog.Warn("mark skipped", "id", item.id, "err", execErr)
+			}
+			result.Skipped++
+		default:
+			// Transient failure with attempts remaining: return to pending.
+			if _, execErr := b.pool.Exec(ctx,
+				"UPDATE news_item SET body_fetch_status = 'pending', body_fetched_at = now() WHERE id = $1",
+				item.id); execErr != nil {
+				slog.Warn("mark pending for retry", "id", item.id, "err", execErr)
+			}
+		}
+	}
+
+	slog.Info("body fetch complete", "checked", result.Checked, "fetched", result.Fetched, "skipped", result.Skipped)
+	return result, nil
+}
+
+func (b *BodyFetcher) loadPendingItems(ctx context.Context, limit int) ([]pendingItem, error) {
 	rows, err := b.pool.Query(ctx, `
 		SELECT id, url, title, summary_short, content_text
 		FROM news_item
@@ -137,49 +249,24 @@ func (b *BodyFetcher) FetchBatch(ctx context.Context, limit int) (*BodyFetchResu
 		}
 		items = append(items, it)
 	}
-
-	result := &BodyFetchResult{Checked: len(items), Status: "ok"}
-
-	for i := range items {
-		item := &items[i]
-		// Mark as fetching
-		if _, err := b.pool.Exec(ctx, `
-			UPDATE news_item SET body_fetch_status = 'fetching',
-				body_fetch_attempts = body_fetch_attempts + 1, body_fetched_at = now()
-			WHERE id = $1 AND body_fetch_status = 'pending'
-		`, item.id); err != nil {
-			slog.Warn("mark fetching", "id", item.id, "err", err)
-		}
-
-		status := b.processItem(ctx, item)
-		if status == statusSkipped {
-			if _, err := b.pool.Exec(ctx,
-				"UPDATE news_item SET body_fetch_status = 'skipped', body_fetched_at = now() WHERE id = $1",
-				item.id); err != nil {
-				slog.Warn("mark skipped", "id", item.id, "err", err)
-			}
-			result.Skipped++
-		} else {
-			result.Fetched++
-		}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate pending bodies: %w", err)
 	}
-
-	slog.Info("body fetch complete", "checked", result.Checked, "fetched", result.Fetched, "skipped", result.Skipped)
-	return result, nil
+	return items, nil
 }
 
-func (b *BodyFetcher) processItem(ctx context.Context, item *pendingItem) string {
-	parsed, err := telemetry.ValidateExternalURL(item.url)
-	if err != nil {
-		return statusSkipped
-	}
-	if isBotBlockedHost(parsed) {
-		return statusSkipped
+// fetchArticleHTML downloads raw HTML for a single URL, distinguishing
+// transient HTTP/network failures from permanent ones (4xx, bot-blocked hosts,
+// non-HTML Content-Type, or stub bodies).
+func (b *BodyFetcher) fetchArticleHTML(ctx context.Context, rawURL string) (string, bodyFetchOutcome) {
+	parsed, err := telemetry.ValidateExternalURL(rawURL)
+	if err != nil || isBotBlockedHost(parsed) {
+		return "", bodyOutcomePermanent
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, item.url, http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, http.NoBody)
 	if err != nil {
-		return statusSkipped
+		return "", bodyOutcomePermanent
 	}
 	req.Header.Set("User-Agent", bodyUserAgent)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml")
@@ -187,38 +274,65 @@ func (b *BodyFetcher) processItem(ctx context.Context, item *pendingItem) string
 	resp, err := b.httpClient().Do(req)
 	if err != nil {
 		// The error quotes the last redirect target, which can be megabytes long.
-		slog.Warn("fetch body", "id", item.id, "err", util.TruncateRunes(err.Error(), 1000))
-		return statusSkipped
+		slog.Warn("fetch body", "url", util.TruncateRunes(rawURL, 300), "err", util.TruncateRunes(err.Error(), 1000))
+		return "", classifyBodyFetchError(err)
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		return statusSkipped
+	if statusOutcome := classifyBodyHTTPStatus(resp.StatusCode); statusOutcome != bodyOutcomeFetched {
+		return "", statusOutcome
+	}
+
+	if !isHTMLContentType(resp.Header.Get("Content-Type")) {
+		return "", bodyOutcomePermanent
 	}
 
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyFetchBytes))
-	if err != nil || len(bodyBytes) < 500 {
-		return statusSkipped
+	if err != nil {
+		return "", bodyOutcomeRetry
+	}
+	if len(bodyBytes) < minRawBodyBytes {
+		return "", bodyOutcomePermanent
+	}
+	return decodePage(bodyBytes, resp.Header.Get("Content-Type")), bodyOutcomeFetched
+}
+
+// decodePage returns a page as valid UTF-8, the only encoding that the database
+// accepts. Some sites still serve windows-1252.
+func decodePage(page []byte, contentType string) string {
+	if utf8.Valid(page) {
+		return string(page)
+	}
+	enc, _, _ := charset.DetermineEncoding(page, contentType)
+	if decoded, err := enc.NewDecoder().Bytes(page); err == nil {
+		page = decoded
+	}
+	return strings.ToValidUTF8(string(page), "\uFFFD")
+}
+
+func (b *BodyFetcher) processItem(ctx context.Context, item *pendingItem) bodyFetchOutcome {
+	htmlStr, outcome := b.fetchArticleHTML(ctx, item.url)
+	if outcome != bodyOutcomeFetched {
+		return outcome
 	}
 
-	htmlStr := string(bodyBytes)
 	contentText := htmlx.ExtractText(htmlStr)
-	if len(contentText) < minBodyChars {
-		return statusSkipped
+	if utf8.RuneCountInString(contentText) < minBodyChars {
+		return bodyOutcomePermanent
 	}
 
 	// Only overwrite content if the newly fetched body is longer than what
 	// we already have — but the status update must still happen, or the row
-	// is left stuck at 'fetching' (set by FetchBatch before this call) until
-	// the staleness reset kicks it back to 'pending' and it's retried again.
-	if len(contentText) <= len(item.content) {
+	// is left stuck at 'fetching' until the staleness reset kicks it back.
+	if utf8.RuneCountInString(contentText) <= utf8.RuneCountInString(item.content) {
 		_, execErr := b.pool.Exec(ctx,
 			"UPDATE news_item SET body_fetch_status = 'fetched', body_fetched_at = now() WHERE id = $1",
 			item.id)
 		if execErr != nil {
-			return statusSkipped
+			slog.Warn("mark fetched", "id", item.id, "err", execErr)
+			return bodyOutcomeRetry
 		}
-		return statusFetched
+		return bodyOutcomeFetched
 	}
 
 	h := sha256.Sum256([]byte(contentText))
@@ -226,14 +340,19 @@ func (b *BodyFetcher) processItem(ctx context.Context, item *pendingItem) string
 
 	contentHTML := htmlx.ExtractMainHTML(htmlStr)
 
-	_, err = b.pool.Exec(ctx, `
+	// Queue an item that gave no facts or no story from the old text again.
+	_, err := b.pool.Exec(ctx, `
 		UPDATE news_item SET
 			content_text = $1, content_html = $2, content_hash = $3,
-			body_fetch_status = 'fetched', body_fetched_at = now()
+			body_fetch_status = 'fetched', body_fetched_at = now(),
+			facts_extracted_at = NULL,
+			news_story_generated_at = CASE WHEN news_story IS NOT NULL THEN news_story_generated_at END,
+			news_story_model = CASE WHEN news_story IS NOT NULL THEN news_story_model END
 		WHERE id = $4
 	`, contentText, contentHTML, cHash, item.id)
 	if err != nil {
-		return statusSkipped
+		slog.Warn("store fetched body", "id", item.id, "err", err)
+		return bodyOutcomeRetry
 	}
-	return statusFetched
+	return bodyOutcomeFetched
 }

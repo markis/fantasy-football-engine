@@ -4,11 +4,14 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"ff-engine/internal/db"
 	"ff-engine/internal/htmlx"
+	"ff-engine/internal/util"
 )
 
 // Chunker splits news items into section-level chunks by HTML headings.
@@ -29,6 +32,15 @@ type ChunkResult struct {
 	Status        string `json:"status"`
 }
 
+// chunkCandidate is a news_item row queued for chunking.
+type chunkCandidate struct {
+	id          uuid.UUID
+	title       string
+	contentHTML string
+	contentText string
+	contentHash string
+}
+
 // chunkRow is a chunk to insert, derived from splitting a news item.
 type chunkRow struct {
 	newsItemID uuid.UUID
@@ -37,70 +49,63 @@ type chunkRow struct {
 	chunkText  string
 }
 
-// ChunkBatch finds news items with content_html that haven't been chunked yet
-// (or whose content_hash has changed since last chunking), splits them by
-// heading boundaries, and inserts the resulting chunks into news_chunk
-// (without embeddings — embeddings are added by the Embedder).
-func (c *Chunker) ChunkBatch(ctx context.Context, limit int) (*ChunkResult, error) {
-	rows, err := c.pool.Query(ctx, `
-		SELECT ni.id, ni.title, ni.content_html, ni.content_text, ni.content_hash
-		FROM news_item ni
-		WHERE ni.content_html IS NOT NULL AND ni.content_html != ''
-		  AND (
-		    NOT EXISTS (SELECT 1 FROM news_chunk nc WHERE nc.news_item_id = ni.id)
-		    OR (ni.chunked_content_hash IS DISTINCT FROM ni.content_hash)
-		  )
-		ORDER BY ni.created_at DESC
-		LIMIT $1
-	`, limit)
-	if err != nil {
-		return nil, fmt.Errorf("query items for chunking: %w", err)
+// buildItemChunks splits an item's HTML (or falls back to plain content_text,
+// such as FantasyPros news items where content_html is NULL) into chunks.
+func buildItemChunks(articleTitle, contentHTML, contentText string) []htmlx.Chunk {
+	var chunks []htmlx.Chunk
+	if contentHTML != "" {
+		chunks = htmlx.SplitByHeadings(contentHTML, articleTitle)
 	}
-	defer rows.Close()
+	if len(chunks) == 0 {
+		cleanText := strings.TrimSpace(contentText)
+		if cleanText == "" {
+			return nil
+		}
+		prefix := strings.TrimSpace(articleTitle)
+		fullText := cleanText
+		if prefix != "" {
+			fullText = prefix + " " + cleanText
+		}
+		chunks = htmlx.SplitLongChunks([]htmlx.Chunk{{Heading: "", Text: fullText, Prefix: prefix}})
+	}
+	return chunks
+}
+
+// ChunkBatch finds news items with content_html or content_text that haven't
+// been chunked yet (or whose content_hash has changed since last chunking),
+// splits them by heading boundaries, and inserts the resulting chunks into
+// news_chunk (without embeddings — embeddings are added by the Embedder).
+func (c *Chunker) ChunkBatch(ctx context.Context, limit int) (*ChunkResult, error) {
+	ids, err := c.findCandidates(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
 
 	result := &ChunkResult{Status: "ok"}
 
-	for rows.Next() {
-		var id uuid.UUID
-		var title, contentHTML, contentText, contentHash *string
-		if err := rows.Scan(&id, &title, &contentHTML, &contentText, &contentHash); err != nil {
-			slog.Warn("scan chunk item", "err", err)
+	for _, id := range ids {
+		item, err := c.loadCandidate(ctx, id)
+		if err != nil {
+			slog.Warn("load chunk item", "id", id, "err", err)
 			result.Errors++
 			continue
 		}
-
-		articleTitle := ""
-		if title != nil {
-			articleTitle = *title
-		}
-
-		htmlStr := ""
-		if contentHTML != nil {
-			htmlStr = *contentHTML
-		}
-
-		chunks := htmlx.SplitByHeadings(htmlStr, articleTitle)
-		if len(chunks) == 0 {
-			if contentText != nil && *contentText != "" {
-				chunks = htmlx.SplitLongChunks([]htmlx.Chunk{{Heading: "", Text: articleTitle + " " + *contentText, Prefix: articleTitle}})
-			} else {
-				result.ItemsChecked++
-				continue
-			}
-		}
-
+		chunks := buildItemChunks(item.title, item.contentHTML, item.contentText)
 		chunkRows := make([]chunkRow, len(chunks))
 		for i, ch := range chunks {
 			chunkRows[i] = chunkRow{
-				newsItemID: id,
+				newsItemID: item.id,
 				chunkIndex: i,
 				heading:    ch.Heading,
 				chunkText:  ch.Text,
 			}
 		}
 
-		if err := c.replaceChunks(ctx, chunkRows, id, contentHash); err != nil {
-			slog.Warn("replace chunks", "id", id, "err", err)
+		// Always record chunked_content_hash (even when len(chunkRows) == 0)
+		// so empty/un-chunkable HTML like <div></div> does not loop forever
+		// and starve the LIMIT batch.
+		if err := c.replaceChunks(ctx, chunkRows, item.id, item.contentHash); err != nil {
+			slog.Warn("replace chunks", "id", item.id, "err", err)
 			result.Errors++
 			continue
 		}
@@ -112,7 +117,53 @@ func (c *Chunker) ChunkBatch(ctx context.Context, limit int) (*ChunkResult, erro
 	return result, nil
 }
 
-func (c *Chunker) replaceChunks(ctx context.Context, rows []chunkRow, newsItemID uuid.UUID, contentHash *string) error {
+// findCandidates returns the ids of the items to chunk, newest first. The cursor
+// is closed before any write transaction begins, so ChunkBatch never holds two
+// pool connections at once.
+func (c *Chunker) findCandidates(ctx context.Context, limit int) ([]uuid.UUID, error) {
+	rows, err := c.pool.Query(ctx, `
+		SELECT ni.id
+		FROM news_item ni
+		WHERE (
+		    (ni.content_html IS NOT NULL AND ni.content_html != '')
+		    OR (ni.content_text IS NOT NULL AND ni.content_text != '')
+		  )
+		  AND (
+		    ni.chunked_content_hash IS NULL
+		    OR ni.chunked_content_hash IS DISTINCT FROM COALESCE(ni.content_hash, '')
+		  )
+		ORDER BY ni.created_at DESC
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("query items for chunking: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return nil, fmt.Errorf("read items for chunking: %w", err)
+	}
+	return ids, nil
+}
+
+// loadCandidate reads one item. Items are not loaded all at once because a
+// stored page can take several MiB.
+func (c *Chunker) loadCandidate(ctx context.Context, id uuid.UUID) (*chunkCandidate, error) {
+	var title, contentHTML, contentText, contentHash *string
+	if err := c.pool.QueryRow(ctx,
+		"SELECT title, content_html, content_text, content_hash FROM news_item WHERE id = $1", id,
+	).Scan(&title, &contentHTML, &contentText, &contentHash); err != nil {
+		return nil, fmt.Errorf("query news item: %w", err)
+	}
+	return &chunkCandidate{
+		id:          id,
+		title:       util.StrOrEmpty(title),
+		contentHTML: util.StrOrEmpty(contentHTML),
+		contentText: util.StrOrEmpty(contentText),
+		contentHash: util.StrOrEmpty(contentHash),
+	}, nil
+}
+
+func (c *Chunker) replaceChunks(ctx context.Context, rows []chunkRow, newsItemID uuid.UUID, contentHash string) error {
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
