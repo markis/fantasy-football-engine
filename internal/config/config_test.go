@@ -152,3 +152,46 @@ func TestServerConfig_MCPAuthTokenResolution(t *testing.T) {
 		})
 	}
 }
+
+func TestConfigExample_ResolvesSecrets(t *testing.T) {
+	secretsDir := t.TempDir()
+	for name, val := range map[string]string{
+		"llm-api-key":     "test-llm-key\n",
+		"fantasypros-api": "test-fp-key\n",
+		"sleeper-token":   "test-sleeper-token\n",
+	} {
+		if err := os.WriteFile(filepath.Join(secretsDir, name), []byte(val), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("FF_SECRETS_DIR", secretsDir)
+	t.Setenv("LLM_API_KEY", "")
+
+	cfg, err := Load(filepath.Join("..", "..", "config.example.yaml"))
+	if err != nil {
+		t.Fatalf("Load(config.example.yaml): %v", err)
+	}
+
+	if cfg.LLM.APIKeySecret != "llm-api-key" {
+		t.Errorf("LLM.APIKeySecret = %q, want %q", cfg.LLM.APIKeySecret, "llm-api-key")
+	}
+	if cfg.LLM.APIKey != "test-llm-key" {
+		t.Errorf("LLM.APIKey = %q, want %q", cfg.LLM.APIKey, "test-llm-key")
+	}
+	if cfg.FantasyPros.APIKeySecret != "fantasypros-api" {
+		t.Errorf("FantasyPros.APIKeySecret = %q, want %q", cfg.FantasyPros.APIKeySecret, "fantasypros-api")
+	}
+	fpKey, err := ReadSecret(cfg.FantasyPros.APIKeySecret)
+	if err != nil {
+		t.Fatalf("ReadSecret(FantasyPros.APIKeySecret): %v", err)
+	}
+	if fpKey != "test-fp-key" {
+		t.Errorf("FantasyPros API key = %q, want %q", fpKey, "test-fp-key")
+	}
+	if cfg.Sleeper.TokenSecret != "sleeper-token" {
+		t.Errorf("Sleeper.TokenSecret = %q, want %q", cfg.Sleeper.TokenSecret, "sleeper-token")
+	}
+	if cfg.Sleeper.Token != "test-sleeper-token" {
+		t.Errorf("Sleeper.Token = %q, want %q", cfg.Sleeper.Token, "test-sleeper-token")
+	}
+}

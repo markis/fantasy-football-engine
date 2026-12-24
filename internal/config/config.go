@@ -101,8 +101,7 @@ type EvergreenPattern struct {
 }
 
 type FantasyProsConfig struct {
-	APIKeySecret string `default:"fantasypros-api"     yaml:"apiKeySecret"`
-	CookieSecret string `default:"fantasypros-cookies" yaml:"cookieSecret"`
+	APIKeySecret string `default:"fantasypros-api" yaml:"apiKeySecret"`
 }
 
 type TelemetryConfig struct {
@@ -160,6 +159,9 @@ func (c *Config) resolveSecrets() {
 	c.Database.DSN = expandEnv(c.Database.DSN)
 
 	// LLM API key: env LLM_API_KEY, or docker secret <apiKeySecret>
+	// Only a config value expands ${VAR}. The other two hold the key itself,
+	// which may contain a $.
+	c.LLM.APIKey = expandEnv(c.LLM.APIKey)
 	if c.LLM.APIKey == "" {
 		c.LLM.APIKey = os.Getenv("LLM_API_KEY")
 	}
@@ -171,7 +173,6 @@ func (c *Config) resolveSecrets() {
 			c.LLM.APIKey = key
 		}
 	}
-	c.LLM.APIKey = expandEnv(c.LLM.APIKey)
 
 	// Sleeper GraphQL token: config value, or docker secret <tokenSecret>.
 	// It is optional; without it the account-scoped GraphQL tools are
@@ -244,20 +245,22 @@ func readSecret(name string) (string, error) {
 	}
 	dir := secretsDir()
 	path := filepath.Clean(filepath.Join(dir, name)) // #nosec G304 -- trusted secret id from config, confined below
-	if path != dir && !strings.HasPrefix(path, dir+string(os.PathSeparator)) {
+	// Rel, unlike a prefix check, also works when dir ends in a slash or starts with ./
+	if rel, err := filepath.Rel(dir, path); err != nil || !filepath.IsLocal(rel) {
 		return "", fmt.Errorf("%w: %s", errSecretEscape, name)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", fmt.Errorf("read secret %s: %w", name, err)
 	}
-	if len(data) == 0 {
+	secret := strings.TrimSpace(string(data))
+	if secret == "" {
 		return "", errEmptySecret
 	}
-	return strings.TrimSpace(string(data)), nil
+	return secret, nil
 }
 
-// ReadSecret is the exported version for other packages (FantasyPros API key, cookies).
+// ReadSecret is the exported version for other packages (e.g. FantasyPros API key).
 func ReadSecret(name string) (string, error) {
 	return readSecret(name)
 }

@@ -39,7 +39,7 @@ Migrations are embedded in **`internal/db/migrations/`** (via `go:embed`, run by
 
 ## Config & secrets
 
-`config.yaml` is gitignored (contains secrets); copy from `config.example.yaml`. Secrets resolve in order: env var → docker secret file via `FF_SECRETS_DIR` (see `compose.yml`). Required env for local compose: `FF_PG_PASSWORD`, plus `LLM_API_KEY` or files under `./secrets/`.
+`config.yaml` is gitignored (contains secrets); copy from `config.example.yaml`. Secrets are files under `FF_SECRETS_DIR` (see `compose.yml`), named by the `apiKeySecret`/`tokenSecret` options. The LLM key resolves in order: `llm.apiKey` → `LLM_API_KEY` env var → file; the Sleeper token: `sleeper.token` → file; the FantasyPros key only from its file. The database password comes from `${FF_PG_PASSWORD}` in `database.dsn`. Local compose needs `FF_PG_PASSWORD` in `.env`, and `./secrets/llm-api-key` and `./secrets/fantasypros-api` to exist (they can be empty).
 
 ## Conventions
 
