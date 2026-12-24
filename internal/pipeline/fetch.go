@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -332,8 +333,15 @@ func canonicalizeURL(rawURL string) string {
 	return fmt.Sprintf("%s://%s%s", scheme, netloc, path)
 }
 
+// urlHash hashes the canonical form of rawURL. It returns "" when there is no
+// URL; store that as NULL, because "" takes part in the unique index on
+// (source_id, canonical_url_hash) and would allow one such item per source.
 func urlHash(rawURL string) string {
-	h := sha256.Sum256([]byte(canonicalizeURL(rawURL)))
+	c := canonicalizeURL(rawURL)
+	if c == "" {
+		return ""
+	}
+	h := sha256.Sum256([]byte(c))
 	return hex.EncodeToString(h[:])
 }
 
@@ -430,8 +438,10 @@ func normalizeFeedItem(item *gofeed.Item) normalizedItem {
 
 	contentHTML, summaryShort, contentText := extractContentFields(item)
 
-	cHash := contentHash(summaryShort)
-	if cHash == "" && contentHTML != "" {
+	// Hash the text that is stored. The description alone can stay the same
+	// while the article text grows, and then the item would not be re-chunked.
+	cHash := contentHash(contentText)
+	if cHash == "" {
 		cHash = contentHash(contentHTML)
 	}
 	cURL := canonicalizeURL(link)
@@ -441,7 +451,7 @@ func normalizeFeedItem(item *gofeed.Item) normalizedItem {
 
 	// Body fetch status: RSS-only pipeline
 	bodyStatus := statusSkipped
-	if len(contentText) > 2000 {
+	if utf8.RuneCountInString(contentText) > 2000 {
 		bodyStatus = statusFetched
 	} else if link != "" {
 		bodyStatus = "pending"
@@ -505,7 +515,7 @@ func (f *RSSFetcher) insertNewNewsItem(
 			 content_hash, simhash, fetched_at, body_fetch_status, is_news, is_relevant)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now(), $17, $18, $19)
 	`, sourceID, sourceType, guid, rawDocID,
-		n.link, n.cURL, n.cURLHash, n.title, n.author,
+		n.link, n.cURL, util.NilIfEmpty(&n.cURLHash), n.title, n.author,
 		n.published, n.contentHTML, n.contentText, n.contentHTML, n.summaryShort,
 		n.cHash, n.simhash, n.bodyStatus, isNews, isRelevant)
 	if err != nil {
@@ -521,8 +531,8 @@ func (f *RSSFetcher) upsertNewsItem(
 
 	existingID := f.findExistingItem(ctx, sourceID, n.guid, n.cURLHash)
 	if existingID != nil {
-		changed, uerr := f.updateExistingItem(ctx, existingID, &n.link, &n.cURL, &n.cURLHash, &n.title, &n.author, n.published,
-			&n.contentHTML, &n.contentText, &n.summaryShort, &n.cHash, &n.simhash, rawDocID, n.bodyStatus)
+		changed, uerr := f.updateExistingItem(ctx, existingID, &n.link, &n.cURL, util.NilIfEmpty(&n.cURLHash),
+			&n.title, &n.author, n.published, &n.contentHTML, &n.contentText, &n.summaryShort, &n.cHash, &n.simhash, rawDocID, n.bodyStatus)
 		// Evergreen items must stay retired even on re-ingest (a fresh pubDate
 		// update would otherwise leave a previously-de-flagged row flagged again
 		// if it was ever re-enriched). Force de-flag.
@@ -542,29 +552,37 @@ func (f *RSSFetcher) upsertNewsItem(
 	return true, false, nil
 }
 
+// isLongerContent reports whether newText has more Unicode runes than
+// Postgres's length(content_text) (which counts characters, not UTF-8 bytes).
+func isLongerContent(existingRuneLen int, newText string) bool {
+	return utf8.RuneCountInString(newText) > existingRuneLen
+}
+
 // updateExistingItem updates an existing news item if new content is longer.
 func (f *RSSFetcher) updateExistingItem(ctx context.Context, existingID *uuid.UUID,
 	link, cURL, cURLHash, title, author *string, published any,
 	contentHTML, contentText, summaryShort, cHash *string, sh *int64, rawDocID uuid.UUID, bodyStatus string,
 ) (bool, error) {
-	// Query existing content length
+	// Query existing content length (Postgres length() returns rune count).
 	var existingTextLen int
 	q := "SELECT COALESCE(length(content_text), 0) FROM news_item WHERE id = $1"
 	if err := f.pool.QueryRow(ctx, q, *existingID).Scan(&existingTextLen); err != nil {
-		slog.Warn("query existing content length", "err", err)
-		existingTextLen = 0
+		return false, fmt.Errorf("query content length of news item %s: %w", *existingID, err)
 	}
-	newTextLen := len(*contentText)
 
-	if newTextLen > existingTextLen {
-		// Update with content
+	if isLongerContent(existingTextLen, *contentText) {
+		// Update with longer content and its derived hashes/fetch status. An
+		// item that gave no facts or no story from the old text is queued again.
 		_, err := f.pool.Exec(ctx, `
 			UPDATE news_item SET
 				url = $1, canonical_url = $2, canonical_url_hash = $3,
 				title = $4, author = $5, published_at = COALESCE($6, published_at),
 				content_html = $7, content_text = $8, content_markdown = $9,
 				summary_short = $10, content_hash = $11, simhash = $12,
-				raw_document_id = $13, body_fetch_status = $14, fetched_at = now()
+				raw_document_id = $13, body_fetch_status = $14, fetched_at = now(),
+				facts_extracted_at = NULL,
+				news_story_generated_at = CASE WHEN news_story IS NOT NULL THEN news_story_generated_at END,
+				news_story_model = CASE WHEN news_story IS NOT NULL THEN news_story_model END
 			WHERE id = $15
 		`, link, cURL, cURLHash, title, author, published,
 			contentHTML, contentText, contentHTML, summaryShort, cHash, sh, rawDocID, bodyStatus, *existingID)
@@ -572,16 +590,24 @@ func (f *RSSFetcher) updateExistingItem(ctx context.Context, existingID *uuid.UU
 			return false, fmt.Errorf("update news item %s: %w", *existingID, err)
 		}
 	} else {
-		// Update without content
+		// Preserve existing full-body content; only refresh feed metadata. Every
+		// chunk starts with the title, so a new title changes content_hash, which
+		// makes the chunker replace the chunks. When the entry changed, its page
+		// probably did too, so download it again while there are attempts left.
 		_, err := f.pool.Exec(ctx, `
 			UPDATE news_item SET
 				url = $1, canonical_url = $2, canonical_url_hash = $3,
 				title = $4, author = $5, published_at = COALESCE($6, published_at),
-				summary_short = $7, content_hash = $8, simhash = $9,
-				raw_document_id = $10, body_fetch_status = $11, fetched_at = now()
-			WHERE id = $12
+				summary_short = $7, raw_document_id = $8, fetched_at = now(),
+				content_hash = CASE WHEN title IS DISTINCT FROM $4
+					THEN md5($4 || COALESCE(content_text, '')) ELSE content_hash END,
+				body_fetch_status = CASE
+					WHEN $10 = 'pending' AND body_fetch_status = 'fetched' AND body_fetch_attempts < $11
+					 AND (title IS DISTINCT FROM $4 OR summary_short IS DISTINCT FROM $7)
+					THEN 'pending' ELSE body_fetch_status END
+			WHERE id = $9
 		`, link, cURL, cURLHash, title, author, published,
-			summaryShort, cHash, sh, rawDocID, bodyStatus, *existingID)
+			summaryShort, rawDocID, *existingID, bodyStatus, maxBodyAttempts)
 		if err != nil {
 			return false, fmt.Errorf("update news item %s: %w", *existingID, err)
 		}
