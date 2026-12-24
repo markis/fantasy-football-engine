@@ -172,7 +172,7 @@ func (c *Client) ChatWithSystem(ctx context.Context, systemPrompt, userPrompt st
 		req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	}
 
-	resp, err := c.client.Do(req)
+	resp, err := telemetry.DoWithRetry(c.client, req)
 	if err != nil {
 		return "", fmt.Errorf("chat request: %w", err)
 	}

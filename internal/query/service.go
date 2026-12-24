@@ -92,6 +92,15 @@ func (s *Service) SetLeagueFormats(formats map[string]models.LeagueFormat) {
 	s.leagueFormats = formats
 }
 
+// maxRowLimit caps how many rows a caller can ask for, so that one tool call
+// can't load a whole table into memory.
+const maxRowLimit = 500
+
+// rowLimit returns limit up to maxRowLimit, or def if limit is not positive.
+func rowLimit(limit, def int) int {
+	return min(orDefaultPositive(limit, def), maxRowLimit)
+}
+
 // buildSearchNewsQuery constructs a two-stage query for SearchNews. The inner
 // CTE measures chunk distances, and the outer query joins news_item/source,
 // applies filters, deduplicates by news_item_id (keeping the closest chunk per
@@ -103,9 +112,7 @@ func (s *Service) SetLeagueFormats(formats map[string]models.LeagueFormat) {
 // fewer than limit articles although more match. With exact set the CTE covers
 // every chunk: slower, but complete.
 func buildSearchNewsQuery(v pgvector.Vector, limit int, days *int, relevantOnly, exact bool) (string, []any) {
-	if limit <= 0 {
-		limit = searchNewsDefaultLimit
-	}
+	limit = rowLimit(limit, searchNewsDefaultLimit)
 
 	params := []any{v}
 	var sb strings.Builder
@@ -155,9 +162,7 @@ func buildSearchNewsQuery(v pgvector.Vector, limit int, days *int, relevantOnly,
 // results by parent news_item so an article appears once even if multiple
 // chunks match. The highest-similarity chunk is used as the article's score.
 func (s *Service) SearchNews(ctx context.Context, query string, limit int, days *int, relevantOnly bool) ([]map[string]any, error) {
-	if limit <= 0 {
-		limit = searchNewsDefaultLimit
-	}
+	limit = rowLimit(limit, searchNewsDefaultLimit)
 	// Embed the query
 	v, err := s.embedQuery(ctx, query)
 	if err != nil {
@@ -223,9 +228,7 @@ func (s *Service) queryNews(ctx context.Context, sql string, params []any) ([]ma
 
 // GetStories returns top story clusters by time window.
 func (s *Service) GetStories(ctx context.Context, hours, limit int) ([]map[string]any, error) {
-	if limit <= 0 {
-		limit = 5
-	}
+	limit = rowLimit(limit, 5)
 	if hours <= 0 {
 		hours = 24
 	}
@@ -277,9 +280,7 @@ func (s *Service) GetStories(ctx context.Context, hours, limit int) ([]map[strin
 
 // SearchFacts performs semantic search over extracted facts.
 func (s *Service) SearchFacts(ctx context.Context, query string, limit int) ([]map[string]any, error) {
-	if limit <= 0 {
-		limit = 10
-	}
+	limit = rowLimit(limit, 10)
 	v, err := s.embedQuery(ctx, query)
 	if err != nil {
 		return nil, err
@@ -348,9 +349,7 @@ func (s *Service) embedQuery(ctx context.Context, query string) (pgvector.Vector
 
 // GetRecentNews returns the latest N news items.
 func (s *Service) GetRecentNews(ctx context.Context, limit int, relevantOnly bool) ([]map[string]any, error) {
-	if limit <= 0 {
-		limit = 10
-	}
+	limit = rowLimit(limit, 10)
 	sql := `SELECT ni.id, ni.title, ni.url, ni.published_at, ni.news_story,
 		       s.name AS source_name, COALESCE(ni.is_relevant, false)
 		FROM news_item ni JOIN source s ON s.id = ni.source_id`
@@ -408,9 +407,7 @@ func searchName(name string) string {
 
 // buildSearchPlayersQuery constructs the SQL and bound parameters for SearchPlayers.
 func buildSearchPlayersQuery(query string, position *string, limit int) (string, []any) {
-	if limit <= 0 {
-		limit = 25
-	}
+	limit = rowLimit(limit, 25)
 	name := strings.ToLower(strings.TrimSpace(query))
 	sql := `SELECT p.sleeper_player_id, p.full_name, p.position,
 		       COALESCE(NULLIF(p.team_abbr, ''), p.team, '') AS team,
@@ -525,9 +522,7 @@ func buildPlayerProfile(
 
 // buildRankingsQuery constructs the SQL and bound parameters for GetRankings.
 func buildRankingsQuery(position *string, limit int, source string, market int, superflex bool) (string, []any) {
-	if limit <= 0 {
-		limit = 15
-	}
+	limit = rowLimit(limit, 15)
 	if source == "" {
 		source = srcFantasyCalc
 	}
@@ -695,9 +690,7 @@ func collectOwnedPlayerIDs(rosters []sleeper.Roster) []string {
 // filtering owned players in SQL before applying LIMIT so deep dynasty leagues
 // return unowned players instead of being truncated.
 func buildFreeAgentsQuery(ownedIDs []string, position *string, limit int, superflex bool) (string, []any) {
-	if limit <= 0 {
-		limit = 15
-	}
+	limit = rowLimit(limit, 15)
 	valueCol := tradeValueColumn(srcDynastyDaddy, superflex)
 
 	sql := fmt.Sprintf(`

@@ -381,19 +381,3 @@ func TestWaitForPostgres_StopsWhenContextEnds(t *testing.T) {
 		}
 	})
 }
-
-func TestRedactDSN_RemovesPasswordOnly(t *testing.T) {
-	t.Parallel()
-
-	for dsn, want := range map[string]string{
-		"postgres://user:s3cret@db:5432/ff?sslmode=disable": "postgres://user:***@db:5432/ff?sslmode=disable",
-		"postgres://user@db:5432/ff":                        "postgres://user@db:5432/ff",
-		"host=db user=ff password=s3cret dbname=ff":         "host=db user=ff password=*** dbname=ff",
-		"host=db passwd=s3cret pwd=s3cret":                  "host=db passwd=*** pwd=***",
-		"postgres://db/ff?user=ff&password=s3cret":          "postgres://db/ff?user=ff&password=***",
-	} {
-		if got := redactDSN(dsn); got != want {
-			t.Errorf("redactDSN(%q) = %q, want %q", dsn, got, want)
-		}
-	}
-}

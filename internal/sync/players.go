@@ -35,35 +35,42 @@ func (s *PlayerSyncer) Sync(ctx context.Context) (*PlayerSyncResult, error) {
 	slog.Info("fetching player dump from Sleeper...")
 
 	batch := &pgxBatch{pool: s.pool}
-	count := 0
+	count, stored := 0, 0
 
-	err := s.sleeper.StreamPlayerDump(ctx, func(pid string, p *sleeper.Player) error {
+	streamErr := s.sleeper.StreamPlayerDump(ctx, func(pid string, p *sleeper.Player) error {
 		batch.add(projectPlayer(pid, p))
 		count++
 		if batch.batch.Len() >= pgxFlushBatchSize {
-			batch.flush(ctx)
+			stored += batch.flush(ctx)
 		}
 		return nil
 	})
-	if err != nil {
-		return nil, fmt.Errorf("fetch player dump: %w", err)
+	if streamErr != nil {
+		return nil, fmt.Errorf("fetch player dump: %w", streamErr)
 	}
 	slog.Info("player dump received", "players", count)
 
-	batch.flush(ctx)
+	stored += batch.flush(ctx)
 
-	// Count by position
 	result := &PlayerSyncResult{
-		Synced:     count,
+		Synced:     stored,
 		Status:     "ok",
 		ByPosition: make(map[string]int),
 	}
+	if ctx.Err() != nil {
+		return result, fmt.Errorf("store players: %w", ctx.Err())
+	}
+	if err := checkStored("store players", count, stored); err != nil {
+		return result, err
+	}
 
+	// Count by position. The players are stored, so a failure is not fatal.
 	rows, err := s.pool.Query(ctx, `
 		SELECT position, count(*), count(*) FILTER (WHERE active)
 		FROM player GROUP BY position ORDER BY position
 	`)
 	if err != nil {
+		slog.Warn("count players by position", "err", err)
 		return result, nil
 	}
 	defer rows.Close()
@@ -79,8 +86,11 @@ func (s *PlayerSyncer) Sync(ctx context.Context) (*PlayerSyncResult, error) {
 		}
 		result.ByPosition[key] = total
 	}
+	if err := rows.Err(); err != nil {
+		slog.Warn("count players by position", "err", err)
+	}
 
-	slog.Info("player sync complete", "synced", count)
+	slog.Info("player sync complete", "synced", stored, "failed", count-stored)
 	return result, nil
 }
 
@@ -182,10 +192,12 @@ func (b *pgxBatch) add(row []any) {
 	b.batch.Queue(playerUpsertSQL, row...)
 }
 
-func (b *pgxBatch) flush(ctx context.Context) {
+// flush stores the accumulated rows and returns how many were stored.
+func (b *pgxBatch) flush(ctx context.Context) int {
 	if b.batch.Len() == 0 {
-		return
+		return 0
 	}
-	sendBatchExec(ctx, b.pool, &b.batch, "player upsert error")
+	stored := sendBatchExec(ctx, b.pool, &b.batch, "player upsert error")
 	b.batch = pgx.Batch{}
+	return stored
 }

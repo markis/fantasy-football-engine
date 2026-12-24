@@ -27,6 +27,7 @@ import (
 	"ff-engine/internal/sleeper"
 	ffsync "ff-engine/internal/sync"
 	"ff-engine/internal/telemetry"
+	"ff-engine/internal/util"
 )
 
 // evergreenPatterns extracts the evergreen URL-substring blocklist from config.
@@ -131,6 +132,9 @@ func run(args []string) int {
 	llmClient := llm.New(cfg.LLM.Provider, cfg.LLM.URL, cfg.LLM.Model, cfg.LLM.APIKey, cfg.LLMTimeout())
 	sleeperClient := sleeper.New(cfg.Sleeper.BaseURL)
 	sleeperGraphQL := sleeper.NewGraphQL(cfg.Sleeper.GraphqlURL, cfg.Sleeper.Token)
+	sleeperLimiter := sleeper.NewRateLimiter(cfg.Sleeper.RateLimitPerMin)
+	sleeperClient.SetRateLimiter(sleeperLimiter)
+	sleeperGraphQL.SetRateLimiter(sleeperLimiter)
 
 	// Initialize pipeline components
 	rssFetcher := pipeline.NewRSSFetcher(pool, evergreenPatterns(cfg.Evergreen))
@@ -187,11 +191,13 @@ func run(args []string) int {
 	// Set pipeline trigger for MCP
 	mcpServer.SetTrigger(func(ctx context.Context, step string) error {
 		job := config.JobConfig{Step: step, Name: "manual:" + step}
+		nameRanking(&job)
 		return sched.TriggerStep(ctx, step, &job)
 	})
 
 	// Register cron jobs from config
 	for i := range cfg.Scheduler.Jobs {
+		nameRanking(&cfg.Scheduler.Jobs[i])
 		if err := sched.AddJob(&cfg.Scheduler.Jobs[i]); err != nil {
 			slog.Warn("add cron job", "name", cfg.Scheduler.Jobs[i].Name, "err", err)
 		}
@@ -214,6 +220,15 @@ func run(args []string) int {
 	slog.Info("fantasy-football-engine running", "mcp_addr", cfg.Server.MCPAddr, "jobs", len(cfg.Scheduler.Jobs))
 
 	return serveAndWait(ctx, mcpServer, sched, metricsServer)
+}
+
+// nameRanking fills in the ranking that a sync.rankings job without a source or
+// market works on. The scheduler can then tell whether two of these jobs do the
+// same work; without them it would let a manual run block the sync of every ranking.
+func nameRanking(job *config.JobConfig) {
+	if job.Step == "sync.rankings" {
+		job.Market, job.Source = ffsync.NormalizeRankingsTarget(job.Market, job.Source)
+	}
 }
 
 // startupFailed logs why startup ended at step and returns the exit code. A
@@ -335,17 +350,14 @@ func registerSteps(
 	// concurrently (bounded) instead of one at a time; each worker logs its
 	// own failure and returns nil so one bad feed can't cancel the rest.
 	sched.RegisterStep("pipeline.fetch", func(ctx context.Context, _ config.JobConfig) error {
-		var g errgroup.Group
-		g.SetLimit(8)
+		urls := make([]string, 0, len(cfg.Sources))
 		for _, src := range cfg.Sources {
-			g.Go(func() error {
-				if _, err := rssFetcher.Fetch(ctx, src.URL, 45); err != nil {
-					slog.Warn("fetch RSS", "url", src.URL, "err", err)
-				}
-				return nil
-			})
+			urls = append(urls, src.URL)
 		}
-		return g.Wait()
+		return fetchFeeds(ctx, urls, func(ctx context.Context, url string) error {
+			_, err := rssFetcher.Fetch(ctx, url, 45)
+			return err
+		})
 	})
 
 	// Pipeline: fetch bodies
@@ -608,6 +620,7 @@ func runTradesBackfill(args []string) int {
 	}
 
 	sleeperClient := sleeper.New(cfg.Sleeper.BaseURL)
+	sleeperClient.SetRateLimiter(sleeper.NewRateLimiter(cfg.Sleeper.RateLimitPerMin))
 	currentWeek := sleeperClient.CurrentWeek(ctx)
 	scan := *weeks
 	if scan <= 0 {
@@ -617,14 +630,12 @@ func runTradesBackfill(args []string) int {
 		sleeperClient.CurrentSeason(ctx), scan, currentWeek)
 
 	result, err := ffsync.NewLeaguemateTradesSyncer(pool, sleeperClient).Sync(ctx, scan)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "trades sync: %v\n", err)
-		return 1
-	}
-	// Sync only logs the requests that failed, so a run that a signal cut short
-	// looks complete to it.
 	if ctx.Err() != nil {
 		fmt.Fprintf(os.Stderr, "trades sync interrupted: %v\n", context.Cause(ctx))
+		return 1
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "trades sync: %v\n", err)
 		return 1
 	}
 	fmt.Fprintf(os.Stdout, "leagues scanned: %d, trades stored: %d\n", result.LeaguesScanned, result.TradesStored)
@@ -637,4 +648,30 @@ func backfillWeeks(currentWeek int) int {
 		return currentWeek
 	}
 	return backfillWeeksFallback
+}
+
+// fetchFeeds runs fetch for every feed, a few at a time. A feed that fails is
+// logged; fetchFeeds returns an error if every feed fails or ctx ends.
+func fetchFeeds(ctx context.Context, urls []string, fetch func(ctx context.Context, url string) error) error {
+	var mu sync.Mutex
+	var outcomes util.BatchErrors
+	var g errgroup.Group
+	g.SetLimit(8)
+	for _, url := range urls {
+		g.Go(func() error {
+			if ctx.Err() != nil {
+				return nil
+			}
+			err := fetch(ctx, url)
+			if err != nil {
+				slog.Warn("fetch RSS", "url", url, "err", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			outcomes.Record(err)
+			return nil
+		})
+	}
+	_ = g.Wait() //nolint:errcheck // the functions return no error; outcomes holds the failures
+	return outcomes.Err(ctx, "fetch feeds")
 }

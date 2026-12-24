@@ -130,6 +130,7 @@ func TestGenerateDossierErrorsAndSuccess(t *testing.T) {
 
 	// Failing LLM must return an error so Assess skips snapshotting and retries next run.
 	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "60") // too long to wait, so the client does not retry
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte("llm unavailable"))
 	}))

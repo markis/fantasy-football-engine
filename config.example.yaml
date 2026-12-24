@@ -33,7 +33,7 @@ llm:
 
 sleeper:
   baseUrl: "https://api.sleeper.app/v1"
-  rateLimitPerMin: 1000
+  rateLimitPerMin: 1000       # spaces out the requests to the Sleeper API; retries are not counted
   graphqlUrl: "https://api.sleeper.app/graphql"
   token: ""                    # GraphQL session token, or the docker secret named by tokenSecret
   tokenSecret: "sleeper-token" # file name under /run/secrets (or FF_SECRETS_DIR); optional
@@ -81,12 +81,14 @@ fantasyPros:
   apiKeySecret: "fantasypros-api"  # file name under /run/secrets (or FF_SECRETS_DIR)
 
 telemetry:
-  oTelEndpoint: "grpc://otel-collector:4317"  # use http:// (port 4318) or grpc:// scheme
+  # http:// or grpc://. An http:// URL without a path gets /v1/traces, /v1/metrics and /v1/logs
+  # added; one with a path is used as it is for all three.
+  oTelEndpoint: "grpc://otel-collector:4317"  # http:// uses port 4318
   protocol: "grpc"                              # "http" or "grpc"
   serviceName: "fantasy-football-engine"
-  metricsAddr: ":3101"        # Prometheus scrape endpoint (optional)
+  metricsAddr: ":3101"        # Prometheus scrape endpoint (optional, works without oTelEndpoint)
   env: "production"
-  sampleRate: 1.0             # trace sampling ratio (0.0–1.0)
+  sampleRate: 1.0             # trace sampling ratio (0.0–1.0); 0 records no traces
 
 scheduler:
   timezone: "America/New_York"   # the zone of every schedule below (ET)

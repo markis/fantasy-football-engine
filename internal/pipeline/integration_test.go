@@ -160,7 +160,10 @@ func TestIntegration_OneBadEmbeddingLosesOnlyItself(t *testing.T) {
 	}
 	vecs := [][]float32{make([]float32, 768), make([]float32, 3), make([]float32, 768)}
 
-	stored := NewEmbedder(pool, nil, 0, 0).storeEmbeddings(t.Context(), chunks, vecs)
+	stored, err := NewEmbedder(pool, nil, 0, 0).storeEmbeddings(t.Context(), chunks, vecs)
+	if err == nil {
+		t.Error("the refused vector was not reported")
+	}
 
 	got := dbtest.Rows[int](t, pool, "SELECT chunk_index FROM news_chunk WHERE embedding IS NOT NULL ORDER BY chunk_index")
 	if stored != 2 || !slices.Equal(got, []int{0, 2}) {

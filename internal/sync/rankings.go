@@ -125,10 +125,10 @@ type RankingsSyncResult struct {
 	Status         string `json:"status"`
 }
 
-// normalizeRankingsTarget ensures an unset source/market pair (e.g. from a
+// NormalizeRankingsTarget ensures an unset source/market pair (e.g. from a
 // manual trigger_pipeline("sync.rankings") call) defaults to Dynasty Daddy
 // market 14 instead of writing KeepTradeCut market 0 under "Dynasty Daddy".
-func normalizeRankingsTarget(market int, source string) (int, string) {
+func NormalizeRankingsTarget(market int, source string) (int, string) {
 	if source == "" {
 		source = defaultRankingsSource
 	}
@@ -140,7 +140,7 @@ func normalizeRankingsTarget(market int, source string) (int, string) {
 
 // Sync fetches Dynasty Daddy rankings and upserts into player_ranking.
 func (s *RankingsSyncer) Sync(ctx context.Context, market int, source string) (*RankingsSyncResult, error) {
-	market, source = normalizeRankingsTarget(market, source)
+	market, source = NormalizeRankingsTarget(market, source)
 	result := &RankingsSyncResult{Market: market, Source: source, Status: "ok"}
 
 	data, err := s.fetchRankingsData(ctx, market)
@@ -174,12 +174,13 @@ func (s *RankingsSyncer) Sync(ctx context.Context, market int, source string) (*
 		result.Matched += sendBatchExec(ctx, s.pool, &batch, "ranking upsert")
 	}
 
-	if removed, err := deleteStaleRankings(ctx, s.pool, source, market, freshIDs); err == nil {
-		result.RemovedStale = removed
+	result.RemovedStale, err = deleteStaleRankings(ctx, s.pool, source, market, freshIDs)
+	if err != nil {
+		return result, err
 	}
 
 	slog.Info("rankings sync complete", "matched", result.Matched, "removed", result.RemovedStale)
-	return result, nil
+	return result, checkStored("store rankings", len(freshIDs), result.Matched)
 }
 
 // fetchRankingsData fetches and decodes the raw Dynasty Daddy rankings
@@ -191,7 +192,7 @@ func (s *RankingsSyncer) fetchRankingsData(ctx context.Context, market int) ([]m
 	if err != nil {
 		return nil, fmt.Errorf("build rankings request: %w", err)
 	}
-	resp, err := s.client.Do(req)
+	resp, err := telemetry.DoWithRetry(s.client, req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch rankings: %w", err)
 	}

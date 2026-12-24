@@ -3,6 +3,7 @@ package sync
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -116,9 +117,13 @@ func TestLeaguemateSyncReportsFailedWrites(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			fakeDB := newFakeLeaguemateDB()
 			fakeDB.failOnSQL = tc.failOnSQL
-			got := runLeaguemateOutcomeSync(t, fakeDB, leaguemateOutcomeRoutes("2026"), 15, "2026")
-			if got != tc.want {
-				t.Errorf("got %+v, want %+v", got, tc.want)
+			server := newMockSleeperServer(t, leaguemateOutcomeRoutes("2026"))
+			got, err := newLeaguemateSyncerWithDB(fakeDB, sleeper.New(server.URL)).Sync(t.Context(), 15, "2026")
+			if !errors.Is(err, errNothingStored) {
+				t.Fatalf("error = %v, want errNothingStored", err)
+			}
+			if *got != tc.want {
+				t.Errorf("got %+v, want %+v", *got, tc.want)
 			}
 			if ids := slices.Sorted(maps.Keys(fakeDB.leagues)); !slices.Equal(ids, tc.wantLeagues) {
 				t.Errorf("got league rows %v, want %v", ids, tc.wantLeagues)

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -16,8 +17,14 @@ import (
 	"ff-engine/internal/util"
 )
 
+// ErrUnavailable means that the server could not be reached or turned the request
+// away, because it is busy or still starting. Unlike other errors, it says nothing
+// about the texts.
+var ErrUnavailable = errors.New("embedding server unavailable")
+
 var (
 	errEmptyEmbedResponse = errors.New("empty embedding response")
+	errEmbedMismatch      = errors.New("embedding response does not match the input")
 	errEmbedHTTP          = errors.New("embedding HTTP error")
 	errEmbedContextSize   = errors.New("embedding input exceeds model context window")
 )
@@ -72,6 +79,7 @@ type embedResponse struct {
 
 // embedEntry is a single embedding result in the /v1/embeddings response.
 type embedEntry struct {
+	Index     *int      `json:"index,omitempty"`
 	Embedding []float32 `json:"embedding"`
 }
 
@@ -84,9 +92,6 @@ func (c *Client) Embed(ctx context.Context, text string) ([]float32, error) {
 	for {
 		vecs, err := c.embedBatch(ctx, []string{text})
 		if err == nil {
-			if len(vecs) == 0 {
-				return nil, errEmptyEmbedResponse
-			}
 			return vecs[0], nil
 		}
 		if !errors.Is(err, errEmbedContextSize) || len(text) <= minEmbedChars {
@@ -151,8 +156,11 @@ func (c *Client) embedBatch(ctx context.Context, texts []string) ([][]float32, e
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := c.client.Do(req)
+	resp, err := telemetry.DoWithRetry(c.client, req)
 	if err != nil {
+		if opErr, ok := errors.AsType[*net.OpError](err); ok && opErr.Op == "dial" {
+			return nil, fmt.Errorf("embed request: %w: %w", ErrUnavailable, err)
+		}
 		return nil, fmt.Errorf("embed request: %w", err)
 	}
 	defer resp.Body.Close()
@@ -168,23 +176,49 @@ func (c *Client) embedBatch(ctx context.Context, texts []string) ([][]float32, e
 		if resp.StatusCode == http.StatusBadRequest && isContextSizeMessage(bodyStr) {
 			return nil, fmt.Errorf("%w (%d): %s", errEmbedContextSize, resp.StatusCode, bodyStr)
 		}
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+			return nil, fmt.Errorf("%w (%d): %s", ErrUnavailable, resp.StatusCode, bodyStr)
+		}
 		return nil, fmt.Errorf("%w (%d): %s", errEmbedHTTP, resp.StatusCode, bodyStr)
 	}
 
 	var result embedResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxEmbedResponseBytes)).Decode(&result); err != nil {
-		return nil, fmt.Errorf("decode embed response: %w", err)
+	if decodeErr := json.NewDecoder(io.LimitReader(resp.Body, maxEmbedResponseBytes)).Decode(&result); decodeErr != nil {
+		return nil, fmt.Errorf("decode embed response: %w", decodeErr)
 	}
 
-	vecs := make([][]float32, len(result.Data))
-	for i, d := range result.Data {
-		vecs[i] = d.Embedding
+	vecs, err := orderVectors(result.Data, len(texts))
+	if err != nil {
+		return nil, err
 	}
-	dim := 0
-	if len(vecs) > 0 {
-		dim = len(vecs[0])
+	slog.Debug("embedded batch", "count", len(vecs), "dim", len(vecs[0]))
+	return vecs, nil
+}
+
+// orderVectors returns the vectors of a response to n inputs in the order of
+// the inputs. An entry without an index belongs to the input at its position. A
+// response that does not have one vector for each input is an error, because
+// callers would store vectors with the wrong text.
+func orderVectors(data []embedEntry, n int) ([][]float32, error) {
+	if len(data) == 0 {
+		return nil, errEmptyEmbedResponse
 	}
-	slog.Debug("embedded batch", "count", len(vecs), "dim", dim)
+	if len(data) != n {
+		return nil, fmt.Errorf("%w: %d vectors for %d inputs", errEmbedMismatch, len(data), n)
+	}
+	vecs := make([][]float32, n)
+	for i, entry := range data {
+		if entry.Index != nil {
+			i = *entry.Index
+		}
+		if i < 0 || i >= n || vecs[i] != nil {
+			return nil, fmt.Errorf("%w: index %d is repeated or out of range", errEmbedMismatch, i)
+		}
+		if len(entry.Embedding) == 0 {
+			return nil, fmt.Errorf("%w: input %d", errEmptyEmbedResponse, i)
+		}
+		vecs[i] = entry.Embedding
+	}
 	return vecs, nil
 }
 

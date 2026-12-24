@@ -128,9 +128,9 @@ func TestNormalizeRankingsTarget(t *testing.T) {
 		{2, "FantasyCalc", 2, "FantasyCalc"},
 	}
 	for _, tc := range cases {
-		m, s := normalizeRankingsTarget(tc.inMarket, tc.inSource)
+		m, s := NormalizeRankingsTarget(tc.inMarket, tc.inSource)
 		if m != tc.wantMarket || s != tc.wantSource {
-			t.Errorf("normalizeRankingsTarget(%d, %q) = (%d, %q), want (%d, %q)",
+			t.Errorf("NormalizeRankingsTarget(%d, %q) = (%d, %q), want (%d, %q)",
 				tc.inMarket, tc.inSource, m, s, tc.wantMarket, tc.wantSource)
 		}
 	}
@@ -233,6 +233,9 @@ func stubJSONServer(t *testing.T, status int, body string, seen **http.Request) 
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if seen != nil {
 			*seen = r
+		}
+		if status != http.StatusOK {
+			w.Header().Set("Retry-After", "60") // too long to wait, so the client does not retry
 		}
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(body))

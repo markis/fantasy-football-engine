@@ -62,6 +62,9 @@ func batchingPointAtJSON(t *testing.T, endpoint *string, body func(r *http.Reque
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		status, text := body(r)
+		if status != http.StatusOK {
+			w.Header().Set("Retry-After", "60") // too long to wait, so the client does not retry
+		}
 		w.WriteHeader(status)
 		_, _ = io.WriteString(w, text)
 	}))

@@ -112,6 +112,39 @@ func TestTriggerStep_RefusesBeforeStarting(t *testing.T) {
 	}
 }
 
+// A caller must not be told that a step was started if nothing runs.
+func TestTriggerStep_RefusesRunningStep(t *testing.T) {
+	s := newRegistrationScheduler(t, "UTC")
+	started, release := make(chan struct{}), make(chan struct{})
+	slow := func(context.Context, config.JobConfig) error {
+		started <- struct{}{}
+		<-release
+		return nil
+	}
+	s.RegisterStep("slow", slow)
+	var scheduled sync.WaitGroup
+	scheduled.Go(func() { s.runJob(t.Context(), &config.JobConfig{Name: "hourly", Step: "slow"}, slow) })
+	<-started
+	if err := s.TriggerStep(t.Context(), "slow", nil); !errors.Is(err, errStepRunning) {
+		t.Errorf("trigger during a scheduled run: got %v, want %v", err, errStepRunning)
+	}
+	release <- struct{}{}
+	scheduled.Wait()
+
+	if err := s.TriggerStep(t.Context(), "slow", nil); err != nil {
+		t.Fatalf("trigger after the scheduled run: %v", err)
+	}
+	<-started
+	if err := s.TriggerStep(t.Context(), "slow", nil); !errors.Is(err, errStepRunning) {
+		t.Errorf("trigger during a triggered run: got %v, want %v", err, errStepRunning)
+	}
+	release <- struct{}{}
+	s.wg.Wait()
+	if len(s.running) != 0 {
+		t.Errorf("%v still counts as running", s.running)
+	}
+}
+
 // TestRunJob_CountsStatus checks the status label of ff.jobs.total, which is
 // what tells a shutdown apart from a failing job on a dashboard.
 func TestRunJob_CountsStatus(t *testing.T) {

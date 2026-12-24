@@ -54,6 +54,7 @@ func newChatStub(t *testing.T, answers map[string]string) *chatStub {
 				return
 			}
 		}
+		w.Header().Set("Retry-After", "60") // too long to wait, so the client does not retry
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	t.Cleanup(server.Close)
@@ -69,6 +70,9 @@ func embedStub(t *testing.T, status int) *embed.Client {
 			Input []string `json:"input"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
+		if status != http.StatusOK {
+			w.Header().Set("Retry-After", "60") // too long to wait, so the client does not retry
+		}
 		w.WriteHeader(status)
 		vectors := make([]string, len(req.Input))
 		for i := range vectors {
@@ -115,8 +119,8 @@ func TestEnrichBatchFlow_FailedUpdateIsNotCounted(t *testing.T) {
 	)
 	chat := newChatStub(t, map[string]string{"Barkley": "YES"})
 	result, err := NewEnricher(pool, chat.client, 0).EnrichBatch(t.Context(), 5)
-	if err != nil || *result != (EnrichResult{Status: "ok"}) {
-		t.Errorf("EnrichBatch() = %+v, %v, want nothing enriched", result, err)
+	if err == nil || *result != (EnrichResult{Status: "ok"}) {
+		t.Errorf("EnrichBatch() = %+v, %v, want an error and nothing enriched", result, err)
 	}
 }
 

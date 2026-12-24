@@ -112,8 +112,17 @@ func (g *StoryGenerator) GenerateBatch(ctx context.Context, limit int) (*StoryRe
 	rows.Close()
 
 	result := &StoryResult{Candidates: len(itemIDs), Status: "ok"}
+	var outcomes util.BatchErrors
 	for _, id := range itemIDs {
+		if ctx.Err() != nil {
+			break
+		}
 		generated, err := g.generateOne(ctx, id)
+		if errors.Is(err, errStoryValidation) {
+			outcomes.Record(nil) // the services work, only this answer is unusable
+		} else {
+			outcomes.Record(err)
+		}
 		if err != nil {
 			slog.Warn("generate story", "id", id, "err", err)
 			result.Errors++
@@ -125,7 +134,7 @@ func (g *StoryGenerator) GenerateBatch(ctx context.Context, limit int) (*StoryRe
 		}
 	}
 	slog.Info("story generation complete", "generated", result.StoriesGenerated, "errors", result.Errors)
-	return result, nil
+	return result, outcomes.Err(ctx, "generate stories")
 }
 
 func (g *StoryGenerator) markStorySkipped(ctx context.Context, itemID uuid.UUID, reason string) {
@@ -153,7 +162,10 @@ func (g *StoryGenerator) generateOne(ctx context.Context, itemID uuid.UUID) (boo
 		return false, nil
 	}
 
-	facts := g.compactFacts(ctx, itemID)
+	facts, err := g.compactFacts(ctx, itemID)
+	if err != nil {
+		return false, err
+	}
 	raw, err := g.llm.ChatWithSystem(ctx, storySystemPrompt, storyUserPrompt(title, summary, bodyExcerpt, facts), 0.3)
 	if err != nil {
 		return false, fmt.Errorf("llm: %w", err)
@@ -194,11 +206,13 @@ func storyUserPrompt(title, summary *string, bodyExcerpt string, facts []string)
 		strings.Join(facts, "\n"))
 }
 
-func (g *StoryGenerator) compactFacts(ctx context.Context, itemID uuid.UUID) []string {
+// compactFacts returns the item's facts as lines for the prompt. A story is
+// written only once, so facts that cannot be read are an error.
+func (g *StoryGenerator) compactFacts(ctx context.Context, itemID uuid.UUID) ([]string, error) {
 	rows, err := g.pool.Query(ctx,
 		"SELECT fact_text FROM fact WHERE news_item_id = $1 ORDER BY extracted_at LIMIT 20", itemID)
 	if err != nil {
-		return []string{"- (no atomic facts extracted)"}
+		return nil, fmt.Errorf("query facts: %w", err)
 	}
 	defer rows.Close()
 
@@ -206,14 +220,17 @@ func (g *StoryGenerator) compactFacts(ctx context.Context, itemID uuid.UUID) []s
 	for rows.Next() {
 		var text string
 		if err := rows.Scan(&text); err != nil {
-			continue
+			return nil, fmt.Errorf("scan fact: %w", err)
 		}
 		facts = append(facts, "- "+truncate(text, maxFactChars))
 	}
-	if len(facts) == 0 {
-		return []string{"- (no atomic facts extracted)"}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate facts: %w", err)
 	}
-	return facts
+	if len(facts) == 0 {
+		return []string{"- (no atomic facts extracted)"}, nil
+	}
+	return facts, nil
 }
 
 func truncate(text string, limit int) string {

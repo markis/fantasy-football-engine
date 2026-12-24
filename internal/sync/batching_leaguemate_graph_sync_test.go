@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -155,8 +156,11 @@ func TestBatchingLeaguemateSyncSurvivesBadLeagueResponses(t *testing.T) {
 			routes[path] = broken
 			client, _ := routes.start(t)
 			wire := newBatchingWireDB(t, func(batchingWireStmt) batchingWireReply { return batchingWireReply{} })
-			if _, err := NewLeaguemateSyncer(wire.pool, client).Sync(context.Background(), 0, batchingGraphSeason); err != nil {
-				t.Fatalf("one bad response ended the sync: %v", err)
+			// Without the own league, there is no leaguemate to go on with.
+			nothingLeft := strings.HasPrefix(path, "/league/1001/")
+			_, err := NewLeaguemateSyncer(wire.pool, client).Sync(context.Background(), 0, batchingGraphSeason)
+			if errors.Is(err, errNothingStored) != nothingLeft || (err != nil) != nothingLeft {
+				t.Fatalf("error = %v, want errNothingStored: %v", err, nothingLeft)
 			}
 			stored := make(map[string]bool)
 			for _, s := range wire.applied("INSERT INTO leaguemate_roster_player") {

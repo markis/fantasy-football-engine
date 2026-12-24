@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -52,6 +53,7 @@ func newFactExtractorFor(t *testing.T, database *writesDB, facts string, onEmbed
 		body, _ := io.ReadAll(r.Body)
 		prompts <- string(body)
 		if facts == "" {
+			w.Header().Set("Retry-After", "60") // too long to wait, so the client does not retry
 			http.Error(w, "overloaded", http.StatusServiceUnavailable)
 			return
 		}
@@ -110,14 +112,14 @@ func TestExtractBatch_CancelBetweenInserts(t *testing.T) {
 	database := newWritesDB(t, rules...)
 	extractor, prompts := newFactExtractorFor(t, database, twoFactsAnswer, nil)
 	result, err := extractor.ExtractBatch(ctx, 5)
-	if err != nil {
-		t.Fatal(err)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled", err)
 	}
 	if n := len(database.received(sqlNewFact, factItemA)); n != 2 {
 		t.Errorf("%d facts of the item stored, want both", n)
 	}
-	if result.Processed != 1 || result.FactsExtracted != 2 || result.Errors != 1 {
-		t.Errorf("result = %+v, want the first item finished and the second failed", *result)
+	if result.Processed != 1 || result.FactsExtracted != 2 || result.Errors != 0 {
+		t.Errorf("result = %+v, want the first item finished and the second not begun", *result)
 	}
 	if n := len(prompts); n != 1 {
 		t.Errorf("%d LLM requests, want none for the item after the cancellation", n-1)
@@ -129,8 +131,8 @@ func TestExtractBatch_CancelBeforeInserts(t *testing.T) {
 	defer cancel()
 	database := newWritesDB(t, factRules([]string{factItemA}, factSourceRow("T", "Full article text.", "NULL"))...)
 	extractor, _ := newFactExtractorFor(t, database, twoFactsAnswer, func(http.ResponseWriter) bool { cancel(); return false })
-	if _, err := extractor.ExtractBatch(ctx, 5); err != nil {
-		t.Fatal(err)
+	if _, err := extractor.ExtractBatch(ctx, 5); !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled", err)
 	}
 	if stored := database.received(sqlNewFact); len(stored) != 0 {
 		t.Errorf("facts stored after the job was canceled: %q", stored)
@@ -139,6 +141,7 @@ func TestExtractBatch_CancelBeforeInserts(t *testing.T) {
 
 func TestExtractBatch_CountsFailures(t *testing.T) {
 	failEmbedding := func(w http.ResponseWriter) bool {
+		w.Header().Set("Retry-After", "60") // too long to wait, so the client does not retry
 		http.Error(w, "down", http.StatusBadGateway)
 		return true
 	}
@@ -156,8 +159,8 @@ func TestExtractBatch_CountsFailures(t *testing.T) {
 			database := newWritesDB(t, factRules([]string{factItemA, factItemB}, tc.source)...)
 			extractor, _ := newFactExtractorFor(t, database, tc.facts, tc.onEmbed)
 			result, err := extractor.ExtractBatch(t.Context(), 5)
-			if err != nil {
-				t.Fatal(err)
+			if err == nil {
+				t.Error("a run without any success was not reported")
 			}
 			if result.Errors != 2 || result.Processed != 0 {
 				t.Errorf("result = %+v, want both items counted as errors", *result)

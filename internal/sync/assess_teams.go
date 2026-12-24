@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 
 	"ff-engine/internal/db"
@@ -48,11 +49,16 @@ func valuationTarget(lf *models.LeagueFormat) (string, int, bool) {
 	return defaultRankingsSource, defaultRankingsMarket, lf.NumQbs >= 2
 }
 
-// Assess runs the team assessment for all of Markis's leagues.
+// Assess runs the team assessment for all of Markis's leagues. A league that
+// fails is logged; Assess returns an error if every league fails or ctx ends.
 func (a *TeamAssessor) Assess(ctx context.Context) (*TeamAssessResult, error) {
 	result := &TeamAssessResult{Status: "ok"}
 
+	var outcomes util.BatchErrors
 	for leagueID, lf := range a.leagues {
+		if ctx.Err() != nil {
+			break
+		}
 		if lf.Type == models.LeagueTypeRedraft {
 			continue // draft-prep mode
 		}
@@ -60,6 +66,7 @@ func (a *TeamAssessor) Assess(ctx context.Context) (*TeamAssessResult, error) {
 		rosters, err := a.sleeper.GetLeagueRosters(ctx, leagueID)
 		if err != nil {
 			slog.Warn("get rosters for assessment", "league", leagueID, "err", err)
+			outcomes.Record(err)
 			continue
 		}
 
@@ -78,7 +85,12 @@ func (a *TeamAssessor) Assess(ctx context.Context) (*TeamAssessResult, error) {
 
 		players := myRoster.Players
 		source, market, useSF := valuationTarget(&lf)
-		valuation := a.valuePlayers(ctx, players, source, market, useSF)
+		valuation, err := a.valuePlayers(ctx, players, source, market, useSF)
+		outcomes.Record(err)
+		if err != nil {
+			slog.Warn("value players", "league", leagueID, "err", err)
+			continue
+		}
 
 		winNow, future := scoreRoster(players, valuation)
 		zone := classifyZone(winNow, future)
@@ -96,7 +108,7 @@ func (a *TeamAssessor) Assess(ctx context.Context) (*TeamAssessResult, error) {
 	}
 
 	slog.Info("team assessment complete", "leagues", result.LeaguesAssessed)
-	return result, nil
+	return result, outcomes.Err(ctx, "assess teams")
 }
 
 type playerValuation struct {
@@ -120,16 +132,18 @@ func scoreRoster(players []string, valuation map[string]*playerValuation) (float
 	return winNow, future
 }
 
+// valuePlayers looks up the values of the given players. It returns an error
+// rather than some of them, because a missing value counts as 0.
 func (a *TeamAssessor) valuePlayers(
 	ctx context.Context,
 	playerIDs []string,
 	source string,
 	market int,
 	useSF bool,
-) map[string]*playerValuation {
+) (map[string]*playerValuation, error) {
 	result := make(map[string]*playerValuation)
 	if len(playerIDs) == 0 {
-		return result
+		return result, nil
 	}
 
 	rows, err := a.pool.Query(ctx, `
@@ -140,8 +154,7 @@ func (a *TeamAssessor) valuePlayers(
 		WHERE p.sleeper_player_id = ANY($3)
 	`, source, market, playerIDs)
 	if err != nil {
-		slog.Warn("value players query", "err", err)
-		return result
+		return nil, fmt.Errorf("query player values: %w", err)
 	}
 	defer rows.Close()
 
@@ -151,7 +164,7 @@ func (a *TeamAssessor) valuePlayers(
 		var age *int
 		var tradeValue, sfTradeValue, redraftValue *int
 		if err := rows.Scan(&pv.sleeperID, &fullName, &position, &age, &tradeValue, &sfTradeValue, &redraftValue); err != nil {
-			continue
+			return nil, fmt.Errorf("scan player value: %w", err)
 		}
 		if fullName != nil {
 			pv.fullName = *fullName
@@ -170,9 +183,9 @@ func (a *TeamAssessor) valuePlayers(
 		result[pv.sleeperID] = &pv
 	}
 	if err := rows.Err(); err != nil {
-		slog.Warn("value players iterate", "err", err)
+		return nil, fmt.Errorf("iterate player values: %w", err)
 	}
-	return result
+	return result, nil
 }
 
 // classifyZone maps a roster's current (winNow) and age-retained (future)
