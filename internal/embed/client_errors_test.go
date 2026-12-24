@@ -70,13 +70,15 @@ func TestEmbedBatch_FailsWhenOneTextCannotBeEmbedded(t *testing.T) {
 	}
 }
 
-func TestEmbedBatch_ReportsFailuresWithoutRetrying(t *testing.T) {
+func TestEmbedBatch_ReportsFailures(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
 		name, body, want string
 		status           int
 	}{
 		{"server error", "down", "(500): down", http.StatusInternalServerError},
+		{"starting", "loading model", "(503): loading model", http.StatusServiceUnavailable},
+		{"busy", "slow down", "(429): slow down", http.StatusTooManyRequests},
 		{"other bad request", "bad model", "(400): bad model", http.StatusBadRequest},
 		{"malformed", "<html>", "decode embed response", http.StatusOK},
 	} {
@@ -85,13 +87,18 @@ func TestEmbedBatch_ReportsFailuresWithoutRetrying(t *testing.T) {
 			requests := 0
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				requests++
+				w.Header().Set("Retry-After", "60") // too long to wait, so the client does not retry
 				w.WriteHeader(tt.status)
 				_, _ = w.Write([]byte(tt.body))
 			}))
 			defer srv.Close()
-			if _, err := New(srv.URL, "m").EmbedBatch(t.Context(), []string{"a", "b"}); err == nil ||
-				!strings.Contains(err.Error(), tt.want) {
+			_, err := New(srv.URL, "m").EmbedBatch(t.Context(), []string{"a", "b"})
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("error = %v, want %q", err, tt.want)
+			}
+			wantUnavailable := tt.status == http.StatusServiceUnavailable || tt.status == http.StatusTooManyRequests
+			if errors.Is(err, ErrUnavailable) != wantUnavailable {
+				t.Errorf("error = %v, want ErrUnavailable: %v", err, wantUnavailable)
 			}
 			if requests != 1 {
 				t.Errorf("%d requests, want 1", requests)
@@ -105,8 +112,12 @@ func TestEmbed_ReportsRequestsThatCannotBeSent(t *testing.T) {
 	closed := httptest.NewServer(http.NotFoundHandler())
 	closed.Close()
 	for url, want := range map[string]string{closed.URL: "embed request", "http://[::1": "create embed request"} {
-		if _, err := New(url, "m").Embed(t.Context(), "text"); err == nil || !strings.Contains(err.Error(), want) {
+		_, err := New(url, "m").Embed(t.Context(), "text")
+		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: error = %v, want %q", url, err, want)
+		}
+		if errors.Is(err, ErrUnavailable) != (url == closed.URL) {
+			t.Errorf("%s: error = %v, want ErrUnavailable only for the server that is down", url, err)
 		}
 	}
 }

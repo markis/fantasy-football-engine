@@ -37,6 +37,9 @@ func TestBodyFetchBatch_RecordsOutcome(t *testing.T) {
 	servePage := func(status int, contentType, page string) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", contentType)
+			if status == http.StatusServiceUnavailable {
+				w.Header().Set("Retry-After", "60") // too long to wait, so the client does not retry
+			}
 			w.WriteHeader(status)
 			_, _ = io.WriteString(w, page)
 		}
@@ -82,8 +85,8 @@ func TestBodyFetchBatch_RecordsOutcome(t *testing.T) {
 			)
 			fetcher := &BodyFetcher{pool: pool, client: newStubSiteClient(t, tc.site)}
 			got, err := fetcher.FetchBatch(t.Context(), 5)
-			if err != nil {
-				t.Fatal(err)
+			if wantErr := strings.HasPrefix(name, "outage") || name == "store fails"; (err != nil) != wantErr {
+				t.Fatalf("error = %v, want one: %v", err, wantErr)
 			}
 			if want := (BodyFetchResult{Checked: 1, Fetched: tc.fetched, Skipped: tc.skipped, Status: "ok"}); *got != want {
 				t.Errorf("result = %+v, want %+v", *got, want)

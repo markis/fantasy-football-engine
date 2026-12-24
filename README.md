@@ -50,6 +50,8 @@ About step 2:
 
 ## MCP tools
 
+The tools that list rows from the database return at most 500 of them.
+
 ### News & stories
 
 - `search_news` — semantic search over news items
@@ -116,6 +118,22 @@ environment, through `${FF_PG_PASSWORD}` in `database.dsn`. The other secrets
 are files in `/run/secrets` (or the directory set in `FF_SECRETS_DIR`), named by
 `llm.apiKeySecret`, `fantasyPros.apiKeySecret` and `sleeper.tokenSecret`. If
 `LLM_API_KEY` is set, it is used instead of the LLM key file.
+
+Only the `${VAR}` form is replaced in `database.dsn`; a bare `$` is part of the
+value.
+
+A job run counts as `error` in the `ff.jobs.total` metric and in its trace when
+everything it tried failed, or when it ran out of time. In a step with several
+stages, such as `pipeline.enrich_embed_dedup_cluster`, one stage in which
+everything failed is enough. An item that fails every time therefore causes an
+`error` whenever its stage has nothing else to do. A run that a shutdown
+interrupts counts as `canceled`.
+
+Single failures are only logged, and the next run tries those items again where
+the job keeps a queue. After a failed check for duplicates, that only happens if
+the item has not been enriched by then. An article that its site refuses, such as
+with a 404, and an unusable story from the model do not count as failures and are
+not tried again.
 
 The daemon syncs all current leagues of the Sleeper account in `sleeper.userId`.
 The default is the author's account, so set your own before the first start: your

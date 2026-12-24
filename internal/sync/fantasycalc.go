@@ -18,6 +18,7 @@ import (
 	"ff-engine/internal/db"
 	"ff-engine/internal/models"
 	"ff-engine/internal/telemetry"
+	"ff-engine/internal/util"
 )
 
 const fcRankingHistorySQL = `
@@ -76,7 +77,8 @@ type FantasyCalcResult struct {
 	RemovedStale int    `json:"removedStale"`
 }
 
-// SyncAll syncs all format combos.
+// SyncAll syncs all format combos. A combo that fails is logged; SyncAll
+// returns an error if every combo fails or ctx ends.
 func (s *FantasyCalcSyncer) SyncAll(ctx context.Context) ([]FantasyCalcResult, error) {
 	// Build sleeper_id -> player.id once — every combo below matches against
 	// the same player table, so there's no need to re-scan it per combo.
@@ -86,15 +88,20 @@ func (s *FantasyCalcSyncer) SyncAll(ctx context.Context) ([]FantasyCalcResult, e
 	}
 
 	var results []FantasyCalcResult
+	var outcomes util.BatchErrors
 	for _, combo := range models.FormatCombos {
+		if ctx.Err() != nil {
+			break
+		}
 		r, err := s.syncCombo(ctx, combo, sid2pid)
+		outcomes.Record(err)
 		if err != nil {
 			slog.Warn("FantasyCalc sync combo", "market", combo.Market, "err", err)
 			continue
 		}
 		results = append(results, *r)
 	}
-	return results, nil
+	return results, outcomes.Err(ctx, "sync FantasyCalc formats")
 }
 
 func (s *FantasyCalcSyncer) playerIDsBySleeperID(ctx context.Context) (map[string]uuid.UUID, error) {
@@ -130,12 +137,13 @@ func (s *FantasyCalcSyncer) syncCombo(
 		result.Matched += flushFantasyCalcBatch(ctx, s.pool, &batch)
 	}
 
-	if removed, err := deleteStaleRankings(ctx, s.pool, source, combo.Market, freshIDs); err == nil {
-		result.RemovedStale = removed
+	result.RemovedStale, err = deleteStaleRankings(ctx, s.pool, source, combo.Market, freshIDs)
+	if err != nil {
+		return result, err
 	}
 
 	slog.Info("FantasyCalc sync complete", "market", combo.Market, "matched", result.Matched)
-	return result, nil
+	return result, checkStored("store FantasyCalc values", len(freshIDs), result.Matched)
 }
 
 // fetchFantasyCalcData fetches and decodes the raw FantasyCalc values payload
@@ -156,7 +164,7 @@ func (s *FantasyCalcSyncer) fetchFantasyCalcData(ctx context.Context, combo mode
 	if err != nil {
 		return nil, fmt.Errorf("build FantasyCalc request: %w", err)
 	}
-	resp, err := s.client.Do(req)
+	resp, err := telemetry.DoWithRetry(s.client, req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch FantasyCalc: %w", err)
 	}

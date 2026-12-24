@@ -65,6 +65,7 @@ func TestGetJSON_Errors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			writeKey(t)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", "60") // too long to wait, so the client does not retry
 				w.WriteHeader(tt.status)
 				_, _ = w.Write([]byte(tt.body))
 			}))
@@ -91,5 +92,26 @@ func TestGetJSON_MissingKeySendsNothing(t *testing.T) {
 	err := GetJSON(t.Context(), srv.Client(), testRequest(srv.URL), new(any))
 	if err == nil || !strings.Contains(err.Error(), "get FP API key") {
 		t.Fatalf("GetJSON() error = %v, want the missing key", err)
+	}
+}
+
+func TestGetJSON_RetriesTransientFailures(t *testing.T) {
+	for status, wantRequests := range map[int]int{http.StatusServiceUnavailable: 2, http.StatusForbidden: 1} {
+		writeKey(t)
+		requests := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests++
+			if requests == 1 {
+				w.Header().Set("Retry-After", "0")
+				w.WriteHeader(status)
+				return
+			}
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		err := GetJSON(t.Context(), srv.Client(), testRequest(srv.URL), new(any))
+		srv.Close()
+		if requests != wantRequests || (err == nil) != (wantRequests == 2) {
+			t.Errorf("%d: %d requests and error %v, want %d requests", status, requests, err, wantRequests)
+		}
 	}
 }

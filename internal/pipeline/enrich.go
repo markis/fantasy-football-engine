@@ -138,13 +138,18 @@ func (e *Enricher) EnrichBatch(ctx context.Context, limit int) (*EnrichResult, e
 
 	result := &EnrichResult{Status: "ok"}
 	var mu sync.Mutex
+	var outcomes util.BatchErrors
 	var g errgroup.Group
 	g.SetLimit(e.maxConcurrency)
 	for _, id := range itemIDs {
 		g.Go(func() error {
+			if ctx.Err() != nil {
+				return nil
+			}
 			relevant, err := e.enrichOne(ctx, id)
 			mu.Lock()
 			defer mu.Unlock()
+			outcomes.Record(err)
 			if err != nil {
 				slog.Warn("enrich item", "id", id, "err", err)
 				return nil
@@ -162,7 +167,7 @@ func (e *Enricher) EnrichBatch(ctx context.Context, limit int) (*EnrichResult, e
 		return nil, fmt.Errorf("enrich batch: %w", err)
 	}
 	slog.Info("enrich batch complete", "enriched", result.Enriched, "relevant", result.FantasyRelevant)
-	return result, nil
+	return result, outcomes.Err(ctx, "enrich items")
 }
 
 func (e *Enricher) enrichOne(ctx context.Context, itemID uuid.UUID) (bool, error) {

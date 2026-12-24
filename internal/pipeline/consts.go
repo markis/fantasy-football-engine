@@ -2,6 +2,7 @@ package pipeline
 
 const (
 	statusError   = "error"
+	statusPartial = "partial" // some items could not be stored
 	statusSkipped = "skipped"
 	statusFetched = "fetched"
 

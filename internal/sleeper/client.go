@@ -61,6 +61,7 @@ const (
 type Client struct {
 	baseURL         string
 	client          *http.Client
+	limiter         *RateLimiter
 	cache           map[string]cacheEntry
 	cacheSeq        uint64
 	invalidationGen uint64
@@ -247,54 +248,37 @@ func (c *Client) decode(path string, raw []byte, target any) error {
 	return nil
 }
 
-// doGet performs an HTTP GET against the Sleeper API with the same
-// retry-with-backoff behavior as get(), but returns the raw response
-// instead of decoding+caching it — used for endpoints too large to cache
-// (StreamPlayerDump's ~16MB player database).
-func (c *Client) doGet(ctx context.Context, path string) (*http.Response, error) {
-	reqURL := c.baseURL + "/" + path
-	var lastErr error
-	for attempt := range 3 {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, http.NoBody)
-		if err != nil {
-			return nil, fmt.Errorf("create request: %w", err)
-		}
-		resp, err := c.client.Do(req)
-		if err != nil {
-			lastErr = err
-			if waitErr := waitBeforeRetry(ctx, attempt); waitErr != nil {
-				return nil, fmt.Errorf("sleeper GET %s: %w", path, waitErr)
-			}
-			continue
-		}
-		if resp.StatusCode != http.StatusOK {
-			body, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
-			if err != nil {
-				body = []byte("(unable to read error body)")
-			}
-			resp.Body.Close()
-			lastErr = fmt.Errorf("%s: %w (%d): %s", path, errSleeperHTTP, resp.StatusCode, string(body))
-			if waitErr := waitBeforeRetry(ctx, attempt); waitErr != nil {
-				return nil, fmt.Errorf("sleeper GET %s: %w", path, waitErr)
-			}
-			continue
-		}
-		return resp, nil
-	}
-	return nil, fmt.Errorf("sleeper GET %s failed after 3 attempts: %w", path, lastErr)
+// SetRateLimiter makes the client wait for l before each request. Call it before
+// the client is used. Retries do not wait for l again, so while requests fail, a
+// limit below 120 per minute can be exceeded.
+func (c *Client) SetRateLimiter(l *RateLimiter) {
+	c.limiter = l
 }
 
-// waitBeforeRetry sits out the backoff that follows a failed attempt. It
-// returns early once ctx is done: a canceled job or request has to fail at
-// once, not sleep through every retry it has left, or the scheduler's Stop
-// waits on it for as long as it has calls to make.
-func waitBeforeRetry(ctx context.Context, attempt int) error {
-	select {
-	case <-ctx.Done():
-		return fmt.Errorf("retry canceled: %w", ctx.Err())
-	case <-time.After(time.Duration(attempt+1) * time.Second):
-		return nil
+// doGet performs an HTTP GET against the Sleeper API, with retries, and returns
+// the raw response instead of decoding+caching it — used for endpoints too
+// large to cache (StreamPlayerDump's ~16MB player database).
+func (c *Client) doGet(ctx context.Context, path string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/"+path, http.NoBody)
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
 	}
+	if waitErr := c.limiter.wait(ctx); waitErr != nil {
+		return nil, fmt.Errorf("sleeper GET %s: %w", path, waitErr)
+	}
+	resp, err := telemetry.DoWithRetry(c.client, req)
+	if err != nil {
+		return nil, fmt.Errorf("sleeper GET %s: %w", path, err)
+	}
+	if resp.StatusCode == http.StatusOK {
+		return resp, nil
+	}
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+	resp.Body.Close()
+	if readErr != nil {
+		body = []byte("(unable to read error body)")
+	}
+	return nil, fmt.Errorf("sleeper GET %s: %w (%d): %s", path, errSleeperHTTP, resp.StatusCode, body)
 }
 
 // nflState mirrors the /state/<sport> payload. Sleeper names these keys in

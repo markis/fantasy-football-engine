@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -14,6 +15,7 @@ import (
 
 	"ff-engine/internal/db"
 	"ff-engine/internal/embed"
+	"ff-engine/internal/util"
 )
 
 const (
@@ -78,6 +80,9 @@ func (e *Embedder) EmbedChunkBatch(ctx context.Context, limit int) (*EmbedResult
 		}
 		items = append(items, it)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate chunks for embedding: %w", err)
+	}
 
 	result := &EmbedResult{Status: "ok", Total: len(items)}
 	if len(items) == 0 {
@@ -91,16 +96,24 @@ func (e *Embedder) EmbedChunkBatch(ctx context.Context, limit int) (*EmbedResult
 	}
 
 	var mu sync.Mutex
+	var outcomes util.BatchErrors
 	var g errgroup.Group
 	g.SetLimit(e.maxConcurrency)
 
 	for chunkSlice := range slices.Chunk(items, batchSize) {
 		g.Go(func() error {
-			embedded, errs := e.embedAndStoreSlice(ctx, chunkSlice)
+			if ctx.Err() != nil {
+				return nil
+			}
+			embedded, err := e.embedAndStoreSlice(ctx, chunkSlice)
 			mu.Lock()
+			defer mu.Unlock()
 			result.Embedded += embedded
-			result.Errors += errs
-			mu.Unlock()
+			result.Errors += len(chunkSlice) - embedded
+			if embedded > 0 {
+				err = nil
+			}
+			outcomes.Record(err)
 			return nil
 		})
 	}
@@ -110,71 +123,91 @@ func (e *Embedder) EmbedChunkBatch(ctx context.Context, limit int) (*EmbedResult
 	}
 
 	slog.Info("chunk embed batch complete", "embedded", result.Embedded, "errors", result.Errors)
-	return result, nil
+	return result, outcomes.Err(ctx, "embed chunks")
 }
 
 // embedAndStoreSlice embeds a slice of chunks and stores the vectors. It
-// returns how many chunks were stored and how many failed.
-func (e *Embedder) embedAndStoreSlice(ctx context.Context, chunkSlice []chunkItem) (int, int) {
-	embedded, vecs := e.embedSlice(ctx, chunkSlice)
-	stored := e.storeEmbeddings(ctx, embedded, vecs)
-	return stored, len(chunkSlice) - stored
+// returns how many chunks were stored and one of the errors if some were not.
+func (e *Embedder) embedAndStoreSlice(ctx context.Context, chunkSlice []chunkItem) (int, error) {
+	embedded, vecs, embedErr := e.embedSlice(ctx, chunkSlice)
+	stored, storeErr := e.storeEmbeddings(ctx, embedded, vecs)
+	if storeErr != nil {
+		return stored, storeErr
+	}
+	return stored, embedErr
 }
 
 // embedSlice embeds chunkSlice in a single EmbedBatch HTTP call. That call
 // fails as a whole, so when it does the chunks are embedded one at a time and a
-// chunk the server cannot embed only loses itself. It returns the chunks that
-// were embedded along with their vectors.
-func (e *Embedder) embedSlice(ctx context.Context, chunkSlice []chunkItem) ([]chunkItem, [][]float32) {
+// chunk the server cannot embed only loses itself; an outage ends this early. It
+// returns the chunks that were embedded along with their vectors, and the last
+// error if some were not.
+func (e *Embedder) embedSlice(ctx context.Context, chunkSlice []chunkItem) ([]chunkItem, [][]float32, error) {
 	texts := make([]string, len(chunkSlice))
 	for i, it := range chunkSlice {
 		texts[i] = it.text
 	}
 
 	vecs, err := e.embedClient.EmbedBatch(ctx, texts)
-	if err == nil && len(vecs) == len(chunkSlice) {
-		return chunkSlice, vecs
+	if err == nil {
+		return chunkSlice, vecs, nil
 	}
-	slog.Warn("embed chunk batch failed; embedding its chunks one at a time",
-		"count", len(chunkSlice), "got", len(vecs), "err", err)
+	slog.Warn("embed chunk batch failed; embedding its chunks one at a time", "count", len(chunkSlice), "err", err)
 
 	embedded := make([]chunkItem, 0, len(chunkSlice))
 	vecs = make([][]float32, 0, len(chunkSlice))
+	var lastErr error
+	// One request that finds the server unavailable can be the fault of its text,
+	// which may crash the server. After two in a row it is an outage, in which the
+	// remaining chunks would each wait for their retries in vain.
+	unavailable := errors.Is(err, embed.ErrUnavailable)
 	for _, it := range chunkSlice {
+		if ctx.Err() != nil {
+			return embedded, vecs, err
+		}
 		vec, embedErr := e.embedClient.Embed(ctx, it.text)
 		if embedErr != nil {
+			lastErr = embedErr
 			slog.Warn("embed chunk error", "id", it.id, "err", embedErr)
+			wasUnavailable := unavailable
+			unavailable = errors.Is(embedErr, embed.ErrUnavailable)
+			if wasUnavailable && unavailable {
+				break
+			}
 			continue
 		}
+		unavailable = false
 		embedded = append(embedded, it)
 		vecs = append(vecs, vec)
 	}
-	return embedded, vecs
+	return embedded, vecs, lastErr
 }
 
 // storeEmbeddings writes the vector of each chunk to Postgres and returns how
-// many were stored. Postgres runs a batch as a single transaction, so when one
+// many were stored, and the last error if some were not. Postgres runs a batch as a single transaction, so when one
 // update fails none is kept, and the updates are run again one at a time.
-func (e *Embedder) storeEmbeddings(ctx context.Context, chunks []chunkItem, vecs [][]float32) int {
+func (e *Embedder) storeEmbeddings(ctx context.Context, chunks []chunkItem, vecs [][]float32) (int, error) {
 	if len(chunks) == 0 {
-		return 0
+		return 0, nil
 	}
 	batch := queueEmbeddings(chunks, vecs)
 	batchErr := e.pool.SendBatch(ctx, batch).Close()
 	if batchErr == nil {
-		return len(chunks)
+		return len(chunks), nil
 	}
 
 	slog.Warn("store chunk embeddings failed; storing them one at a time", "count", len(chunks), "err", batchErr)
 	stored := 0
+	var lastErr error
 	for i, q := range batch.QueuedQueries {
 		if _, err := e.pool.Exec(ctx, q.SQL, q.Arguments...); err != nil {
 			slog.Warn("store chunk embedding", "id", chunks[i].id, "err", err)
+			lastErr = fmt.Errorf("store chunk embedding: %w", err)
 			continue
 		}
 		stored++
 	}
-	return stored
+	return stored, lastErr
 }
 
 // queueEmbeddings queues one update per chunk, where vecs[i] belongs to

@@ -37,6 +37,7 @@ func TestChat_ReportsStatusWhenErrorBodyIsCutOff(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Length", "100")
+		w.Header().Set("Retry-After", "60") // too long to wait, so the client does not retry
 		w.WriteHeader(http.StatusTooManyRequests)
 		_, _ = w.Write([]byte("slow"))
 	}))

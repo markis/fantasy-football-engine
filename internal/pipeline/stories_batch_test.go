@@ -74,8 +74,8 @@ func TestStoryBatch_RecordsOutcome(t *testing.T) {
 			)
 			client, chat := newScriptedLLM(t, func(string) string { return tc.answer })
 			got, err := NewStoryGenerator(pool, client).GenerateBatch(t.Context(), 3)
-			if err != nil {
-				t.Fatal(err)
+			if wantErr := tc.want.Errors > 0 && name != "unusable answer"; (err != nil) != wantErr {
+				t.Fatalf("error = %v, want one: %v", err, wantErr)
 			}
 			tc.want.Candidates, tc.want.Status = 1, "ok"
 			if *got != tc.want {

@@ -6,7 +6,7 @@ import (
 	"github.com/google/uuid"
 )
 
-func TestIsSemanticDup(t *testing.T) {
+func TestSharesHalfOfChunks(t *testing.T) {
 	a, b := uuid.New(), uuid.New()
 	none := []uuid.UUID(nil)
 
@@ -27,8 +27,8 @@ func TestIsSemanticDup(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := isSemanticDup(tt.matches); got != tt.want {
-				t.Errorf("isSemanticDup() = %v, want %v", got, tt.want)
+			if got := sharesHalfOfChunks(tt.matches); got != tt.want {
+				t.Errorf("sharesHalfOfChunks() = %v, want %v", got, tt.want)
 			}
 		})
 	}

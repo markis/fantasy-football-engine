@@ -334,7 +334,7 @@ func TestChat_ReadErrorPropagated(t *testing.T) {
 				return &http.Response{
 					StatusCode: status,
 					Body:       io.NopCloser(errReader{err: errTestConnReset}),
-					Header:     make(http.Header),
+					Header:     http.Header{"Retry-After": {"60"}}, // too long to wait, so the client does not retry
 				}, nil
 			}),
 		}
@@ -352,6 +352,7 @@ func TestChat_ReadErrorPropagated(t *testing.T) {
 func TestChat_ErrorBodyCappedAt64KiB(t *testing.T) {
 	hugeErr := strings.Repeat("E", maxErrorBodyBytes*2)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "60") // too long to wait, so the client does not retry
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte(hugeErr))
 	}))

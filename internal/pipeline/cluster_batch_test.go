@@ -127,8 +127,8 @@ func TestClusterBatch_FailedItemsAreNotCounted(t *testing.T) {
 				onSQL(clusterCreateMatch, scriptedIDs(70)),
 			)
 			got, err := NewClusterer(pool).AssignBatch(t.Context(), 5)
-			if err != nil {
-				t.Fatal(err)
+			if err == nil {
+				t.Error("the failure of the only item was not reported")
 			}
 			if want := (ClusterResult{Status: "ok"}); *got != want {
 				t.Errorf("result = %+v, want %+v", *got, want)
@@ -147,8 +147,8 @@ func TestClusterBatch_FailedJoinDoesNotCreateCluster(t *testing.T) {
 		onSQL(clusterAssignMatch, scriptedFailed),
 	)
 	got, err := NewClusterer(pool).AssignBatch(t.Context(), 5)
-	if err != nil || got.ItemsAssigned != 0 {
-		t.Errorf("got %+v with error %v, want no assigned item", got, err)
+	if err == nil || got.ItemsAssigned != 0 {
+		t.Errorf("got %+v with error %v, want an error and no assigned item", got, err)
 	}
 	script.wantCount(t, 0, clusterCreateMatch)
 }

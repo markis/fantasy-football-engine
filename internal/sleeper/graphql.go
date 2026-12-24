@@ -141,6 +141,7 @@ type GraphQLClient struct {
 	baseURL string
 	token   string
 	client  *http.Client
+	limiter *RateLimiter
 }
 
 // NewGraphQL creates a GraphQL client for the endpoint at baseURL. token is
@@ -154,6 +155,12 @@ func NewGraphQL(baseURL, token string) *GraphQLClient {
 		token:   strings.TrimSpace(token),
 		client:  telemetry.NewHTTPClient(30 * time.Second),
 	}
+}
+
+// SetRateLimiter makes the client wait for l before each request. Call it before
+// the client is used.
+func (c *GraphQLClient) SetRateLimiter(l *RateLimiter) {
+	c.limiter = l
 }
 
 // Authorized reports whether a session token is configured. The
@@ -546,7 +553,8 @@ func collectList[T any](
 }
 
 // post sends one GraphQL operation and returns the 200 response. The caller
-// closes the body.
+// closes the body. A failed operation is not repeated: a mutation may have been
+// carried out all the same, and a roster move must not be sent twice.
 func (c *GraphQLClient) post(ctx context.Context, doc string, vars any) (*http.Response, error) {
 	payload, err := json.Marshal(graphqlRequest{Query: doc, Variables: vars})
 	if err != nil {
@@ -561,6 +569,9 @@ func (c *GraphQLClient) post(ctx context.Context, doc string, vars any) (*http.R
 	req.Header.Set("User-Agent", graphqlUserAgent)
 	if c.token != "" {
 		req.Header.Set("Authorization", c.token)
+	}
+	if waitErr := c.limiter.wait(ctx); waitErr != nil {
+		return nil, fmt.Errorf("sleeper graphql request: %w", waitErr)
 	}
 	resp, err := c.client.Do(req)
 	if err != nil {

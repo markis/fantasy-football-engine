@@ -121,17 +121,18 @@ func newFakeService(t *testing.T, reply func(sql string) fakeResult) *Service {
 		sleeper.New(newStubServer(t, `[{"roster_id":1,"owner_id":"me","players":["4046"]}]`)))
 }
 
-// listQueries are the calls that return the rows of one statement as a list.
-func listQueries(ctx context.Context, svc *Service) map[string]func() (any, error) {
+// listQueries are the calls that return the rows of one statement as a list,
+// most of them up to limit.
+func listQueries(ctx context.Context, svc *Service, limit int) map[string]func() (any, error) {
 	return map[string]func() (any, error){
-		"SearchNews":           func() (any, error) { return svc.SearchNews(ctx, "q", 5, nil, false) },
-		"GetStories":           func() (any, error) { return svc.GetStories(ctx, 24, 5) },
-		"SearchFacts":          func() (any, error) { return svc.SearchFacts(ctx, "q", 5) },
-		"GetRecentNews":        func() (any, error) { return svc.GetRecentNews(ctx, 5, false) },
-		"SearchPlayers":        func() (any, error) { return svc.SearchPlayers(ctx, "allen", nil, 5) },
-		"GetRankings":          func() (any, error) { return svc.GetRankings(ctx, nil, 5, srcDynastyDaddy, 14, false) },
-		"GetFreeAgents":        func() (any, error) { return svc.GetFreeAgents(ctx, "1", nil, 5, false) },
-		"PlayerTradeValue":     func() (any, error) { return svc.PlayerTradeValue(ctx, "4046", 5) },
+		"SearchNews":           func() (any, error) { return svc.SearchNews(ctx, "q", limit, nil, false) },
+		"GetStories":           func() (any, error) { return svc.GetStories(ctx, 24, limit) },
+		"SearchFacts":          func() (any, error) { return svc.SearchFacts(ctx, "q", limit) },
+		"GetRecentNews":        func() (any, error) { return svc.GetRecentNews(ctx, limit, false) },
+		"SearchPlayers":        func() (any, error) { return svc.SearchPlayers(ctx, "allen", nil, limit) },
+		"GetRankings":          func() (any, error) { return svc.GetRankings(ctx, nil, limit, srcDynastyDaddy, 14, false) },
+		"GetFreeAgents":        func() (any, error) { return svc.GetFreeAgents(ctx, "1", nil, limit, false) },
+		"PlayerTradeValue":     func() (any, error) { return svc.PlayerTradeValue(ctx, "4046", limit) },
 		"fetchManagerLeagues":  func() (any, error) { return svc.fetchManagerLeagues(ctx, "1") },
 		"fetchMostHeldPlayers": func() (any, error) { return svc.fetchMostHeldPlayers(ctx, "1") },
 	}
@@ -142,7 +143,7 @@ func listQueries(ctx context.Context, svc *Service) map[string]func() (any, erro
 func TestQueriesReportFailedStatements(t *testing.T) {
 	ctx := t.Context()
 	svc := newFakeService(t, func(string) fakeResult { return fakeResult{fails: true} })
-	calls := listQueries(ctx, svc)
+	calls := listQueries(ctx, svc, 5)
 	calls["GetPlayer"] = func() (any, error) { return svc.GetPlayer(ctx, "4046") }
 	calls["EvaluateTrade"] = func() (any, error) { return svc.EvaluateTrade(ctx, []string{"a"}, []string{"b"}, "", false) }
 	calls["EvaluateRoster"] = func() (any, error) { return svc.EvaluateRoster(ctx, "1", "me", false) }
@@ -160,10 +161,34 @@ func TestQueriesReportFailedStatements(t *testing.T) {
 	}
 }
 
+// A tool call must not be able to load whole tables into memory.
+func TestQueriesCapTheLimit(t *testing.T) {
+	statements := make(chan string, 10)
+	svc := newFakeService(t, func(sql string) fakeResult {
+		statements <- strings.Join(strings.Fields(sql), " ")
+		return fakeResult{}
+	})
+	for name, call := range listQueries(t.Context(), svc, 1_000_000) {
+		if strings.HasPrefix(name, "fetch") {
+			continue // these take no limit
+		}
+		t.Run(name, func(t *testing.T) {
+			if _, err := call(); err != nil {
+				t.Fatal(err)
+			}
+			for len(statements) > 0 {
+				if sql := <-statements; !strings.HasSuffix(sql, "LIMIT '500'") && !strings.Contains(sql, "LIMIT '500' ") {
+					t.Errorf("the limit is not capped at 500: %s", sql)
+				}
+			}
+		})
+	}
+}
+
 // A list without matches is [] in JSON: null reads as "unknown".
 func TestQueriesWithoutRowsReturnEmptyLists(t *testing.T) {
 	svc := newFakeService(t, func(string) fakeResult { return fakeResult{} })
-	for name, call := range listQueries(t.Context(), svc) {
+	for name, call := range listQueries(t.Context(), svc, 5) {
 		t.Run(name, func(t *testing.T) {
 			got, err := call()
 			if err != nil {

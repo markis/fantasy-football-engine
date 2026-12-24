@@ -119,7 +119,7 @@ func (d *wireDB) find(sql string) (wireStmt, bool) {
 		}
 	}
 	switch sql {
-	case "begin", "commit", "rollback":
+	case "begin", "commit", "rollback", "-- ping": // pgxpool pings a connection that was idle for a second
 		return wireStmt{}, true
 	}
 	d.mu.Lock()
