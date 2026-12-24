@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // errEchoFailure is the echo tool's static failure sentinel.
@@ -864,5 +866,286 @@ func TestWriteJSONRPCResultAndError(t *testing.T) {
 	rpcErr, _ := resp["error"].(map[string]any)
 	if rpcErr["code"] != any(float64(-32700)) || rpcErr["message"] != "parse error" {
 		t.Fatalf("error envelope wrong: %v", rpcErr)
+	}
+}
+
+func TestServerServeAndShutdown(t *testing.T) {
+	s := newTestServer(t)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := ln.Addr().String()
+
+	serveErr := make(chan error, 1)
+	go func() {
+		serveErr <- s.Serve(ln)
+	}()
+
+	// Verify the server is serving requests.
+	resp, err := http.Get("http://" + addr + "/healthz")
+	if err != nil {
+		t.Fatalf("GET /healthz: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /healthz status = %d, want 200", resp.StatusCode)
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+
+	select {
+	case err := <-serveErr:
+		if err != nil {
+			t.Fatalf("Serve returned error on clean shutdown: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve did not exit after Shutdown")
+	}
+}
+
+// waitHealthy returns once the server at addr answers requests.
+func waitHealthy(t *testing.T, addr string) {
+	t.Helper()
+	client := &http.Client{Timeout: 2 * time.Second}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		resp, err := client.Get("http://" + addr + "/healthz")
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("GET /healthz status = %d, want 200", resp.StatusCode)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("server did not come up: %v", err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestServerStartAndShutdown(t *testing.T) {
+	// Start binds the address itself, so pick a free port for it first.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+
+	s := New(addr, nil)
+	startErr := make(chan error, 1)
+	go func() {
+		startErr <- s.Start()
+	}()
+	waitHealthy(t, addr)
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+
+	select {
+	case err := <-startErr:
+		if err != nil {
+			t.Fatalf("Start returned error on clean shutdown: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Start did not exit after Shutdown")
+	}
+}
+
+func TestServerShutdownStopsEveryListener(t *testing.T) {
+	s := New("127.0.0.1:0", nil)
+	serveErr := make(chan error, 2)
+	for range 2 {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen: %v", err)
+		}
+		go func() { serveErr <- s.Serve(ln) }()
+		waitHealthy(t, ln.Addr().String())
+	}
+
+	if err := s.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	for range 2 {
+		select {
+		case err := <-serveErr:
+			if err != nil {
+				t.Errorf("Serve: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("a listener is still being served after Shutdown")
+		}
+	}
+}
+
+func TestServerStartBindFailure(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	s := New(ln.Addr().String(), nil)
+	if err := s.Start(); err == nil {
+		t.Fatal("expected bind error when address is already in use, got nil")
+	}
+}
+
+func TestServerShutdownBeforeStart(t *testing.T) {
+	s := New("127.0.0.1:0", nil)
+
+	if err := s.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown before Start: %v", err)
+	}
+	if err := s.Start(); err != nil {
+		t.Fatalf("Start after Shutdown: %v", err)
+	}
+}
+
+func TestServerShutdownDrainsInFlightRequest(t *testing.T) {
+	s := newTestServer(t)
+	inHandler := make(chan struct{})
+	releaseHandler := make(chan struct{})
+	s.registerTool(Tool{
+		Name:        "slow",
+		Description: "blocks until released",
+		InputSchema: map[string]any{schemaType: schemaTypeObject},
+		Handler: func(_ context.Context, _ map[string]any) (any, error) {
+			close(inHandler)
+			<-releaseHandler
+			return map[string]any{"done": true}, nil
+		},
+	})
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := ln.Addr().String()
+
+	serveErr := make(chan error, 1)
+	go func() {
+		serveErr <- s.Serve(ln)
+	}()
+
+	reqDone := make(chan error, 1)
+	go func() {
+		resp, postErr := http.Post(
+			"http://"+addr+"/mcp",
+			contentTypeJSON,
+			strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"slow","arguments":{}}}`),
+		)
+		if postErr != nil {
+			reqDone <- postErr
+			return
+		}
+		resp.Body.Close()
+		reqDone <- nil
+	}()
+
+	<-inHandler
+
+	shutdownDone := make(chan error, 1)
+	go func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		shutdownDone <- s.Shutdown(shutdownCtx)
+	}()
+
+	// Shutdown must wait while the request is in flight.
+	select {
+	case err := <-shutdownDone:
+		t.Fatalf("Shutdown returned before in-flight request finished: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(releaseHandler)
+
+	if err := <-reqDone; err != nil {
+		t.Fatalf("in-flight request failed: %v", err)
+	}
+	if err := <-shutdownDone; err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if err := <-serveErr; err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+}
+
+// TestServerShutdownTimeoutAbortsRequests covers the drain that runs out of
+// time. A request that is still running must lose its context, or it keeps its
+// database connection and blocks the pool.Close that follows, and its client
+// must be cut off. The padding leaves part of the body unread, in which case
+// net/http doesn't notice the closed connection and cancels nothing itself.
+func TestServerShutdownTimeoutAbortsRequests(t *testing.T) {
+	s := newTestServer(t)
+	inHandler := make(chan struct{})
+	canceled := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	s.registerTool(Tool{
+		Name:        "stuck",
+		Description: "blocks until released",
+		InputSchema: map[string]any{schemaType: schemaTypeObject},
+		Handler: func(ctx context.Context, _ map[string]any) (any, error) {
+			close(inHandler)
+			select {
+			case <-ctx.Done():
+				close(canceled)
+			case <-release:
+			}
+			<-release
+			return map[string]any{}, nil
+		},
+	})
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- s.Serve(ln) }()
+	clientErr := make(chan error, 1)
+	go func() {
+		body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"stuck","arguments":{}}}` + strings.Repeat(" ", 64<<10)
+		resp, postErr := http.Post("http://"+ln.Addr().String()+"/mcp", contentTypeJSON, strings.NewReader(body))
+		if postErr == nil {
+			resp.Body.Close()
+		}
+		clientErr <- postErr
+	}()
+	<-inHandler
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := s.Shutdown(shutdownCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Shutdown = %v, want context.DeadlineExceeded", err)
+	}
+	if err := <-serveErr; err != nil {
+		t.Errorf("Serve: %v", err)
+	}
+	select {
+	case <-canceled:
+	case <-time.After(5 * time.Second):
+		t.Error("request context still live after the drain timed out")
+	}
+	select {
+	case err := <-clientErr:
+		if err == nil {
+			t.Error("client got a response from a request that never finished")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("client connection still open after the drain timed out")
 	}
 }
