@@ -25,6 +25,10 @@ var errFPNewsHTTP = errors.New("FP news HTTP error")
 // the error message — error paths must not become unbounded allocations.
 const maxErrorBodyBytes = 64 << 10 // 64 KiB
 
+// maxFPNewsResponseBytes caps how much of a 200 OK FantasyPros news JSON
+// response body is decoded into memory. It is a var so tests can lower it.
+var maxFPNewsResponseBytes int64 = 16 << 20 // 16 MiB
+
 // FPNewsFetcher fetches FantasyPros player news via API.
 type FPNewsFetcher struct {
 	pool   *db.Pool
@@ -41,10 +45,10 @@ func NewFPNewsFetcher(pool *db.Pool, cfg *config.Config) *FPNewsFetcher {
 	}
 }
 
-const (
-	fpNewsURL        = "https://api.fantasypros.com/public/v2/json/nfl/news"
-	fpNewsSourceName = "FantasyPros Player News"
-)
+const fpNewsSourceName = "FantasyPros Player News"
+
+// fpNewsURL is a var (not a const) so tests can point it at a stub server.
+var fpNewsURL = "https://api.fantasypros.com/public/v2/json/nfl/news"
 
 // FPNewsResult is the result of a FantasyPros news fetch.
 type FPNewsResult struct {
@@ -89,7 +93,7 @@ func (f *FPNewsFetcher) Fetch(ctx context.Context) (*FPNewsResult, error) {
 		Injuries []map[string]any `json:"injuries"`
 		News     []map[string]any `json:"news"`
 	}
-	if decodeErr := json.NewDecoder(resp.Body).Decode(&apiResp); decodeErr != nil {
+	if decodeErr := json.NewDecoder(io.LimitReader(resp.Body, maxFPNewsResponseBytes)).Decode(&apiResp); decodeErr != nil {
 		return nil, fmt.Errorf("decode FP news: %w", decodeErr)
 	}
 

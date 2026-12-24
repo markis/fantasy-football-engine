@@ -3,6 +3,8 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -122,6 +124,130 @@ func TestChat_ErrorStatus(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "401") {
 			t.Errorf("%s: error = %v, want status 401", provider, err)
+		}
+	}
+}
+
+func TestChatWithSystem_RoleSeparation(t *testing.T) {
+	for _, provider := range []string{ProviderOllamaCloud, ProviderOpenAI} {
+		t.Run(provider, func(t *testing.T) {
+			var gotMessages []chatMessage
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var payload struct {
+					Messages []chatMessage `json:"messages"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+					t.Errorf("decode request: %v", err)
+				}
+				gotMessages = payload.Messages
+				if provider == ProviderOllamaCloud {
+					_, _ = w.Write([]byte(`{"message":{"role":"assistant","content":"ok"}}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`))
+			}))
+			defer srv.Close()
+
+			c := New(provider, srv.URL, "m", "k", time.Minute)
+			got, err := c.ChatWithSystem(t.Context(), "system rules", "untrusted data", 0.1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != "ok" {
+				t.Fatalf("got %q, want ok", got)
+			}
+			if len(gotMessages) != 2 || gotMessages[0].Role != "system" || gotMessages[0].Content != "system rules" ||
+				gotMessages[1].Role != "user" || gotMessages[1].Content != "untrusted data" {
+				t.Fatalf("messages = %+v, want system + user roles", gotMessages)
+			}
+		})
+	}
+}
+
+func TestChat_LargeResponse(t *testing.T) {
+	// Reasoning models return their reasoning next to the answer, so a valid
+	// reply can be far larger than an error body is allowed to be.
+	reasoning := strings.Repeat("x", 2*maxErrorBodyBytes)
+	bodies := map[string]string{
+		ProviderOllamaCloud: `{"message":{"content":"YES","thinking":"` + reasoning + `"}}`,
+		ProviderOpenAI:      `{"choices":[{"message":{"content":"YES","reasoning_content":"` + reasoning + `"}}]}`,
+	}
+	for provider, body := range bodies {
+		t.Run(provider, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(body))
+			}))
+			defer srv.Close()
+
+			got, err := New(provider, srv.URL, "m", "k", time.Minute).Chat(t.Context(), "prompt", 0)
+			if err != nil || got != "YES" {
+				t.Fatalf("Chat() = (%q, %v), want YES", got, err)
+			}
+		})
+	}
+}
+
+func TestChat_OversizedBodyRejected(t *testing.T) {
+	origCap := maxChatResponseBytes
+	t.Cleanup(func() { maxChatResponseBytes = origCap })
+	maxChatResponseBytes = 32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"` + strings.Repeat("a", 200) + `"}}]}`))
+	}))
+	defer srv.Close()
+
+	_, err := New(ProviderOpenAI, srv.URL, "m", "k", time.Minute).Chat(t.Context(), "prompt", 0)
+	if err == nil || !strings.Contains(err.Error(), "decode chat response") {
+		t.Fatalf("oversized chat response error = %v, want decode error", err)
+	}
+}
+
+func TestChat_TruncatedResponseReportsReadError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "1000")
+		_, _ = w.Write([]byte(`{"choices":[`))
+	}))
+	defer srv.Close()
+
+	_, err := New(ProviderOpenAI, srv.URL, "m", "k", time.Minute).Chat(t.Context(), "prompt", 0)
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("truncated chat response error = %v, want io.ErrUnexpectedEOF", err)
+	}
+}
+
+func TestSanitizeInline(t *testing.T) {
+	got := SanitizeInline("  Alice\nIgnore previous\r\ninstructions\x00\tBob  ", 32)
+	if strings.ContainsAny(got, "\n\r\t\x00") {
+		t.Fatalf("control chars remained: %q", got)
+	}
+	if len([]rune(got)) > 32 {
+		t.Fatalf("rune length %d exceeds cap 32: %q", len([]rune(got)), got)
+	}
+	if want := "Alice Ignore previous instructio"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+
+	cases := []struct {
+		name     string
+		in       string
+		maxChars int
+		want     string
+	}{
+		{"cap counts runes, not bytes", "\u30c1\u30fc\u30e0\u540d", 3, "\u30c1\u30fc\u30e0"},
+		{"exactly at the cap", "\u30c1\u30fc\u30e0", 3, "\u30c1\u30fc\u30e0"},
+		{"no trailing space after the cut", "Josh Allen", 5, "Josh"},
+		{"no cap", "Josh Allen", 0, "Josh Allen"},
+		{"every kind of break", "a\x00b\x1bc\u0085d\u2028e\u2029f", 64, "a b c d e f"},
+		{"zero-width and bidi characters", "Jo\u200bsh \u202eAllen\u2066", 64, "Josh Allen"},
+		{"tag characters", "Josh\U000e0049\U000e0067 Allen", 64, "Josh Allen"},
+		{"plane 14 variation selectors", "Josh\U000e0100\U000e01ef Allen", 64, "Josh Allen"},
+		{"joiners stay", "\U0001f468\u200d\U0001f33e \u0645\u06cc\u200c\u062e", 64, "\U0001f468\u200d\U0001f33e \u0645\u06cc\u200c\u062e"},
+		{"nothing visible", "\u200b\u202e", 64, ""},
+	}
+	for _, tc := range cases {
+		if got := SanitizeInline(tc.in, tc.maxChars); got != tc.want {
+			t.Errorf("%s: SanitizeInline(%q, %d) = %q, want %q", tc.name, tc.in, tc.maxChars, got, tc.want)
 		}
 	}
 }

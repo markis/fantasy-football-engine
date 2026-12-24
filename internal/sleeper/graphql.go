@@ -50,6 +50,10 @@ var (
 	// ErrGraphQLNoSeason is returned by SportInfo when the sport is between
 	// seasons and has no current state.
 	ErrGraphQLNoSeason = errors.New("sleeper graphql: no current season for sport")
+
+	// maxGraphQLResponseBytes caps how much of a 200 OK GraphQL response body
+	// is read. It is a var so tests can lower it without large allocations.
+	maxGraphQLResponseBytes int64 = 32 << 20 // 32 MiB
 )
 
 const (
@@ -482,7 +486,7 @@ func (c *GraphQLClient) runList(
 		return err
 	}
 	defer resp.Body.Close()
-	gerrs, err := decodeDataField(resp.Body, alias, rowLimit, fn)
+	gerrs, err := decodeDataField(io.LimitReader(resp.Body, maxGraphQLResponseBytes), alias, rowLimit, fn)
 	if err != nil {
 		return err
 	}
@@ -501,7 +505,7 @@ func (c *GraphQLClient) runObject(ctx context.Context, doc string, vars any, ali
 		Data   map[string]json.RawMessage `json:"data"`
 		Errors []GraphQLError             `json:"errors"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxGraphQLResponseBytes)).Decode(&envelope); err != nil {
 		return fmt.Errorf("%w: %w", errGraphQLDecode, err)
 	}
 	if len(envelope.Errors) > 0 {

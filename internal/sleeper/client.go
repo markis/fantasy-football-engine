@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,9 +18,19 @@ import (
 	"ff-engine/internal/telemetry"
 )
 
-var errSleeperHTTP = errors.New("sleeper HTTP error")
+var (
+	errSleeperHTTP        = errors.New("sleeper HTTP error")
+	errPlayerDumpShape    = errors.New("player dump: unexpected top-level JSON shape")
+	errInvalidPathSegment = errors.New("sleeper: invalid URL path segment")
+	errInvalidTrendType   = errors.New("sleeper: invalid trend type")
 
-var errPlayerDumpShape = errors.New("player dump: unexpected top-level JSON shape")
+	// maxJSONResponseBytes caps 200 OK JSON responses decoded via get().
+	// It is a var so tests can lower it without allocating tens of MiB.
+	maxJSONResponseBytes int64 = 16 << 20 // 16 MiB
+
+	// maxPlayerDumpBytes caps the streaming /players/nfl response (~16-25 MiB).
+	maxPlayerDumpBytes int64 = 64 << 20 // 64 MiB
+)
 
 // maxErrorBodyBytes caps how much of a non-200 response body is read for
 // the error message — error paths must not become unbounded allocations.
@@ -87,7 +98,7 @@ func (c *Client) get(ctx context.Context, path string, target any) error {
 	}
 	defer resp.Body.Close()
 
-	if decodeErr := json.NewDecoder(resp.Body).Decode(target); decodeErr != nil {
+	if decodeErr := json.NewDecoder(io.LimitReader(resp.Body, maxJSONResponseBytes)).Decode(target); decodeErr != nil {
 		return fmt.Errorf("decode sleeper response %s: %w", path, decodeErr)
 	}
 	// Cache the result (re-marshal for storage)
@@ -131,10 +142,10 @@ func (c *Client) sweepExpiredLocked() {
 // instead of decoding+caching it — used for endpoints too large to cache
 // (StreamPlayerDump's ~16MB player database).
 func (c *Client) doGet(ctx context.Context, path string) (*http.Response, error) {
-	url := c.baseURL + "/" + path
+	reqURL := c.baseURL + "/" + path
 	var lastErr error
 	for attempt := range 3 {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, http.NoBody)
 		if err != nil {
 			return nil, fmt.Errorf("create request: %w", err)
 		}
@@ -184,10 +195,27 @@ func (c *Client) GetNFLState(ctx context.Context) (*models.NFLState, error) {
 	}, nil
 }
 
+// sanitizePathSegment validates and URL-escapes a single Sleeper API path
+// segment. Empty values, dot-segments ("." / ".."), path separators, query
+// or fragment delimiters, and control characters are rejected so callers
+// cannot traverse into unrelated endpoints (e.g. "../players/nfl").
+func sanitizePathSegment(name, value string) (string, error) {
+	if value == "" || value == "." || value == ".." ||
+		strings.Contains(value, "..") ||
+		strings.ContainsAny(value, "/\\?#\r\n\x00") {
+		return "", fmt.Errorf("%w: %s", errInvalidPathSegment, name)
+	}
+	return url.PathEscape(value), nil
+}
+
 // GetUserInfo returns user info by username or user ID.
 func (c *Client) GetUserInfo(ctx context.Context, usernameOrID string) (User, error) {
+	seg, err := sanitizePathSegment("username_or_user_id", usernameOrID)
+	if err != nil {
+		return User{}, err
+	}
 	var u User
-	if err := c.get(ctx, "user/"+usernameOrID, &u); err != nil {
+	if err := c.get(ctx, "user/"+seg, &u); err != nil {
 		return User{}, err
 	}
 	return u, nil
@@ -195,8 +223,16 @@ func (c *Client) GetUserInfo(ctx context.Context, usernameOrID string) (User, er
 
 // GetUserLeagues returns a user's leagues for a season.
 func (c *Client) GetUserLeagues(ctx context.Context, userID, season string) ([]League, error) {
+	uidSeg, err := sanitizePathSegment("user_id", userID)
+	if err != nil {
+		return nil, err
+	}
+	seasonSeg, err := sanitizePathSegment("season", season)
+	if err != nil {
+		return nil, err
+	}
 	var leagues []League
-	if err := c.get(ctx, fmt.Sprintf("user/%s/leagues/nfl/%s", userID, season), &leagues); err != nil {
+	if err := c.get(ctx, fmt.Sprintf("user/%s/leagues/nfl/%s", uidSeg, seasonSeg), &leagues); err != nil {
 		return nil, err
 	}
 	return leagues, nil
@@ -204,8 +240,12 @@ func (c *Client) GetUserLeagues(ctx context.Context, userID, season string) ([]L
 
 // GetLeagueInfo returns league info.
 func (c *Client) GetLeagueInfo(ctx context.Context, leagueID string) (League, error) {
+	seg, err := sanitizePathSegment("league_id", leagueID)
+	if err != nil {
+		return League{}, err
+	}
 	var lg League
-	if err := c.get(ctx, "league/"+leagueID, &lg); err != nil {
+	if err := c.get(ctx, "league/"+seg, &lg); err != nil {
 		return League{}, err
 	}
 	return lg, nil
@@ -213,8 +253,12 @@ func (c *Client) GetLeagueInfo(ctx context.Context, leagueID string) (League, er
 
 // GetLeagueRosters returns rosters for a league.
 func (c *Client) GetLeagueRosters(ctx context.Context, leagueID string) ([]Roster, error) {
+	seg, err := sanitizePathSegment("league_id", leagueID)
+	if err != nil {
+		return nil, err
+	}
 	var rosters []Roster
-	if err := c.get(ctx, "league/"+leagueID+"/rosters", &rosters); err != nil {
+	if err := c.get(ctx, "league/"+seg+"/rosters", &rosters); err != nil {
 		return nil, err
 	}
 	return rosters, nil
@@ -222,8 +266,12 @@ func (c *Client) GetLeagueRosters(ctx context.Context, leagueID string) ([]Roste
 
 // GetLeagueUsers returns users/managers for a league.
 func (c *Client) GetLeagueUsers(ctx context.Context, leagueID string) ([]User, error) {
+	seg, err := sanitizePathSegment("league_id", leagueID)
+	if err != nil {
+		return nil, err
+	}
 	var users []User
-	if err := c.get(ctx, "league/"+leagueID+"/users", &users); err != nil {
+	if err := c.get(ctx, "league/"+seg+"/users", &users); err != nil {
 		return nil, err
 	}
 	return users, nil
@@ -231,8 +279,12 @@ func (c *Client) GetLeagueUsers(ctx context.Context, leagueID string) ([]User, e
 
 // GetLeagueMatchups returns matchups for a league/week.
 func (c *Client) GetLeagueMatchups(ctx context.Context, leagueID string, week int) ([]Matchup, error) {
+	seg, err := sanitizePathSegment("league_id", leagueID)
+	if err != nil {
+		return nil, err
+	}
 	var matchups []Matchup
-	if err := c.get(ctx, fmt.Sprintf("league/%s/matchups/%d", leagueID, week), &matchups); err != nil {
+	if err := c.get(ctx, fmt.Sprintf("league/%s/matchups/%d", seg, week), &matchups); err != nil {
 		return nil, err
 	}
 	return matchups, nil
@@ -240,8 +292,12 @@ func (c *Client) GetLeagueMatchups(ctx context.Context, leagueID string, week in
 
 // GetLeagueTransactions returns transactions for a league/week.
 func (c *Client) GetLeagueTransactions(ctx context.Context, leagueID string, week int) ([]Transaction, error) {
+	seg, err := sanitizePathSegment("league_id", leagueID)
+	if err != nil {
+		return nil, err
+	}
 	var txns []Transaction
-	if err := c.get(ctx, fmt.Sprintf("league/%s/transactions/%d", leagueID, week), &txns); err != nil {
+	if err := c.get(ctx, fmt.Sprintf("league/%s/transactions/%d", seg, week), &txns); err != nil {
 		return nil, err
 	}
 	return txns, nil
@@ -249,8 +305,12 @@ func (c *Client) GetLeagueTransactions(ctx context.Context, leagueID string, wee
 
 // GetLeagueDrafts returns drafts for a league.
 func (c *Client) GetLeagueDrafts(ctx context.Context, leagueID string) ([]Draft, error) {
+	seg, err := sanitizePathSegment("league_id", leagueID)
+	if err != nil {
+		return nil, err
+	}
 	var drafts []Draft
-	if err := c.get(ctx, "league/"+leagueID+"/drafts", &drafts); err != nil {
+	if err := c.get(ctx, "league/"+seg+"/drafts", &drafts); err != nil {
 		return nil, err
 	}
 	return drafts, nil
@@ -258,8 +318,12 @@ func (c *Client) GetLeagueDrafts(ctx context.Context, leagueID string) ([]Draft,
 
 // GetLeagueTradedPicks returns traded picks for a league.
 func (c *Client) GetLeagueTradedPicks(ctx context.Context, leagueID string) ([]TradedPick, error) {
+	seg, err := sanitizePathSegment("league_id", leagueID)
+	if err != nil {
+		return nil, err
+	}
 	var picks []TradedPick
-	if err := c.get(ctx, "league/"+leagueID+"/traded_picks", &picks); err != nil {
+	if err := c.get(ctx, "league/"+seg+"/traded_picks", &picks); err != nil {
 		return nil, err
 	}
 	return picks, nil
@@ -267,6 +331,9 @@ func (c *Client) GetLeagueTradedPicks(ctx context.Context, leagueID string) ([]T
 
 // GetTrendingPlayers returns trending players.
 func (c *Client) GetTrendingPlayers(ctx context.Context, trendType string, lookbackHours, limit int) ([]TrendingPlayer, error) {
+	if trendType != "add" && trendType != "drop" {
+		return nil, fmt.Errorf("%w: %q (must be \"add\" or \"drop\")", errInvalidTrendType, trendType)
+	}
 	var players []TrendingPlayer
 	path := fmt.Sprintf("players/nfl/trending/%s?lookback_hours=%d&limit=%d", trendType, lookbackHours, limit)
 	if err := c.get(ctx, path, &players); err != nil {
@@ -288,7 +355,7 @@ func (c *Client) StreamPlayerDump(ctx context.Context, fn func(pid string, p *Pl
 	}
 	defer resp.Body.Close()
 
-	dec := json.NewDecoder(resp.Body)
+	dec := json.NewDecoder(io.LimitReader(resp.Body, maxPlayerDumpBytes))
 	tok, err := dec.Token()
 	if err != nil {
 		return fmt.Errorf("decode player dump: %w", err)

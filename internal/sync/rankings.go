@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -178,7 +179,7 @@ func (s *RankingsSyncer) fetchRankingsData(ctx context.Context, market int) ([]m
 	}
 
 	var data []map[string]any
-	if decodeErr := json.NewDecoder(resp.Body).Decode(&data); decodeErr != nil {
+	if decodeErr := json.NewDecoder(io.LimitReader(resp.Body, maxSyncResponseBytes)).Decode(&data); decodeErr != nil {
 		return nil, fmt.Errorf("decode rankings: %w", decodeErr)
 	}
 	return data, nil
