@@ -3,13 +3,74 @@ package sync
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"ff-engine/internal/db"
 )
+
+// dbBatchSize is the maximum number of statements queued per pgx.Batch
+// round-trip across bulk syncers.
+const dbBatchSize = 500
+
+// batchConn is the part of db.Pool that execBatch needs, so tests can stand in
+// for a database.
+type batchConn interface {
+	SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+}
+
+// execBatch runs every statement queued in batch in one round trip and returns
+// one error per statement, in queue order. A nil error means that the statement
+// was applied.
+//
+// Postgres runs a batch as a single transaction: one failing statement, or one
+// argument that pgx cannot encode, undoes all the others. When a batch fails,
+// its statements are run again one at a time, so a bad row only loses itself.
+// Queue only statements that are safe to repeat, such as upserts.
+func execBatch(ctx context.Context, conn batchConn, batch *pgx.Batch) []error {
+	errs := make([]error, batch.Len())
+	if len(errs) == 0 {
+		return errs
+	}
+
+	// Close reads every result and returns the first failure. The results of the
+	// single statements say nothing until then: a later failure also undoes the
+	// ones that already reported success.
+	batchErr := conn.SendBatch(ctx, batch).Close()
+	if batchErr == nil {
+		return errs
+	}
+
+	slog.Warn("batch failed; running its statements one at a time", "statements", len(errs), "err", batchErr)
+	for i, q := range batch.QueuedQueries {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			errs[i] = fmt.Errorf("run batched statement: %w", ctxErr)
+			continue
+		}
+		_, errs[i] = conn.Exec(ctx, q.SQL, q.Arguments...)
+	}
+	return errs
+}
+
+// sendBatchExec runs all statements queued in batch and returns how many were
+// applied. Each statement that failed is logged with warnMsg.
+func sendBatchExec(ctx context.Context, conn batchConn, batch *pgx.Batch, warnMsg string) int {
+	applied := 0
+	for _, err := range execBatch(ctx, conn, batch) {
+		if err != nil {
+			slog.Warn(warnMsg, "err", err)
+			continue
+		}
+		applied++
+	}
+	return applied
+}
 
 // sid2pidMap builds a sleeper_player_id -> player.id lookup used to match
 // externally-sourced rankings/values against the local player table.

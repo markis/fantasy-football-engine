@@ -754,3 +754,62 @@ func serveFakePostgres(conn net.Conn, hasVector *atomic.Bool, commits *atomic.In
 		backend.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
 	}
 }
+
+func TestMigration011PerfIndexes(t *testing.T) {
+	entries, err := migrationsFS.ReadDir("migrations")
+	if err != nil {
+		t.Fatalf("read migrations dir: %v", err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if !slices.Contains(names, "011_perf_indexes.sql") {
+		t.Fatalf("011_perf_indexes.sql missing from embedded migrations: %v", names)
+	}
+
+	raw, err := migrationsFS.ReadFile("migrations/011_perf_indexes.sql")
+	if err != nil {
+		t.Fatalf("read 011_perf_indexes.sql: %v", err)
+	}
+	var sql strings.Builder
+	for line := range strings.Lines(string(raw)) {
+		if !strings.HasPrefix(line, "--") {
+			sql.WriteString(line)
+		}
+	}
+
+	// The drops come last: they lock out readers until the migration commits.
+	creates, drops, _ := strings.Cut(sql.String(), "DROP INDEX IF EXISTS")
+	mustCreate := []string{
+		"ON fact USING hnsw (embedding vector_cosine_ops)",
+		"WHERE embedding IS NOT NULL;",
+		"idx_player_ranking_source_market_val",
+		"(source, market, trade_value DESC NULLS LAST)",
+		"idx_player_ranking_source_market_sf_val",
+		"(source, market, sf_trade_value DESC NULLS LAST)",
+		"idx_lta_league_id",
+		"ON leaguemate_trade_asset (league_id)",
+		"idx_news_item_source_created",
+		"ON news_item (source_id, created_at)",
+	}
+	for _, want := range mustCreate {
+		if !strings.Contains(creates, want) {
+			t.Errorf("011_perf_indexes.sql does not create %q before the drops", want)
+		}
+	}
+	mustDrop := []string{
+		"idx_fact_embedding,",
+		"idx_news_item_source,",
+		"idx_prh_player",
+		"idx_player_ranking_player",
+		"lm_league_roster",
+		"lrp_league_idx",
+		"news_chunk_news_item_id_idx",
+	}
+	for _, want := range mustDrop {
+		if !strings.Contains(drops, want) {
+			t.Errorf("011_perf_indexes.sql does not drop %q", want)
+		}
+	}
+}

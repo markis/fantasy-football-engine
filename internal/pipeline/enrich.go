@@ -34,9 +34,51 @@ func NewEnricher(pool *db.Pool, llmClient *llm.Client, maxConcurrency int) *Enri
 	return &Enricher{pool: pool, llm: llmClient, maxConcurrency: maxConcurrency}
 }
 
-var fantasyPositions = []string{"QB", "RB", "WR", "TE", "K", "DEF", "DST", "DL", "LB", "DB"}
+type teamMatcher struct {
+	fullName string
+	nickRe   *regexp.Regexp
+	cityRe   *regexp.Regexp
+	abbrRe   *regexp.Regexp
+}
 
-var capitalizedNameRe = regexp.MustCompile(`\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b`)
+type posMatcher struct {
+	pos string
+	re  *regexp.Regexp
+}
+
+var (
+	fantasyPositions  = []string{"QB", "RB", "WR", "TE", "K", "DEF", "DST", "DL", "LB", "DB"}
+	capitalizedNameRe = regexp.MustCompile(`\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b`)
+	teamRegexes       = buildTeamRegexes()
+	posRegexes        = buildPosRegexes()
+)
+
+func buildTeamRegexes() []teamMatcher {
+	matchers := make([]teamMatcher, 0, len(models.NFLTeams))
+	for abbr, fullName := range models.NFLTeams {
+		parts := strings.Split(fullName, " ")
+		nickname := parts[len(parts)-1]
+		city := strings.Join(parts[:len(parts)-1], " ")
+		matchers = append(matchers, teamMatcher{
+			fullName: fullName,
+			nickRe:   regexp.MustCompile(`\b` + regexp.QuoteMeta(nickname) + `\b`),
+			cityRe:   regexp.MustCompile(`\b` + regexp.QuoteMeta(city) + `\b`),
+			abbrRe:   regexp.MustCompile(`\b` + regexp.QuoteMeta(abbr) + `\b`),
+		})
+	}
+	return matchers
+}
+
+func buildPosRegexes() []posMatcher {
+	matchers := make([]posMatcher, 0, len(fantasyPositions))
+	for _, pos := range fantasyPositions {
+		matchers = append(matchers, posMatcher{
+			pos: pos,
+			re:  regexp.MustCompile(`\b` + regexp.QuoteMeta(pos) + `\b`),
+		})
+	}
+	return matchers
+}
 
 const fantasySystemPrompt = `Is this news story relevant for fantasy football? ` +
 	`A story is relevant if it mentions specific NFL players, teams, or fantasy-relevant ` +
@@ -195,31 +237,16 @@ func extractEntities(text, title string) []string {
 	entities := make(map[string]bool)
 
 	// NFL team detection
-	for abbr, fullName := range models.NFLTeams {
-		parts := strings.Split(fullName, " ")
-		nickname := parts[len(parts)-1]
-		city := strings.Join(parts[:len(parts)-1], " ")
-
-		nickRe := regexp.MustCompile(`\b` + regexp.QuoteMeta(nickname) + `\b`)
-		cityRe := regexp.MustCompile(`\b` + regexp.QuoteMeta(city) + `\b`)
-		abbrRe := regexp.MustCompile(`\b` + abbr + `\b`)
-
-		if nickRe.MatchString(combined) {
-			entities[fullName] = true
-		}
-		if cityRe.MatchString(combined) {
-			entities[fullName] = true
-		}
-		if abbrRe.MatchString(combined) {
-			entities[fullName] = true
+	for _, tm := range teamRegexes {
+		if tm.nickRe.MatchString(combined) || tm.cityRe.MatchString(combined) || tm.abbrRe.MatchString(combined) {
+			entities[tm.fullName] = true
 		}
 	}
 
 	// Position detection
-	for _, pos := range fantasyPositions {
-		posRe := regexp.MustCompile(`\b` + pos + `\b`)
-		if posRe.MatchString(combined) {
-			entities[pos] = true
+	for _, pm := range posRegexes {
+		if pm.re.MatchString(combined) {
+			entities[pm.pos] = true
 		}
 	}
 

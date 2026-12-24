@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"strconv"
-	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"ff-engine/internal/db"
 	"ff-engine/internal/sleeper"
@@ -40,7 +40,7 @@ func (s *PlayerSyncer) Sync(ctx context.Context) (*PlayerSyncResult, error) {
 	err := s.sleeper.StreamPlayerDump(ctx, func(pid string, p *sleeper.Player) error {
 		batch.add(projectPlayer(pid, p))
 		count++
-		if len(batch.rows) >= pgxFlushBatchSize {
+		if batch.batch.Len() >= pgxFlushBatchSize {
 			batch.flush(ctx)
 		}
 		return nil
@@ -145,63 +145,47 @@ func projectPlayer(pid string, p *sleeper.Player) []any {
 }
 
 // pgxFlushBatchSize is how many player rows accumulate before being
-// executed against the database. Keeping this bounded caps the sync's
+// pipelined to Postgres via pgx.Batch. Keeping this bounded caps the sync's
 // peak memory; rows are streamed in from the player dump, not held all
 // at once.
-const pgxFlushBatchSize = 500
+const pgxFlushBatchSize = dbBatchSize
 
-// pgxBatch accumulates player rows and executes them in batches.
-type pgxBatch struct {
-	pool *db.Pool
-	rows [][]any
+var playerUpsertCols = []string{
+	"first_name", "last_name", "full_name", "search_full_name",
+	"position", "fantasy_positions", "team", "team_abbr", "status", "active",
+	"injury_status", "injury_body_part", "injury_notes", "injury_start_date",
+	"age", "years_exp", "birth_date", "height", "weight", "college", "number",
+	"depth_chart_position", "depth_chart_order",
+	"practice_participation", "practice_description",
+	"gsis_id", "espn_id", "rotowire_id", "rotoworld_id", "yahoo_id",
+	"sportradar_id", "stats_id", "news_updated",
 }
 
-func (b *pgxBatch) add(row []any) {
-	b.rows = append(b.rows, row)
-}
+var playerUpsertSQL = buildPlayerUpsertSQL()
 
-func (b *pgxBatch) flush(ctx context.Context) {
-	if len(b.rows) == 0 {
-		return
-	}
-
-	cols := []string{
-		"first_name", "last_name", "full_name", "search_full_name",
-		"position", "fantasy_positions", "team", "team_abbr", "status", "active",
-		"injury_status", "injury_body_part", "injury_notes", "injury_start_date",
-		"age", "years_exp", "birth_date", "height", "weight", "college", "number",
-		"depth_chart_position", "depth_chart_order",
-		"practice_participation", "practice_description",
-		"gsis_id", "espn_id", "rotowire_id", "rotoworld_id", "yahoo_id",
-		"sportradar_id", "stats_id", "news_updated",
-	}
-
-	// Build the SQL
-	placeholders := make([]string, len(cols))
-	for i := range cols {
-		placeholders[i] = "$" + strconv.Itoa(i+2)
-	}
-	colNames := make([]string, len(cols))
-	updates := make([]string, len(cols))
-	for i, c := range cols {
-		colNames[i] = c
-		updates[i] = c + " = EXCLUDED." + c
-	}
-
-	sql := fmt.Sprintf(`
+func buildPlayerUpsertSQL() string {
+	up := buildUpsertParts(playerUpsertCols, 2)
+	return fmt.Sprintf(`
 		INSERT INTO player (sleeper_player_id, %s, last_synced_at)
 		VALUES ($1, %s, now())
 		ON CONFLICT (sleeper_player_id) DO UPDATE SET %s, last_synced_at = now(), updated_at = now()
-	`, strings.Join(colNames, ", "), strings.Join(placeholders, ", "), strings.Join(updates, ", "))
+	`, up.colNames, up.placeholders, up.updates)
+}
 
-	// Execute batch
-	for i := 0; i < len(b.rows); i += pgxFlushBatchSize {
-		end := min(i+pgxFlushBatchSize, len(b.rows))
-		for _, row := range b.rows[i:end] {
-			if _, err := b.pool.Exec(ctx, sql, row...); err != nil {
-				slog.Warn("player upsert error", "err", err)
-			}
-		}
+// pgxBatch accumulates player rows and pipelines them via pgx.Batch.
+type pgxBatch struct {
+	pool  *db.Pool
+	batch pgx.Batch
+}
+
+func (b *pgxBatch) add(row []any) {
+	b.batch.Queue(playerUpsertSQL, row...)
+}
+
+func (b *pgxBatch) flush(ctx context.Context) {
+	if b.batch.Len() == 0 {
+		return
 	}
-	b.rows = b.rows[:0]
+	sendBatchExec(ctx, b.pool, &b.batch, "player upsert error")
+	b.batch = pgx.Batch{}
 }

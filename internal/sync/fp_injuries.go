@@ -9,11 +9,23 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"ff-engine/internal/config"
 	"ff-engine/internal/db"
 	"ff-engine/internal/telemetry"
 )
+
+const fpInjuryUpdateSQL = `
+	UPDATE player SET
+		injury_status = NULLIF($1, ''),
+		injury_body_part = NULLIF($2, ''),
+		injury_notes = NULLIF($3, ''),
+		practice_participation = NULLIF($4, ''),
+		practice_description = NULLIF($5, ''),
+		updated_at = now()
+	WHERE id = $6
+`
 
 // FPInjuriesSyncer syncs FantasyPros injury data.
 type FPInjuriesSyncer struct {
@@ -53,17 +65,24 @@ func (s *FPInjuriesSyncer) Sync(ctx context.Context) (*FPInjuriesResult, error) 
 		return nil, err
 	}
 
+	var batch pgx.Batch
+	var batchPIDs []any
 	for _, it := range items {
 		pid, ok := matchInjuryPlayer(it, lookups.byYahoo, lookups.byNameTeam)
 		if !ok {
 			result.Unmatched++
 			continue
 		}
-		if err := s.updatePlayerInjury(ctx, it, pid); err != nil {
-			slog.Warn("update injury", "err", err)
-			continue
+		queuePlayerInjury(&batch, it, pid)
+		batchPIDs = append(batchPIDs, pid)
+		if batch.Len() >= dbBatchSize {
+			result.PlayersUpdated += flushInjuryBatch(ctx, s.pool, &batch, batchPIDs)
+			batch = pgx.Batch{}
+			batchPIDs = batchPIDs[:0]
 		}
-		result.PlayersUpdated++
+	}
+	if batch.Len() > 0 {
+		result.PlayersUpdated += flushInjuryBatch(ctx, s.pool, &batch, batchPIDs)
 	}
 
 	slog.Info("FP injuries sync complete", "fetched", result.InjuriesFetched, "updated", result.PlayersUpdated)
@@ -166,25 +185,25 @@ func extractInjuryFields(it map[string]any) injuryFields {
 	}
 }
 
-// updatePlayerInjury writes a single injury record's status fields onto the
-// matched player row.
-func (s *FPInjuriesSyncer) updatePlayerInjury(ctx context.Context, it map[string]any, pid uuid.UUID) error {
+// queuePlayerInjury queues a single injury record's status fields onto batch
+// for the matched player row.
+func queuePlayerInjury(batch *pgx.Batch, it map[string]any, pid any) {
 	f := extractInjuryFields(it)
+	batch.Queue(fpInjuryUpdateSQL, f.status, f.injuryType, f.comment, f.practice, f.practiceDesc, pid)
+}
 
-	_, err := s.pool.Exec(ctx, `
-		UPDATE player SET
-			injury_status = NULLIF($1, ''),
-			injury_body_part = NULLIF($2, ''),
-			injury_notes = NULLIF($3, ''),
-			practice_participation = NULLIF($4, ''),
-			practice_description = NULLIF($5, ''),
-			updated_at = now()
-		WHERE id = $6
-	`, f.status, f.injuryType, f.comment, f.practice, f.practiceDesc, pid)
-	if err != nil {
-		return fmt.Errorf("update player %v injury status: %w", pid, err)
+// flushInjuryBatch runs batch, which holds one update per entry of pids, and
+// returns how many players were updated.
+func flushInjuryBatch(ctx context.Context, conn batchConn, batch *pgx.Batch, pids []any) int {
+	updated := 0
+	for i, err := range execBatch(ctx, conn, batch) {
+		if err != nil {
+			slog.Warn("update injury", "player_id", pids[i], "err", err)
+			continue
+		}
+		updated++
 	}
-	return nil
+	return updated
 }
 
 func latestPractice(item map[string]any) string {
