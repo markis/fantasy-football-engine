@@ -28,6 +28,7 @@ func (s *Server) registerSleeperGraphQLTools() {
 		Description: "List every Sleeper league of the configured account, across seasons and sports. " +
 			"Each league carries its season, sport and status to filter by. Requires the Sleeper GraphQL token.",
 		InputSchema: map[string]any{schemaType: schemaTypeObject},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, _ map[string]any) (any, error) {
 			return s.query.MyLeagues(ctx)
 		},
@@ -51,6 +52,7 @@ func (s *Server) registerSleeperGraphQLTools() {
 			},
 			schemaRequired: []string{paramLeagueID},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			opts := sleeper.TransactionOptions{
 				Week:     getInt(args, paramWeek, 0),
@@ -77,6 +79,7 @@ func (s *Server) registerSleeperGraphQLTools() {
 			},
 			schemaRequired: []string{paramPlayerID},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			q := statQueryArgs(args)
 			return s.query.PlayerStats(ctx, getStr(args, paramPlayerID), &q)
@@ -98,6 +101,7 @@ func (s *Server) registerSleeperGraphQLTools() {
 				paramCategory:   map[string]any{schemaType: schemaTypeString, schemaDefault: statCategory},
 			},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			q := statQueryArgs(args)
 			return s.query.SeasonStats(ctx, &q)
@@ -120,6 +124,7 @@ func (s *Server) registerSleeperGraphQLTools() {
 				paramCategory:   map[string]any{schemaType: schemaTypeString, schemaDefault: statCategory},
 			},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			q := statQueryArgs(args)
 			return s.query.WeeklyStats(ctx, &q)
@@ -143,6 +148,7 @@ func (s *Server) registerSleeperGraphQLTools() {
 				},
 			},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			return s.query.Scores(ctx, getStr(args, paramSport), getStr(args, paramSeason),
 				getStr(args, paramSeasonType), getInt(args, paramWeek, 0), getStr(args, paramGameID))

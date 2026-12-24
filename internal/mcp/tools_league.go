@@ -9,6 +9,7 @@ func (s *Server) registerLeagueTools() {
 		Name:        "get_nfl_state",
 		Description: "Get the current NFL state (week, season, season type).",
 		InputSchema: map[string]any{schemaType: schemaTypeObject},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, _ map[string]any) (any, error) {
 			return s.query.GetNFLState(ctx)
 		},
@@ -23,6 +24,7 @@ func (s *Server) registerLeagueTools() {
 			},
 			schemaRequired: []string{"username_or_user_id"},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			return s.query.GetUserInfo(ctx, getStr(args, "username_or_user_id"))
 		},
@@ -38,6 +40,7 @@ func (s *Server) registerLeagueTools() {
 			},
 			schemaRequired: []string{paramUserID},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			return s.query.GetUserLeagues(ctx, getStr(args, paramUserID), getStr(args, paramSeason))
 		},
@@ -52,6 +55,7 @@ func (s *Server) registerLeagueTools() {
 			},
 			schemaRequired: []string{paramLeagueID},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			return s.query.GetLeagueInfo(ctx, getStr(args, paramLeagueID))
 		},
@@ -66,6 +70,7 @@ func (s *Server) registerLeagueTools() {
 			},
 			schemaRequired: []string{paramLeagueID},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			return s.query.GetLeagueRosters(ctx, getStr(args, paramLeagueID))
 		},
@@ -80,6 +85,7 @@ func (s *Server) registerLeagueTools() {
 			},
 			schemaRequired: []string{paramLeagueID},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			return s.query.GetLeagueUsers(ctx, getStr(args, paramLeagueID))
 		},
@@ -95,6 +101,7 @@ func (s *Server) registerLeagueTools() {
 			},
 			schemaRequired: []string{paramLeagueID, paramWeek},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			return s.query.GetLeagueMatchups(ctx, getStr(args, paramLeagueID), getInt(args, paramWeek, 0))
 		},
@@ -110,6 +117,7 @@ func (s *Server) registerLeagueTools() {
 			},
 			schemaRequired: []string{paramLeagueID, paramWeek},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			return s.query.GetLeagueTransactions(ctx, getStr(args, paramLeagueID), getInt(args, paramWeek, 0))
 		},
@@ -124,6 +132,7 @@ func (s *Server) registerLeagueTools() {
 			},
 			schemaRequired: []string{paramLeagueID},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			return s.query.GetLeagueDrafts(ctx, getStr(args, paramLeagueID))
 		},
@@ -138,6 +147,7 @@ func (s *Server) registerLeagueTools() {
 			},
 			schemaRequired: []string{paramLeagueID},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			return s.query.GetLeagueTradedPicks(ctx, getStr(args, paramLeagueID))
 		},
