@@ -12,7 +12,7 @@ func (s *Server) registerTeamTools() {
 			schemaProperties: map[string]any{
 				paramLeagueID:  map[string]any{schemaType: schemaTypeString},
 				paramUserID:    map[string]any{schemaType: schemaTypeString, schemaDefault: s.defaultUserID},
-				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDefault: false, schemaDescription: descLeagueSuperflex},
+				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDescription: descLeagueSuperflex},
 			},
 			schemaRequired: []string{paramLeagueID},
 		},
@@ -22,7 +22,7 @@ func (s *Server) registerTeamTools() {
 			if userID == "" {
 				userID = s.defaultUserID
 			}
-			superflex := getBool(args, paramSuperflex)
+			superflex := optionalBool(args, paramSuperflex)
 			return s.query.EvaluateRoster(ctx, leagueID, userID, superflex)
 		},
 	})
@@ -42,7 +42,7 @@ func (s *Server) registerTeamTools() {
 				"give":         tradeItems,
 				"get":          tradeItems,
 				paramLeagueID:  map[string]any{schemaType: schemaTypeString},
-				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDefault: false, schemaDescription: descLeagueSuperflex},
+				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDescription: descLeagueSuperflex},
 			},
 			schemaRequired: []string{"give", "get"},
 		},
@@ -50,7 +50,7 @@ func (s *Server) registerTeamTools() {
 			give := toStrSlice(args["give"])
 			get := toStrSlice(args["get"])
 			leagueID := getStr(args, paramLeagueID)
-			superflex := getBool(args, paramSuperflex)
+			superflex := optionalBool(args, paramSuperflex)
 			return s.query.EvaluateTrade(ctx, give, get, leagueID, superflex)
 		},
 	})

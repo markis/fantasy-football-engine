@@ -19,7 +19,7 @@ func TestSetLeagueFormats_SelectsTradeValueSource(t *testing.T) {
 	builtIn := "1312051514470055936"
 	for leagueID, wantSource := range map[string]string{"7": srcFantasyCalc, builtIn: srcDynastyDaddy} {
 		statements = nil
-		if _, err := svc.EvaluateTrade(t.Context(), []string{"Josh Allen"}, nil, leagueID, false); err != nil {
+		if _, err := svc.EvaluateTrade(t.Context(), []string{"Josh Allen"}, nil, leagueID, new(false)); err != nil {
 			t.Fatal(err)
 		}
 		if len(statements) != 1 || !strings.Contains(statements[0], wantSource) {

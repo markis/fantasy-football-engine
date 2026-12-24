@@ -45,7 +45,8 @@ func (b *toolBackends) take() []string {
 }
 
 // newToolBackends wires a server to the fake backends. restBody is the answer to
-// every Sleeper REST request.
+// every Sleeper REST request. If it is a list of rosters, a request for anything
+// else gets a league with one quarterback.
 func newToolBackends(t *testing.T, restBody string) *toolBackends {
 	t.Helper()
 	b := &toolBackends{}
@@ -60,6 +61,10 @@ func newToolBackends(t *testing.T, restBody string) *toolBackends {
 	t.Cleanup(embedServer.Close)
 	restServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b.record("GET " + r.URL.RequestURI())
+		if isRosters := strings.HasPrefix(restBody, `[{"roster_id"`); isRosters && !strings.HasSuffix(r.URL.Path, "/rosters") {
+			_, _ = io.WriteString(w, oneQBLeague)
+			return
+		}
 		_, _ = io.WriteString(w, restBody)
 	}))
 	t.Cleanup(restServer.Close)

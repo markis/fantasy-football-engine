@@ -258,6 +258,9 @@ func newDispatchServer(t *testing.T) (*Server, *dispatchLog) {
 		if strings.HasSuffix(uri, "/rosters") {
 			return `[{"roster_id":1,"owner_id":"558115100726579200"},{"roster_id":2,"owner_id":"42"}]`
 		}
+		if strings.HasPrefix(uri, "/league/") {
+			return oneQBLeague
+		}
 		return `{"data":[{"embedding":[0.1,0.2]}]}`
 	})
 	return New(":0", query.New(newDispatchDB(t, log), embed.New(url, "test"), sleeper.New(url))), log
