@@ -1,11 +1,17 @@
 package mcp
 
 import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"ff-engine/internal/query"
+	"ff-engine/internal/sleeper"
 )
 
 // sleeperGraphQLTools are the tools backed by the Sleeper GraphQL client.
@@ -84,6 +90,73 @@ func TestSleeperCreateTransactionIsGuarded(t *testing.T) {
 	if text := toolErrorText(t, resp); !strings.Contains(text, "at least one add") {
 		t.Errorf("got %q", text)
 	}
+
+	// Unsupported transaction types are refused before any Sleeper call.
+	for _, badType := range []string{"commissioner", "waiver", "trade"} {
+		resp = postMCP(t, s, `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"sleeper_create_transaction",
+			"arguments":{"league_id":"1","adds":["12502"],"type":"`+badType+`","confirm":true}}}`)
+		if text := toolErrorText(t, resp); !strings.Contains(text, "unsupported transaction type") {
+			t.Errorf("type=%q: got %q", badType, text)
+		}
+	}
+
+	// Caller-supplied roster_id cannot override the authenticated account's roster.
+	resp = postMCP(t, s, `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"sleeper_create_transaction",
+		"arguments":{"league_id":"1","adds":["12502"],"roster_id":7,"confirm":true}}}`)
+	if text := toolErrorText(t, resp); !strings.Contains(text, "roster_id cannot be specified") {
+		t.Errorf("roster_id override: got %q", text)
+	}
+}
+
+func TestToolAnnotationsAndCreateTransactionSchema(t *testing.T) {
+	s := newTestServer(t)
+	resp := postMCP(t, s, `{"jsonrpc":"2.0","id":9,"method":"tools/list"}`)
+	result, _ := resp["result"].(map[string]any)
+	tools, _ := result["tools"].([]any)
+
+	byName := make(map[string]map[string]any, len(tools))
+	for _, raw := range tools {
+		tm, _ := raw.(map[string]any)
+		if name, ok := tm["name"].(string); ok {
+			byName[name] = tm
+		}
+	}
+
+	txnTool, ok := byName["sleeper_create_transaction"]
+	if !ok {
+		t.Fatal("sleeper_create_transaction not found in tools/list")
+	}
+	ann, _ := txnTool["annotations"].(map[string]any)
+	if ann["destructiveHint"] != true || ann["readOnlyHint"] != false || ann["openWorldHint"] != true {
+		t.Errorf("sleeper_create_transaction annotations wrong: %v", ann)
+	}
+	schema, _ := txnTool["inputSchema"].(map[string]any)
+	props, _ := schema[schemaProperties].(map[string]any)
+	if _, hasRosterID := props[paramRosterID]; hasRosterID {
+		t.Errorf("sleeper_create_transaction schema must not expose roster_id: %v", props)
+	}
+	if schema["additionalProperties"] != false {
+		t.Error("sleeper_create_transaction refuses unknown arguments, so its schema must say so")
+	}
+	typeProp, _ := props[paramType].(map[string]any)
+	enumVals, _ := typeProp[schemaEnum].([]any)
+	if len(enumVals) != 1 || enumVals[0] != txnTypeFreeAgent {
+		t.Errorf("sleeper_create_transaction type enum = %v, want [%q]", enumVals, txnTypeFreeAgent)
+	}
+
+	trigTool, ok := byName["trigger_pipeline"]
+	if !ok {
+		t.Fatal("trigger_pipeline not found in tools/list")
+	}
+	trigAnn, _ := trigTool["annotations"].(map[string]any)
+	if trigAnn["readOnlyHint"] != false {
+		t.Errorf("trigger_pipeline annotations wrong: %v", trigAnn)
+	}
+
+	// Tools without annotations omit the key.
+	if _, hasAnn := byName["echo"]["annotations"]; hasAnn {
+		t.Errorf("echo tool should omit annotations when unset: %v", byName["echo"])
+	}
 }
 
 func TestSleeperToolsReportMissingClient(t *testing.T) {
@@ -93,5 +166,100 @@ func TestSleeperToolsReportMissingClient(t *testing.T) {
 		if text := toolErrorText(t, resp); !strings.Contains(text, "not configured") {
 			t.Errorf("%s: got %q", name, text)
 		}
+	}
+}
+
+// newTransactionServer returns an MCP server whose GraphQL client talks to an
+// in-process fake. The account owns roster 4. mutations returns the variables
+// of every mutation sent so far.
+func newTransactionServer(t *testing.T) (*Server, func() []map[string]any) {
+	t.Helper()
+	var (
+		mu   sync.Mutex
+		sent []map[string]any
+	)
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode graphql request: %v", err)
+		}
+		reply := `{"data":{"transaction":{"transaction_id":"987","status":"complete"}}}`
+		switch {
+		case strings.Contains(req.Query, "me { user_id }"):
+			reply = `{"data":{"me":{"user_id":"42"}}}`
+		case strings.Contains(req.Query, "league_rosters"):
+			reply = `{"data":{"rosters":[{"roster_id":4,"owner_id":"42"}]}}`
+		default:
+			mu.Lock()
+			sent = append(sent, req.Variables)
+			mu.Unlock()
+		}
+		_, _ = io.WriteString(w, reply)
+	}))
+	t.Cleanup(fake.Close)
+	svc := query.New(nil, nil, nil)
+	svc.SetSleeperGraphQL(sleeper.NewGraphQL(fake.URL, "tok"))
+	return New(":0", svc), func() []map[string]any {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(sent)
+	}
+}
+
+func callTransaction(t *testing.T, s *Server, args string) map[string]any {
+	t.Helper()
+	return postMCP(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sleeper_create_transaction","arguments":`+args+`}}`)
+}
+
+func TestSleeperCreateTransactionSendsAddsAndDrops(t *testing.T) {
+	// Ids normally arrive as strings; an agent may also send plain numbers.
+	for _, adds := range []string{`["12502"]`, `[12502]`} {
+		s, mutations := newTransactionServer(t)
+		resp := callTransaction(t, s, `{"league_id":"1","adds":`+adds+`,"drops":["5022"],"confirm":true}`)
+		if result, _ := resp["result"].(map[string]any); result[isErrorKey] != nil {
+			t.Fatalf("adds=%s: %v", adds, resp)
+		}
+		got := mutations()
+		if len(got) != 1 {
+			t.Fatalf("adds=%s: want one mutation, got %d", adds, len(got))
+		}
+		if k := got[0]["k_adds"]; !slices.Equal(k.([]any), []any{"12502"}) {
+			t.Errorf("adds=%s: k_adds = %v", adds, k)
+		}
+		if k := got[0]["k_drops"]; !slices.Equal(k.([]any), []any{"5022"}) {
+			t.Errorf("adds=%s: k_drops = %v", adds, k)
+		}
+	}
+}
+
+func TestSleeperCreateTransactionRefusesUnreadableArguments(t *testing.T) {
+	// A list that cannot be read must stop the whole transaction. Sending the
+	// rest would, for example, drop a player without picking up the other one.
+	for _, args := range []string{
+		`{"league_id":"1","adds":"12502","drops":["5022"],"confirm":true}`,
+		`{"league_id":"1","adds":"[\"12502\"]","drops":["5022"],"confirm":true}`,
+		`{"league_id":"1","adds":12502,"drops":["5022"],"confirm":true}`,
+		`{"league_id":"1","adds":{"12502":4},"drops":["5022"],"confirm":true}`,
+		`{"league_id":"1","adds":[""],"drops":["5022"],"confirm":true}`,
+		`{"league_id":"1","adds":[null],"drops":["5022"],"confirm":true}`,
+		`{"league_id":"1","adds":[12502.5],"drops":["5022"],"confirm":true}`,
+		`{"league_id":"1","adds":[-3],"drops":["5022"],"confirm":true}`,
+		`{"league_id":"1","adds":[1e300],"drops":["5022"],"confirm":true}`,
+		`{"league_id":"1","adds":[["12502"]],"drops":["5022"],"confirm":true}`,
+		`{"league_id":"1","adds":["12502"],"drops":"5022","confirm":true}`,
+		`{"league_id":"1","add":["12502"],"drops":["5022"],"confirm":true}`,
+		`{"league_id":"1","adds":["12502"],"rosterId":7,"confirm":true}`,
+		`{"league_id":"1","adds":[` + strings.Repeat(`"1",`, maxTxnPlayers) + `"1"],"confirm":true}`,
+	} {
+		s, mutations := newTransactionServer(t)
+		resp := callTransaction(t, s, args)
+		if got := mutations(); len(got) != 0 {
+			t.Errorf("%.90s: sent %v", args, got)
+			continue
+		}
+		toolErrorText(t, resp)
 	}
 }

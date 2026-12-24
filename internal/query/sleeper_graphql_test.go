@@ -136,6 +136,21 @@ func TestCreateLeagueTransactionValidation(t *testing.T) {
 			TransactionRequest{LeagueID: "1", Adds: []string{"12502"}, Drops: []string{"12502"}, Confirm: true},
 			errTransactionOverlap,
 		},
+		{
+			"commissioner type rejected",
+			TransactionRequest{LeagueID: "1", Type: "commissioner", Adds: []string{"12502"}, Confirm: true},
+			errTransactionType,
+		},
+		{
+			"waiver type rejected",
+			TransactionRequest{LeagueID: "1", Type: "waiver", Adds: []string{"12502"}, Confirm: true},
+			errTransactionType,
+		},
+		{
+			"trade type rejected",
+			TransactionRequest{LeagueID: "1", Type: "trade", Adds: []string{"12502"}, Confirm: true},
+			errTransactionType,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -194,22 +209,82 @@ func TestCreateLeagueTransactionUsesOwnRoster(t *testing.T) {
 	}
 }
 
-func TestCreateLeagueTransactionExplicitRoster(t *testing.T) {
-	fake := newFakeGraphQL(t, "tok", func(string) string {
-		return `{"data":{"transaction":{"transaction_id":"1","status":"complete"}}}`
+func TestCreateLeagueTransactionRejectsForeignRoster(t *testing.T) {
+	fake := newFakeGraphQL(t, "tok", func(query string) string {
+		switch {
+		case strings.Contains(query, "me { user_id }"):
+			return `{"data":{"me":{"user_id":"558115100726579200"}}}`
+		case strings.Contains(query, "league_rosters"):
+			return `{"data":{"rosters":[{"roster_id":4,"owner_id":"558115100726579200"},{"roster_id":7,"owner_id":"other"}]}}`
+		default:
+			t.Errorf("mutation must not be called for foreign roster: %s", query)
+			return `{}`
+		}
+	})
+	svc := &Service{gql: fake.client}
+	_, err := svc.CreateLeagueTransaction(context.Background(), &TransactionRequest{
+		LeagueID: "1", Adds: []string{"12502"}, RosterID: 7, Confirm: true,
+	})
+	if !errors.Is(err, errTransactionRoster) {
+		t.Fatalf("got %v, want errTransactionRoster", err)
+	}
+	calls := fake.recorded()
+	if len(calls) != 2 {
+		t.Fatalf("want only me and rosters lookups (no mutation), got %d requests", len(calls))
+	}
+}
+
+func TestCreateLeagueTransactionMatchingOwnRosterAllowed(t *testing.T) {
+	fake := newFakeGraphQL(t, "tok", func(query string) string {
+		switch {
+		case strings.Contains(query, "me { user_id }"):
+			return `{"data":{"me":{"user_id":"558115100726579200"}}}`
+		case strings.Contains(query, "league_rosters"):
+			return `{"data":{"rosters":[{"roster_id":4,"owner_id":"558115100726579200"}]}}`
+		default:
+			return `{"data":{"transaction":{"transaction_id":"1","status":"complete"}}}`
+		}
 	})
 	svc := &Service{gql: fake.client}
 	if _, err := svc.CreateLeagueTransaction(context.Background(), &TransactionRequest{
-		LeagueID: "1", Adds: []string{"12502"}, RosterID: 7, Confirm: true,
+		LeagueID: "1", Type: "free_agent", Adds: []string{"12502"}, RosterID: 4, Confirm: true,
 	}); err != nil {
 		t.Fatalf("CreateLeagueTransaction: %v", err)
 	}
 	calls := fake.recorded()
-	if len(calls) != 1 {
-		t.Fatalf("want only the mutation, got %d requests", len(calls))
+	if len(calls) != 3 {
+		t.Fatalf("want me, rosters, and mutation, got %d requests", len(calls))
 	}
-	if got := calls[0].variables["v_adds"].([]any)[0]; got != 7.0 {
-		t.Errorf("roster id: got %v, want 7", got)
+	if got := calls[2].variables["v_adds"].([]any)[0]; got != 4.0 {
+		t.Errorf("roster id: got %v, want 4", got)
+	}
+}
+
+func TestCreateLeagueTransactionNotConfirmed(t *testing.T) {
+	// None of these replies proves that Sleeper left the roster alone, so the
+	// caller must be told to look before trying again.
+	for _, reply := range []string{
+		`{"data":{"transaction":null}}`,
+		`{"data":{"transaction":{"transaction_id":"987"}},"errors":[{"message":"boom"}]}`,
+		`{"data":`,
+	} {
+		fake := newFakeGraphQL(t, "tok", func(query string) string {
+			switch {
+			case strings.Contains(query, "me { user_id }"):
+				return `{"data":{"me":{"user_id":"558115100726579200"}}}`
+			case strings.Contains(query, "league_rosters"):
+				return `{"data":{"rosters":[{"roster_id":4,"owner_id":"558115100726579200"}]}}`
+			default:
+				return reply
+			}
+		})
+		svc := &Service{gql: fake.client}
+		txn, err := svc.CreateLeagueTransaction(context.Background(), &TransactionRequest{
+			LeagueID: "1", Adds: []string{"12502"}, Confirm: true,
+		})
+		if !errors.Is(err, errTransactionNotConfirmed) {
+			t.Errorf("%s: got %+v, err %v, want errTransactionNotConfirmed", reply, txn, err)
+		}
 	}
 }
 

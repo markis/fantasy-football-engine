@@ -146,6 +146,8 @@ func run() int {
 	// Initialize MCP server
 	mcpServer := mcp.New(cfg.Server.MCPAddr, queryService)
 	mcpServer.SetHealthChecker(healthChecker)
+	mcpServer.SetAuthToken(cfg.Server.MCPAuthToken)
+	mcpServer.SetAllowedOrigins(cfg.Server.MCPAllowedOrigins)
 
 	// Initialize scheduler
 	sched, err := scheduler.New(cfg.Scheduler.Timezone)
