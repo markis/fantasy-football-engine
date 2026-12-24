@@ -2,11 +2,17 @@ package mcp
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
+	"mime"
 	"net/http"
+	"net/netip"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +27,10 @@ import (
 var (
 	errPipelineTriggerNotEnabled   = errors.New("pipeline trigger not enabled")
 	errInvalidRankingsSourceMarket = errors.New("invalid source/market combination")
+	errRosterOverrideNotAllowed    = errors.New("roster_id cannot be specified: transactions always apply to your own roster")
+	errUnknownArgument             = errors.New("unknown argument")
+	errPlayerIDList                = errors.New("must be a list of player ids")
+	errTooManyPlayers              = errors.New("has too many player ids")
 )
 
 const (
@@ -33,6 +43,7 @@ const (
 	schemaTypeArray   = "array"
 	schemaDescription = "description"
 	schemaDefault     = "default"
+	schemaEnum        = "enum"
 	schemaRequired    = "required"
 	schemaItems       = "items"
 	contentTypeJSON   = "application/json"
@@ -79,6 +90,8 @@ const (
 	txnTypeFreeAgent  = "free_agent"
 	defaultStatRows   = 25
 	defaultTxnRows    = 50
+	// maxTxnPlayers bounds each list of a transaction; no roster is this large.
+	maxTxnPlayers = 100
 
 	descCurrentSeason = "Defaults to the current season"
 )
@@ -90,12 +103,14 @@ type newsSearchFunc func(ctx context.Context, query string, limit int, days *int
 // It implements a minimal MCP-compatible JSON-RPC handler that supports
 // tools/list and tools/call.
 type Server struct {
-	query   *query.Service
-	addr    string
-	tools   map[string]Tool
-	mu      sync.RWMutex
-	trigger func(ctx context.Context, step string) error
-	checker *health.Checker
+	query          *query.Service
+	addr           string
+	tools          map[string]Tool
+	mu             sync.RWMutex
+	trigger        func(ctx context.Context, step string) error
+	checker        *health.Checker
+	authToken      string
+	allowedOrigins []string
 }
 
 // Tool is an MCP tool definition.
@@ -103,6 +118,7 @@ type Tool struct {
 	Name        string
 	Description string
 	InputSchema map[string]any
+	Annotations map[string]any
 	Handler     func(ctx context.Context, args map[string]any) (any, error)
 }
 
@@ -126,6 +142,34 @@ func (s *Server) SetTrigger(fn func(ctx context.Context, step string) error) {
 // unset, /readyz falls back to the liveness response (no dependency probe).
 func (s *Server) SetHealthChecker(c *health.Checker) {
 	s.checker = c
+}
+
+// SetAuthToken configures an optional Bearer token required on /mcp requests.
+// When empty, authentication is not enforced.
+func (s *Server) SetAuthToken(token string) {
+	s.mu.Lock()
+	s.authToken = strings.TrimSpace(token)
+	s.mu.Unlock()
+}
+
+// SetAllowedOrigins configures additional non-loopback Origin values permitted
+// on /mcp requests. Loopback origins are always permitted. An entry that is not
+// an origin is skipped with a warning. CORS preflight is refused for every
+// origin, so a page on another origin than /mcp needs more than an entry here:
+// a proxy that serves both on one origin, or that answers the preflight.
+func (s *Server) SetAllowedOrigins(origins []string) {
+	cleaned := make([]string, 0, len(origins))
+	for _, entry := range origins {
+		origin, ok := canonicalOrigin(entry)
+		if !ok {
+			slog.Warn("ignoring MCP allowed origin, want scheme://host[:port]", "origin", entry)
+			continue
+		}
+		cleaned = append(cleaned, origin)
+	}
+	s.mu.Lock()
+	s.allowedOrigins = cleaned
+	s.mu.Unlock()
 }
 
 // registerTools registers all MCP tools.
@@ -572,6 +616,9 @@ func (s *Server) registerTools() {
 			},
 			schemaRequired: []string{paramStep},
 		},
+		Annotations: map[string]any{
+			"readOnlyHint": false,
+		},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			if s.trigger == nil {
 				return nil, errPipelineTriggerNotEnabled
@@ -710,9 +757,9 @@ func (s *Server) registerTools() {
 	})
 	s.registerTool(Tool{
 		Name: "sleeper_create_transaction",
-		Description: "Add and/or drop players on a roster in one of your Sleeper leagues. This changes the real " +
+		Description: "Add and/or drop players on your roster in one of your Sleeper leagues. This changes the real " +
 			"roster at once: call it only when the user has clearly asked for the move, and pass confirm=true. " +
-			"Adds are free-agent pickups. The roster defaults to yours in the league. " +
+			"Adds are free-agent pickups and always apply to your own roster in the league. " +
 			"Requires the Sleeper GraphQL token.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
@@ -720,24 +767,96 @@ func (s *Server) registerTools() {
 				paramLeagueID: map[string]any{schemaType: schemaTypeString},
 				paramAdds:     map[string]any{schemaType: schemaTypeArray, schemaItems: map[string]any{schemaType: schemaTypeString}},
 				paramDrops:    map[string]any{schemaType: schemaTypeArray, schemaItems: map[string]any{schemaType: schemaTypeString}},
-				paramRosterID: map[string]any{schemaType: schemaTypeInteger, schemaDescription: "Defaults to your roster in the league"},
-				paramType:     map[string]any{schemaType: schemaTypeString, schemaDefault: txnTypeFreeAgent},
-				paramConfirm:  map[string]any{schemaType: schemaTypeBoolean, schemaDescription: "Must be true"},
+				paramType: map[string]any{
+					schemaType:    schemaTypeString,
+					schemaDefault: txnTypeFreeAgent,
+					schemaEnum:    []string{txnTypeFreeAgent},
+				},
+				paramConfirm: map[string]any{schemaType: schemaTypeBoolean, schemaDescription: "Must be true"},
 			},
-			schemaRequired: []string{paramLeagueID, paramConfirm},
+			schemaRequired:         []string{paramLeagueID, paramConfirm},
+			"additionalProperties": false,
+		},
+		Annotations: map[string]any{
+			"destructiveHint": true,
+			"readOnlyHint":    false,
+			"openWorldHint":   true,
 		},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			req := query.TransactionRequest{
-				LeagueID: getStr(args, paramLeagueID),
-				Type:     getStr(args, paramType),
-				Adds:     toStrSlice(args[paramAdds]),
-				Drops:    toStrSlice(args[paramDrops]),
-				RosterID: getInt(args, paramRosterID, 0),
-				Confirm:  getBool(args, paramConfirm),
+			req, err := transactionArgs(args)
+			if err != nil {
+				return nil, err
 			}
-			return s.query.CreateLeagueTransaction(ctx, &req)
+			return s.query.CreateLeagueTransaction(ctx, req)
 		},
 	})
+}
+
+// transactionArgs reads the arguments of sleeper_create_transaction. The tool
+// changes a real roster at once, so an argument it does not know or cannot read
+// refuses the whole call. Acting on the rest could turn an add/drop into a bare
+// drop.
+func transactionArgs(args map[string]any) (*query.TransactionRequest, error) {
+	if args[paramRosterID] != nil {
+		return nil, errRosterOverrideNotAllowed
+	}
+	for name, value := range args {
+		switch name {
+		case paramLeagueID, paramAdds, paramDrops, paramType, paramConfirm:
+		default:
+			if value != nil {
+				return nil, fmt.Errorf("%w: %s", errUnknownArgument, name)
+			}
+		}
+	}
+	adds, err := playerIDs(args, paramAdds)
+	if err != nil {
+		return nil, err
+	}
+	drops, err := playerIDs(args, paramDrops)
+	if err != nil {
+		return nil, err
+	}
+	return &query.TransactionRequest{
+		LeagueID: getStr(args, paramLeagueID),
+		Type:     getStr(args, paramType),
+		Adds:     adds,
+		Drops:    drops,
+		Confirm:  getBool(args, paramConfirm),
+	}, nil
+}
+
+// playerIDs reads an optional list of player ids. An id is a string, or a plain
+// number as some agents send it.
+func playerIDs(args map[string]any, key string) ([]string, error) {
+	if args[key] == nil {
+		return nil, nil
+	}
+	items, ok := args[key].([]any)
+	if !ok {
+		return nil, fmt.Errorf("%s %w", key, errPlayerIDList)
+	}
+	if len(items) > maxTxnPlayers {
+		return nil, fmt.Errorf("%s %w: %d, limit %d", key, errTooManyPlayers, len(items), maxTxnPlayers)
+	}
+	ids := make([]string, 0, len(items))
+	for _, item := range items {
+		id := ""
+		switch v := item.(type) {
+		case string:
+			id = strings.TrimSpace(v)
+		case float64:
+			// Beyond this limit a float64 no longer holds every whole number.
+			if v > 0 && v < 1<<53 && v == math.Trunc(v) {
+				id = strconv.FormatFloat(v, 'f', -1, 64)
+			}
+		}
+		if id == "" {
+			return nil, fmt.Errorf("%s %w", key, errPlayerIDList)
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
 }
 
 // statQueryArgs builds the stat query arguments shared by the stat tools.
@@ -864,8 +983,7 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 // - POST with JSON-RPC body → response (JSON or SSE)
 // - GET → SSE stream for server-initiated messages (not used currently).
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !s.validateMCPRequest(w, r) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
@@ -898,11 +1016,15 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		s.mu.RLock()
 		tools := make([]map[string]any, 0, len(s.tools))
 		for _, tool := range s.tools {
-			tools = append(tools, map[string]any{
+			entry := map[string]any{
 				"name":        tool.Name,
 				"description": tool.Description,
 				"inputSchema": tool.InputSchema,
-			})
+			}
+			if len(tool.Annotations) > 0 {
+				entry["annotations"] = tool.Annotations
+			}
+			tools = append(tools, entry)
 		}
 		s.mu.RUnlock()
 		writeJSONRPCResult(w, req.ID, map[string]any{"tools": tools})
@@ -952,6 +1074,115 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSONRPCError(w, req.ID, -32601, "method not found: "+req.Method)
 	}
+}
+
+// validateMCPRequest enforces Streamable HTTP transport security per the MCP
+// 2025-03-26 specification:
+//   - Only POST is accepted (405); CORS preflight OPTIONS receives 405 with no
+//     Access-Control-Allow-Origin header.
+//   - If an Origin header is present, it must be a loopback origin or in the
+//     configured allowlist (403). Browsers always include Origin on POST
+//     requests (both cross-origin and same-origin DNS-rebinding requests),
+//     whereas non-browser CLI and Docker service-to-service clients omit it.
+//   - If an auth token is configured, a matching Bearer token is required (401).
+//   - Content-Type must parse as application/json (415), blocking CORS-simple
+//     text/plain or form-encoded browser POST requests without preflight.
+func (s *Server) validateMCPRequest(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return false
+	}
+	s.mu.RLock()
+	authToken := s.authToken
+	allowedOrigins := s.allowedOrigins
+	s.mu.RUnlock()
+
+	if origin := r.Header.Get("Origin"); origin != "" && !isAllowedOrigin(origin, allowedOrigins) {
+		http.Error(w, "forbidden origin", http.StatusForbidden)
+		return false
+	}
+	if authToken != "" && !hasValidBearerToken(r.Header.Get("Authorization"), authToken) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="mcp"`)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return false
+	}
+	if !isJSONContentType(r.Header.Get("Content-Type")) {
+		http.Error(w, "unsupported media type: expected application/json", http.StatusUnsupportedMediaType)
+		return false
+	}
+	return true
+}
+
+// isJSONContentType returns true when the Content-Type header's media type is
+// application/json (parameters such as charset=utf-8 are allowed).
+func isJSONContentType(header string) bool {
+	mediaType, _, err := mime.ParseMediaType(header)
+	return err == nil && mediaType == contentTypeJSON
+}
+
+// canonicalOrigin rewrites a configured origin the way browsers send it in the
+// Origin header: without a trailing slash or the scheme's default port. It
+// returns false for anything but scheme://host[:port], such as "null" or a URL
+// with a path.
+func canonicalOrigin(entry string) (string, bool) {
+	entry = strings.TrimSuffix(strings.TrimSpace(entry), "/")
+	u, err := url.Parse(entry)
+	if err != nil || u.Host == "" || !strings.EqualFold(entry, u.Scheme+"://"+u.Host) {
+		return "", false
+	}
+	host := u.Host
+	switch u.Scheme {
+	case "https":
+		host = strings.TrimSuffix(host, ":443")
+	case "http":
+		host = strings.TrimSuffix(host, ":80")
+	}
+	return u.Scheme + "://" + host, true
+}
+
+// isAllowedOrigin returns true when origin is a loopback origin or matches an
+// explicitly configured allowed origin.
+func isAllowedOrigin(origin string, extra []string) bool {
+	if isLoopbackOrigin(origin) {
+		return true
+	}
+	for _, allowed := range extra {
+		if strings.EqualFold(origin, allowed) {
+			return true
+		}
+	}
+	return false
+}
+
+// isLoopbackOrigin reports whether origin is an http or https origin targeting
+// a loopback host (localhost, 127.0.0.0/8, or ::1) with an optional port.
+func isLoopbackOrigin(origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	if u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" {
+		return true
+	}
+	addr, err := netip.ParseAddr(host)
+	return err == nil && addr.IsLoopback()
+}
+
+// hasValidBearerToken validates an Authorization header carrying a Bearer
+// token using constant-time comparison.
+func hasValidBearerToken(authHeader, expected string) bool {
+	scheme, token, ok := strings.Cut(authHeader, " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(token), []byte(expected)) == 1
 }
 
 // missingRequired returns the names of any InputSchema "required" fields not

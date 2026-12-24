@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -60,5 +61,94 @@ func TestServerConfig_NoMetricsAddr(t *testing.T) {
 	}
 	if cfg.Telemetry.MetricsAddr != "" {
 		t.Errorf("Telemetry.MetricsAddr should be empty when server.metricsAddr is set, got %q", cfg.Telemetry.MetricsAddr)
+	}
+}
+
+func TestServerConfig_MCPSecurityOptions(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	raw := "server:\n  mcpAuthToken: \"yaml-token\"\n  mcpAllowedOrigins:\n    - \"https://ui.homelab.local\"\n"
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.MCPAuthToken != "yaml-token" {
+		t.Errorf("MCPAuthToken = %q, want %q", cfg.Server.MCPAuthToken, "yaml-token")
+	}
+	if len(cfg.Server.MCPAllowedOrigins) != 1 || cfg.Server.MCPAllowedOrigins[0] != "https://ui.homelab.local" {
+		t.Errorf("MCPAllowedOrigins = %v", cfg.Server.MCPAllowedOrigins)
+	}
+
+	// Env fallback when YAML leaves mcpAuthToken empty.
+	t.Setenv("FF_MCP_AUTH_TOKEN", "env-token")
+	path2 := filepath.Join(dir, "config2.yaml")
+	if writeErr := os.WriteFile(path2, []byte("server:\n  mcpAddr: \":3100\"\n"), 0o600); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	cfg2, err := Load(path2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg2.Server.MCPAuthToken != "env-token" {
+		t.Errorf("MCPAuthToken from env = %q, want %q", cfg2.Server.MCPAuthToken, "env-token")
+	}
+}
+
+func TestServerConfig_MCPAuthTokenResolution(t *testing.T) {
+	cases := []struct {
+		name    string
+		yaml    string // server.mcpAuthToken; "" leaves the key out
+		env     string // FF_MCP_AUTH_TOKEN
+		want    string
+		wantErr bool
+	}{
+		{name: "neither set"},
+		{name: "env only", env: "env-token", want: "env-token"},
+		{name: "config wins over env", yaml: "yaml-token", env: "env-token", want: "yaml-token"},
+		{name: "surrounding space trimmed", yaml: " yaml-token ", want: "yaml-token"},
+		{name: "reference", yaml: "${FF_TEST_MCP_TOKEN}", want: "referenced"},
+		{name: "reference without braces", yaml: "$FF_TEST_MCP_TOKEN", want: "referenced"},
+		// A "$" is part of the token. Expanding it would leave a shorter one.
+		{name: "dollar in literal", yaml: "k9$Lm2pQx7", want: "k9$Lm2pQx7"},
+		{name: "leading dollar in literal", yaml: "$k9-Lm2pQx7", want: "$k9-Lm2pQx7"},
+		{name: "dollar in env value", env: "k9$Lm2pQx7", want: "k9$Lm2pQx7"},
+		// Set but blank must not start the server with /mcp open.
+		{name: "unset reference", yaml: "${FF_TEST_MCP_UNSET}", wantErr: true},
+		{name: "unset reference without braces", yaml: "$FF_TEST_MCP_UNSET", wantErr: true},
+		{name: "blank config value", yaml: "  ", wantErr: true},
+		{name: "blank env value", env: "  ", wantErr: true},
+		{name: "unset reference falls back to env", yaml: "${FF_TEST_MCP_UNSET}", env: "env-token", want: "env-token"},
+		{name: "blank config value falls back to env", yaml: "  ", env: "env-token", want: "env-token"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("FF_TEST_MCP_TOKEN", "referenced")
+			t.Setenv("FF_TEST_MCP_UNSET", "")
+			t.Setenv("FF_MCP_AUTH_TOKEN", tc.env)
+			raw := "server:\n  mcpAddr: \":3100\"\n"
+			if tc.yaml != "" {
+				raw += "  mcpAuthToken: \"" + tc.yaml + "\"\n"
+			}
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if tc.wantErr {
+				if !errors.Is(err, errBlankAuthToken) {
+					t.Fatalf("got %v, want errBlankAuthToken", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Server.MCPAuthToken != tc.want {
+				t.Errorf("MCPAuthToken = %q, want %q", cfg.Server.MCPAuthToken, tc.want)
+			}
+		})
 	}
 }

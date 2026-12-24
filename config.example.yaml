@@ -2,7 +2,11 @@
 # Copy to config.yaml and adjust for your environment.
 
 server:
-  mcpAddr: ":3100"          # MCP Streamable HTTP endpoint
+  mcpAddr: ":3100"          # MCP Streamable HTTP endpoint; use "127.0.0.1:3100" outside a container
+  # mcpAuthToken: ""        # optional Bearer token for /mcp, or one "${VAR}" (or env FF_MCP_AUTH_TOKEN)
+  # mcpAllowedOrigins: []   # optional extra browser Origins, as scheme://host[:port], allowed alongside loopback.
+  #                         # CORS preflight is refused, so a page on another origin than /mcp also needs a
+  #                         # proxy that serves both on one origin or answers the preflight itself.
 
 database:
   dsn: "postgres://fantasy:${FF_PG_PASSWORD}@ff-pg:5432/fantasy_football?sslmode=disable"
