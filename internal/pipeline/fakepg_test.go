@@ -162,6 +162,9 @@ func (s *scriptedDB) execute(backend *pgproto3.Backend, sql string, txStatus byt
 func (s *scriptedDB) record(sql string) scriptedAnswer {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if sql == "-- ping" { // pgxpool checks a connection that was idle for a second
+		return scriptedOK
+	}
 	s.statements = append(s.statements, sql)
 	for _, rule := range s.rules {
 		if strings.Contains(sql, rule.match) {
@@ -268,6 +271,7 @@ func newScriptedLLM(t *testing.T, reply func(prompt string) string) (*llm.Client
 		script.mu.Unlock()
 		content := reply(prompt.String())
 		if content == "" {
+			w.Header().Set("Retry-After", "60") // too long to wait, so the client does not retry
 			http.Error(w, "overloaded", http.StatusServiceUnavailable)
 			return
 		}
@@ -298,6 +302,7 @@ func newScriptedEmbedder(t *testing.T, count func(inputs int) int) *embed.Client
 		}
 		vectors := count(len(request.Input))
 		if vectors < 0 {
+			w.Header().Set("Retry-After", "60") // too long to wait, so the client does not retry
 			http.Error(w, "overloaded", http.StatusServiceUnavailable)
 			return
 		}

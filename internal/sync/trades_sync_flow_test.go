@@ -137,9 +137,7 @@ func TestTradesSyncDoesNotCountTradeWithoutTransaction(t *testing.T) {
 	})
 
 	result, err := NewLeaguemateTradesSyncer(database.pool, api.client).Sync(t.Context(), 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	wantWireError(t, err)
 	if result.TradesStored != 0 || len(database.calls(tradeUpsertSQL)) != 0 {
 		t.Errorf("stored %d trades outside a transaction", result.TradesStored)
 	}

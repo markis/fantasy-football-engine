@@ -121,8 +121,17 @@ func (f *FactExtractor) ExtractBatch(ctx context.Context, limit int) (*FactsResu
 	rows.Close()
 
 	result := &FactsResult{Status: "ok"}
+	var outcomes util.BatchErrors
 	for _, id := range itemIDs {
+		if ctx.Err() != nil {
+			break
+		}
 		n, err := f.extractOne(ctx, id)
+		if errors.Is(err, errMalformedFacts) {
+			outcomes.Record(nil) // the services work, only this answer is unusable
+		} else {
+			outcomes.Record(err)
+		}
 		if err != nil {
 			slog.Warn("extract facts", "id", id, "err", err)
 			result.Errors++
@@ -132,7 +141,7 @@ func (f *FactExtractor) ExtractBatch(ctx context.Context, limit int) (*FactsResu
 		result.FactsExtracted += n
 	}
 	slog.Info("fact extraction complete", "processed", result.Processed, "facts", result.FactsExtracted)
-	return result, nil
+	return result, outcomes.Err(ctx, "extract facts")
 }
 
 // factSource holds the title/body and timestamps used to extract facts for

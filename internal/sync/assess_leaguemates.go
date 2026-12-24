@@ -11,6 +11,7 @@ import (
 	"ff-engine/internal/db"
 	"ff-engine/internal/llm"
 	"ff-engine/internal/models"
+	"ff-engine/internal/util"
 )
 
 const defaultAssessorTimezone = "America/New_York"
@@ -134,26 +135,35 @@ func (a *LeaguemateAssessor) Assess(ctx context.Context, batch int) (*AssessResu
 		return nil, fmt.Errorf("iterate leaguemates for assessment: %w", err)
 	}
 
+	var outcomes util.BatchErrors
 	for _, uid := range userIDs {
-		signals, err := a.computeSignals(ctx, uid)
-		if err != nil {
-			slog.Warn("compute leaguemate signals", "user", uid, "err", err)
-			continue
+		if ctx.Err() != nil {
+			break
 		}
-		dossier, err := a.generateDossier(ctx, signals)
+		err := a.assessOne(ctx, snapshotDate, uid)
+		outcomes.Record(err)
 		if err != nil {
-			slog.Warn("generate dossier", "user", uid, "err", err)
-			continue
-		}
-		if err := a.snapshotSignal(ctx, snapshotDate, uid, signals, dossier); err != nil {
-			slog.Warn("snapshot signal", "user", uid, "err", err)
+			slog.Warn("assess leaguemate", "user", uid, "err", err)
 			continue
 		}
 		result.Assessed++
 	}
 
 	slog.Info("leaguemate assessment complete", "assessed", result.Assessed)
-	return result, nil
+	return result, outcomes.Err(ctx, "assess leaguemates")
+}
+
+// assessOne stores one leaguemate's signals and dossier for the week.
+func (a *LeaguemateAssessor) assessOne(ctx context.Context, snapshotDate time.Time, uid string) error {
+	signals, err := a.computeSignals(ctx, uid)
+	if err != nil {
+		return err
+	}
+	dossier, err := a.generateDossier(ctx, signals)
+	if err != nil {
+		return err
+	}
+	return a.snapshotSignal(ctx, snapshotDate, uid, signals, dossier)
 }
 
 type leaguemateSignals struct {

@@ -86,8 +86,11 @@ func (s *FPInjuriesSyncer) Sync(ctx context.Context) (*FPInjuriesResult, error) 
 		result.PlayersUpdated += flushInjuryBatch(ctx, s.pool, &batch, batchPIDs)
 	}
 
+	if ctx.Err() != nil {
+		return result, fmt.Errorf("store FP injuries: %w", ctx.Err())
+	}
 	slog.Info("FP injuries sync complete", "fetched", result.InjuriesFetched, "updated", result.PlayersUpdated)
-	return result, nil
+	return result, checkStored("store FP injuries", result.InjuriesFetched-result.Unmatched, result.PlayersUpdated)
 }
 
 // fetchFPInjuriesData fetches and decodes the raw FantasyPros injuries

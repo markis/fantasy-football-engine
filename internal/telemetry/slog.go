@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 
@@ -9,9 +10,12 @@ import (
 	"go.opentelemetry.io/otel"
 )
 
+// logLevel is the lowest level that is logged, to stdout and to OTel.
+const logLevel = slog.LevelInfo
+
 func installSlogHandler(serviceName string) {
 	jsonHandler := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
-		Level: slog.LevelInfo,
+		Level: logLevel,
 	})
 
 	otelHandler := otelslog.NewHandler(
@@ -20,8 +24,26 @@ func installSlogHandler(serviceName string) {
 		otelslog.WithSource(true),
 	)
 
-	handler := newFanoutHandler(jsonHandler, otelHandler)
+	handler := newFanoutHandler(jsonHandler, minLevelHandler{Handler: otelHandler, level: logLevel})
 	slog.SetDefault(slog.New(handler))
+}
+
+// minLevelHandler drops records below level. The OTel handler has no such option.
+type minLevelHandler struct {
+	slog.Handler
+	level slog.Level
+}
+
+func (h minLevelHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return level >= h.level && h.Handler.Enabled(ctx, level)
+}
+
+func (h minLevelHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return minLevelHandler{Handler: h.Handler.WithAttrs(attrs), level: h.level}
+}
+
+func (h minLevelHandler) WithGroup(name string) slog.Handler {
+	return minLevelHandler{Handler: h.Handler.WithGroup(name), level: h.level}
 }
 
 type fanoutHandler struct {
@@ -41,20 +63,20 @@ func (h *fanoutHandler) Enabled(ctx context.Context, level slog.Level) bool {
 	return false
 }
 
-// Handle implements slog.Handler. The record param is passed by value per the
+// Handle implements slog.Handler. A handler that fails does not keep the record
+// from the others. The record param is passed by value per the
 // interface contract; gocritic's hugeParam is unavoidable here.
 //
 //nolint:gocritic // record by value is dictated by slog.Handler
 func (h *fanoutHandler) Handle(ctx context.Context, record slog.Record) error {
+	var errs []error
 	for _, handler := range h.handlers {
 		if !handler.Enabled(ctx, record.Level) {
 			continue
 		}
-		if err := handler.Handle(ctx, record.Clone()); err != nil {
-			return err //nolint:wrapcheck // forwarding interface errors
-		}
+		errs = append(errs, handler.Handle(ctx, record.Clone()))
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (h *fanoutHandler) WithAttrs(attrs []slog.Attr) slog.Handler {

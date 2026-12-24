@@ -268,9 +268,7 @@ type tradeRow struct {
 
 // PlayerTradeValue shows what a player has actually been traded for across tracked leagues.
 func (s *Service) PlayerTradeValue(ctx context.Context, playerID string, limit int) ([]map[string]any, error) {
-	if limit <= 0 {
-		limit = 12
-	}
+	limit = rowLimit(limit, 12)
 	trades, err := s.fetchPlayerTrades(ctx, playerID, limit)
 	if err != nil {
 		return nil, err

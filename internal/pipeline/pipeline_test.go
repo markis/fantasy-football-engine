@@ -349,6 +349,7 @@ func newEmbedStub(t *testing.T) (*embed.Client, *atomic.Int32) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		if slices.Contains(req.Input, "bad") {
+			w.Header().Set("Retry-After", "60") // too long to wait, so the client does not retry
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = io.WriteString(w, `{"error":{"message":"input is too large to process. increase the physical batch size"}}`)
 			return
@@ -387,7 +388,7 @@ func TestEmbedSliceSendsHealthyChunksInOneRequest(t *testing.T) {
 	client, requests := newEmbedStub(t)
 	items := numberedChunks(32)
 
-	embedded, vecs := NewEmbedder(nil, client, 32, 8).embedSlice(context.Background(), items)
+	embedded, vecs, _ := NewEmbedder(nil, client, 32, 8).embedSlice(context.Background(), items)
 	if !slices.Equal(embedded, items) || len(vecs) != len(items) {
 		t.Fatalf("embedded %d chunks with %d vectors, want all %d", len(embedded), len(vecs), len(items))
 	}
@@ -402,11 +403,44 @@ func TestEmbedSliceBadChunkOnlyLosesItself(t *testing.T) {
 	items := numberedChunks(32)
 	items[7].text = "bad"
 
-	embedded, vecs := NewEmbedder(nil, client, 32, 8).embedSlice(context.Background(), items)
+	embedded, vecs, _ := NewEmbedder(nil, client, 32, 8).embedSlice(context.Background(), items)
 	if want := slices.Delete(slices.Clone(items), 7, 8); !slices.Equal(embedded, want) {
 		t.Fatalf("embedded %d chunks, want every chunk except the bad one (%d)", len(embedded), len(want))
 	}
 	checkStoredVectors(t, embedded, vecs)
+}
+
+// Each request in an outage takes the time of its retries, so the slice does not
+// try every chunk. A single failure can be the fault of the chunk.
+func TestEmbedSliceEndsInAnOutage(t *testing.T) {
+	const chunks = 5
+	for name, tc := range map[string]struct {
+		unavailable                func(request, inputs int) bool
+		wantRequests, wantEmbedded int
+	}{
+		"outage":                    {func(int, int) bool { return true }, 2, 0},
+		"only the batch is refused": {func(_, inputs int) bool { return inputs > 1 }, 1 + chunks, chunks},
+		"one chunk is refused":      {func(request, _ int) bool { return request == 1 || request == 3 }, 1 + chunks, chunks - 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			requests := 0
+			client := newScriptedEmbedder(t, func(inputs int) int {
+				requests++
+				if tc.unavailable(requests, inputs) {
+					return -1
+				}
+				return inputs
+			})
+			embedded, vecs, err := NewEmbedder(nil, client, chunks, 1).embedSlice(t.Context(), numberedChunks(chunks))
+			if requests != tc.wantRequests || len(embedded) != tc.wantEmbedded || len(vecs) != tc.wantEmbedded {
+				t.Errorf("%d requests, %d chunks and %d vectors, want %d requests and %d chunks",
+					requests, len(embedded), len(vecs), tc.wantRequests, tc.wantEmbedded)
+			}
+			if complete := tc.wantEmbedded == chunks; complete != (err == nil) {
+				t.Errorf("error = %v with %d of %d chunks embedded", err, len(embedded), chunks)
+			}
+		})
+	}
 }
 
 func TestExtractTopics(t *testing.T) {
@@ -736,6 +770,9 @@ func TestClassifyRelevance_PropagatesErrors(t *testing.T) {
 	var status int
 	var reply string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if status != http.StatusOK {
+			w.Header().Set("Retry-After", "60") // too long to wait, so the client does not retry
+		}
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(reply))
 	}))
@@ -913,8 +950,10 @@ func TestBodyFetcher_FetchArticleHTML(t *testing.T) {
 			w.Header().Set("Content-Type", "application/pdf")
 			_, _ = w.Write([]byte(strings.Repeat("%PDF-1.7 ", 100)))
 		case "/503":
+			w.Header().Set("Retry-After", "60") // too long to wait, so the client does not retry
 			w.WriteHeader(http.StatusServiceUnavailable)
 		case "/429":
+			w.Header().Set("Retry-After", "60") // too long to wait, so the client does not retry
 			w.WriteHeader(http.StatusTooManyRequests)
 		case "/404":
 			w.WriteHeader(http.StatusNotFound)

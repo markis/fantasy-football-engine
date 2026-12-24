@@ -14,6 +14,7 @@ import (
 
 	"ff-engine/internal/db"
 	"ff-engine/internal/sleeper"
+	"ff-engine/internal/util"
 )
 
 // LeaguemateTradesSyncer stores completed trades from mapped leagues.
@@ -50,7 +51,13 @@ type tradeTx interface {
 	Rollback(ctx context.Context) error
 }
 
-// Sync stores completed trades from mapped leagues for the current season.
+// tradeOutcomes tells how the requests to Sleeper and the writes went.
+type tradeOutcomes struct {
+	reads, writes util.BatchErrors
+}
+
+// Sync stores completed trades from mapped leagues for the current season. It
+// returns an error if no week could be read, no trade could be stored or ctx ends.
 func (s *LeaguemateTradesSyncer) Sync(ctx context.Context, maxWeeks int) (*TradesSyncResult, error) {
 	if maxWeeks <= 0 {
 		maxWeeks = 3
@@ -71,19 +78,26 @@ func (s *LeaguemateTradesSyncer) Sync(ctx context.Context, maxWeeks int) (*Trade
 
 	currentWeek := s.sleeper.CurrentWeek(ctx)
 
+	var outcomes tradeOutcomes
 	for _, lg := range leagues {
+		if ctx.Err() != nil {
+			break
+		}
 		// Skip drafting/pre_draft leagues.
 		if lg.status == "drafting" || lg.status == "pre_draft" {
 			continue
 		}
 
 		scanWeeks := scanWeeksFor(currentWeek, maxWeeks)
-		result.TradesStored += s.processLeagueTrades(ctx, lg, scanWeeks, watchSet)
+		result.TradesStored += s.processLeagueTrades(ctx, lg, scanWeeks, watchSet, &outcomes)
 		result.LeaguesScanned++
 	}
 
 	slog.Info("trades sync complete", "trades", result.TradesStored, "leagues", result.LeaguesScanned)
-	return result, nil
+	if err := outcomes.reads.Err(ctx, "read transactions"); err != nil {
+		return result, err
+	}
+	return result, outcomes.writes.Err(ctx, "store trades")
 }
 
 // fetchLeagues loads mapped leagues for the given season used as candidates
@@ -146,22 +160,32 @@ func scanWeeksFor(currentWeek, maxWeeks int) []int {
 
 // processLeagueTrades scans the given weeks for one league's completed trades
 // and stores them, returning the number of trades stored.
-func (s *LeaguemateTradesSyncer) processLeagueTrades(ctx context.Context, lg leagueInfo, weeks []int, watchSet map[string]bool) int {
+func (s *LeaguemateTradesSyncer) processLeagueTrades(
+	ctx context.Context, lg leagueInfo, weeks []int, watchSet map[string]bool, outcomes *tradeOutcomes,
+) int {
 	stored := 0
 	for _, week := range weeks {
+		if ctx.Err() != nil {
+			break
+		}
 		txns, err := s.sleeper.GetLeagueTransactions(ctx, lg.id, week)
+		outcomes.reads.Record(err)
 		if err != nil {
 			slog.Warn("get transactions", "league", lg.id, "week", week, "err", err)
 			continue
 		}
 		for i := range txns {
 			t := &txns[i]
-			if t.Type != "trade" || t.Status != "complete" {
+			if t.Type != "trade" || t.Status != "complete" || t.TxnID == "" {
 				continue
 			}
-			if s.storeTrade(ctx, t, lg.id, lg.isMarkisLeague, watchSet) {
-				stored++
+			err := s.storeTrade(ctx, t, lg.id, lg.isMarkisLeague, watchSet)
+			outcomes.writes.Record(err)
+			if err != nil {
+				slog.Warn("store trade", "id", t.TxnID, "err", err)
+				continue
 			}
+			stored++
 		}
 	}
 	return stored
@@ -173,21 +197,12 @@ func (s *LeaguemateTradesSyncer) storeTrade(
 	leagueID string,
 	isMarkisLeague bool,
 	watchSet map[string]bool,
-) bool {
-	if t.TxnID == "" {
-		return false
-	}
-
+) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		slog.Warn("begin trade tx", "id", t.TxnID, "err", err)
-		return false
+		return fmt.Errorf("begin trade tx: %w", err)
 	}
-	if err := storeTradeInTx(ctx, tx, t, leagueID, isMarkisLeague, watchSet); err != nil {
-		slog.Warn("store trade", "id", t.TxnID, "err", err)
-		return false
-	}
-	return true
+	return storeTradeInTx(ctx, tx, t, leagueID, isMarkisLeague, watchSet)
 }
 
 // storeTradeInTx atomically upserts a completed trade and its assets within

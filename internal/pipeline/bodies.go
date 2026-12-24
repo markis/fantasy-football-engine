@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/net/html/charset"
 
 	"ff-engine/internal/db"
@@ -76,6 +77,9 @@ const (
 var botBlockedHosts = map[string]bool{
 	"www.espn.com": true,
 }
+
+// errBodyUnavailable is a failure that may be gone on the next try.
+var errBodyUnavailable = errors.New("article could not be fetched or stored")
 
 type bodyFetchOutcome int
 
@@ -174,7 +178,11 @@ func (b *BodyFetcher) FetchBatch(ctx context.Context, limit int) (*BodyFetchResu
 
 	result := &BodyFetchResult{Checked: len(items), Status: "ok"}
 
+	var outcomes util.BatchErrors
 	for i := range items {
+		if ctx.Err() != nil {
+			break
+		}
 		item := &items[i]
 		// Claim the row atomically and retrieve the incremented attempt count.
 		var attempts int
@@ -184,11 +192,20 @@ func (b *BodyFetcher) FetchBatch(ctx context.Context, limit int) (*BodyFetchResu
 			WHERE id = $1 AND body_fetch_status = 'pending'
 			RETURNING body_fetch_attempts
 		`, item.id).Scan(&attempts); claimErr != nil {
-			slog.Warn("mark fetching", "id", item.id, "err", claimErr)
+			// Without a row, another run has claimed the item in the meantime.
+			if !errors.Is(claimErr, pgx.ErrNoRows) {
+				slog.Warn("mark fetching", "id", item.id, "err", claimErr)
+				outcomes.Record(fmt.Errorf("claim item: %w", claimErr))
+			}
 			continue
 		}
 
 		outcome := b.processItem(ctx, item)
+		if outcome == bodyOutcomeRetry {
+			outcomes.Record(errBodyUnavailable)
+		} else if mayRequest(item.url) {
+			outcomes.Record(nil) // stored, or the site works and only this article is unusable
+		}
 		switch {
 		case outcome == bodyOutcomeFetched:
 			result.Fetched++
@@ -210,7 +227,7 @@ func (b *BodyFetcher) FetchBatch(ctx context.Context, limit int) (*BodyFetchResu
 	}
 
 	slog.Info("body fetch complete", "checked", result.Checked, "fetched", result.Fetched, "skipped", result.Skipped)
-	return result, nil
+	return result, outcomes.Err(ctx, "fetch bodies")
 }
 
 func (b *BodyFetcher) loadPendingItems(ctx context.Context, limit int) ([]pendingItem, error) {
@@ -255,12 +272,18 @@ func (b *BodyFetcher) loadPendingItems(ctx context.Context, limit int) ([]pendin
 	return items, nil
 }
 
+// mayRequest reports whether an article may be requested at all: its URL is not
+// an internal one, and its site does not refuse every bot.
+func mayRequest(rawURL string) bool {
+	parsed, err := telemetry.ValidateExternalURL(rawURL)
+	return err == nil && !isBotBlockedHost(parsed)
+}
+
 // fetchArticleHTML downloads raw HTML for a single URL, distinguishing
 // transient HTTP/network failures from permanent ones (4xx, bot-blocked hosts,
 // non-HTML Content-Type, or stub bodies).
 func (b *BodyFetcher) fetchArticleHTML(ctx context.Context, rawURL string) (string, bodyFetchOutcome) {
-	parsed, err := telemetry.ValidateExternalURL(rawURL)
-	if err != nil || isBotBlockedHost(parsed) {
+	if !mayRequest(rawURL) {
 		return "", bodyOutcomePermanent
 	}
 
@@ -271,7 +294,7 @@ func (b *BodyFetcher) fetchArticleHTML(ctx context.Context, rawURL string) (stri
 	req.Header.Set("User-Agent", bodyUserAgent)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml")
 
-	resp, err := b.httpClient().Do(req)
+	resp, err := telemetry.DoWithRetry(b.httpClient(), req)
 	if err != nil {
 		// The error quotes the last redirect target, which can be megabytes long.
 		slog.Warn("fetch body", "url", util.TruncateRunes(rawURL, 300), "err", util.TruncateRunes(err.Error(), 1000))
@@ -280,6 +303,7 @@ func (b *BodyFetcher) fetchArticleHTML(ctx context.Context, rawURL string) (stri
 	defer resp.Body.Close()
 
 	if statusOutcome := classifyBodyHTTPStatus(resp.StatusCode); statusOutcome != bodyOutcomeFetched {
+		slog.Warn("fetch body", "url", util.TruncateRunes(rawURL, 300), "status", resp.StatusCode)
 		return "", statusOutcome
 	}
 
@@ -289,6 +313,7 @@ func (b *BodyFetcher) fetchArticleHTML(ctx context.Context, rawURL string) (stri
 
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyFetchBytes))
 	if err != nil {
+		slog.Warn("read body", "url", util.TruncateRunes(rawURL, 300), "err", err)
 		return "", bodyOutcomeRetry
 	}
 	if len(bodyBytes) < minRawBodyBytes {

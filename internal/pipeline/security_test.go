@@ -87,9 +87,12 @@ func TestBodyFetcher_DoesNotRequestBotBlockedHost(t *testing.T) {
 	t.Parallel()
 
 	requests := 0
-	bf := &BodyFetcher{client: &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+	bf := &BodyFetcher{client: &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
 		requests++
-		return nil, http.ErrHandlerTimeout
+		return &http.Response{
+			StatusCode: http.StatusServiceUnavailable, Body: http.NoBody, Request: req,
+			Header: http.Header{"Retry-After": {"60"}}, // too long to wait, so the client does not retry
+		}, nil
 	})}}
 	for i, tc := range []struct {
 		url  string

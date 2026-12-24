@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 
+	promclient "github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -44,17 +46,32 @@ type Provider struct {
 	tracerProvider *sdktrace.TracerProvider
 	meterProvider  *sdkmetric.MeterProvider
 	loggerProvider *sdklog.LoggerProvider
-	promExporter   *prometheus.Exporter
+	promRegistry   *promclient.Registry
 	shutdownFns    []func(ctx context.Context) error
 }
 
 func Init(cfg *Config) (*Provider, error) {
+	res, err := resource.New(context.Background(),
+		resource.WithAttributes(
+			semconv.ServiceName(cfg.ServiceName),
+			semconv.ServiceVersion("0.1.0"),
+			attribute.String("deployment.environment", cfg.Env),
+		),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("telemetry resource: %w", err)
+	}
+
 	if cfg.OTelEndpoint == "" {
 		slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
-			Level: slog.LevelInfo,
+			Level: logLevel,
 		})))
-		slog.Info("telemetry disabled — no OTel endpoint configured")
-		return &Provider{otel: false}, nil
+		p := &Provider{otel: false}
+		if cfg.MetricsAddr != "" {
+			p.initMetrics(res, nil)
+		}
+		slog.Info("OTel export disabled — no OTel endpoint configured", "metricsAddr", cfg.MetricsAddr)
+		return p, nil
 	}
 
 	traceExporter, err := newTraceExporter(cfg.Protocol, cfg.OTelEndpoint)
@@ -70,57 +87,26 @@ func Init(cfg *Config) (*Provider, error) {
 		slog.Warn("telemetry: log exporter init failed — OTel logs disabled", "err", err)
 	}
 
-	res, err := resource.New(context.Background(),
-		resource.WithAttributes(
-			semconv.ServiceName(cfg.ServiceName),
-			semconv.ServiceVersion("0.1.0"),
-			attribute.String("deployment.environment", cfg.Env),
-		),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("telemetry resource: %w", err)
-	}
-
 	p := &Provider{otel: true}
-	var shutdownFns []func(ctx context.Context) error
 
 	if traceExporter != nil {
-		sampler := sdktrace.TraceIDRatioBased(cfg.SampleRate)
+		// A parent-based sampler also records a request whose caller samples it,
+		// whatever the ratio is, so it can't be used to record nothing.
+		sampler := sdktrace.NeverSample()
+		if cfg.SampleRate > 0 {
+			sampler = sdktrace.ParentBased(sdktrace.TraceIDRatioBased(cfg.SampleRate))
+		}
 		tp := sdktrace.NewTracerProvider(
 			sdktrace.WithBatcher(traceExporter),
 			sdktrace.WithResource(res),
-			sdktrace.WithSampler(sdktrace.ParentBased(sampler)),
+			sdktrace.WithSampler(sampler),
 		)
 		otel.SetTracerProvider(tp)
 		p.tracerProvider = tp
-		shutdownFns = append(shutdownFns, tp.Shutdown)
+		p.shutdownFns = append(p.shutdownFns, tp.Shutdown)
 	}
 
-	var readers []sdkmetric.Reader
-
-	if metricExporter != nil {
-		readers = append(readers, sdkmetric.NewPeriodicReader(metricExporter))
-	}
-
-	promExp, err := prometheus.New()
-	if err != nil {
-		slog.Warn("telemetry: prometheus exporter init failed — /metrics disabled", "err", err)
-	} else {
-		readers = append(readers, promExp)
-		p.promExporter = promExp
-	}
-
-	if len(readers) > 0 {
-		mpOpts := make([]sdkmetric.Option, 0, len(readers)+1)
-		for _, r := range readers {
-			mpOpts = append(mpOpts, sdkmetric.WithReader(r))
-		}
-		mpOpts = append(mpOpts, sdkmetric.WithResource(res))
-		mp := sdkmetric.NewMeterProvider(mpOpts...)
-		otel.SetMeterProvider(mp)
-		p.meterProvider = mp
-		shutdownFns = append(shutdownFns, mp.Shutdown)
-	}
+	p.initMetrics(res, metricExporter)
 
 	if logExporter != nil {
 		lp := sdklog.NewLoggerProvider(
@@ -129,7 +115,7 @@ func Init(cfg *Config) (*Provider, error) {
 		)
 		otel.SetLoggerProvider(lp)
 		p.loggerProvider = lp
-		shutdownFns = append(shutdownFns, lp.Shutdown)
+		p.shutdownFns = append(p.shutdownFns, lp.Shutdown)
 	}
 
 	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(
@@ -137,10 +123,38 @@ func Init(cfg *Config) (*Provider, error) {
 		propagation.Baggage{},
 	))
 
-	p.shutdownFns = shutdownFns
 	installSlogHandler(cfg.ServiceName)
 	slog.Info("telemetry initialized", "service", cfg.ServiceName, "endpoint", cfg.OTelEndpoint, "metricsAddr", cfg.MetricsAddr)
 	return p, nil
+}
+
+// initMetrics sets up the metrics: always for Prometheus to scrape, and for
+// OTLP too unless metricExporter is nil.
+func (p *Provider) initMetrics(res *resource.Resource, metricExporter sdkmetric.Exporter) {
+	opts := []sdkmetric.Option{sdkmetric.WithResource(res)}
+	if metricExporter != nil {
+		opts = append(opts, sdkmetric.WithReader(sdkmetric.NewPeriodicReader(metricExporter)))
+	}
+
+	// A registry of its own, with what the default one has: two providers in one
+	// process, as in tests, would break the default one with duplicate metrics.
+	registry := promclient.NewRegistry()
+	registry.MustRegister(
+		collectors.NewGoCollector(),
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
+	)
+	promExp, err := prometheus.New(prometheus.WithRegisterer(registry))
+	if err != nil {
+		slog.Warn("telemetry: prometheus exporter init failed — /metrics disabled", "err", err)
+	} else {
+		opts = append(opts, sdkmetric.WithReader(promExp))
+		p.promRegistry = registry
+	}
+
+	mp := sdkmetric.NewMeterProvider(opts...)
+	otel.SetMeterProvider(mp)
+	p.meterProvider = mp
+	p.shutdownFns = append(p.shutdownFns, mp.Shutdown)
 }
 
 func (p *Provider) otelEnabled() bool {
@@ -157,12 +171,13 @@ func (p *Provider) Shutdown(ctx context.Context) {
 }
 
 func (p *Provider) PrometheusHandler() http.HandlerFunc {
-	if p.promExporter == nil {
+	if p.promRegistry == nil {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
 	}
-	return promhttp.Handler().ServeHTTP
+	handler := promhttp.HandlerFor(p.promRegistry, promhttp.HandlerOpts{})
+	return promhttp.InstrumentMetricHandler(p.promRegistry, handler).ServeHTTP
 }
 
 // otlpGRPCEndpoint rewrites an OTLP-style gRPC endpoint URL into the form the
@@ -191,6 +206,25 @@ func otlpGRPCEndpoint(endpoint string) string {
 	return u.String()
 }
 
+// Paths that a collector takes each signal on over HTTP.
+const (
+	otlpTracesPath  = "/v1/traces"
+	otlpMetricsPath = "/v1/metrics"
+	otlpLogsPath    = "/v1/logs"
+)
+
+// otlpHTTPEndpoint returns the URL that one signal is sent to: a collector's
+// base URL gets the signal's path. Without it the exporters would send to "/",
+// which a collector answers with a 404. An endpoint with a path is left alone.
+func otlpHTTPEndpoint(endpoint, signalPath string) string {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Host == "" || strings.Trim(u.Path, "/") != "" {
+		return endpoint
+	}
+	u.Path = signalPath
+	return u.String()
+}
+
 func newTraceExporter(protocol, endpoint string) (sdktrace.SpanExporter, error) {
 	if protocol == protocolGRPC {
 		exp, err := otlptracegrpc.New(context.Background(), otlptracegrpc.WithEndpointURL(otlpGRPCEndpoint(endpoint)))
@@ -199,7 +233,7 @@ func newTraceExporter(protocol, endpoint string) (sdktrace.SpanExporter, error) 
 		}
 		return exp, nil
 	}
-	exp, err := otlptracehttp.New(context.Background(), otlptracehttp.WithEndpointURL(endpoint))
+	exp, err := otlptracehttp.New(context.Background(), otlptracehttp.WithEndpointURL(otlpHTTPEndpoint(endpoint, otlpTracesPath)))
 	if err != nil {
 		return nil, fmt.Errorf("trace http exporter: %w", err)
 	}
@@ -214,7 +248,7 @@ func newMetricExporter(protocol, endpoint string) (sdkmetric.Exporter, error) {
 		}
 		return exp, nil
 	}
-	exp, err := otlpmetrichttp.New(context.Background(), otlpmetrichttp.WithEndpointURL(endpoint))
+	exp, err := otlpmetrichttp.New(context.Background(), otlpmetrichttp.WithEndpointURL(otlpHTTPEndpoint(endpoint, otlpMetricsPath)))
 	if err != nil {
 		return nil, fmt.Errorf("metric http exporter: %w", err)
 	}
@@ -229,7 +263,7 @@ func newLogExporter(protocol, endpoint string) (sdklog.Exporter, error) {
 		}
 		return exp, nil
 	}
-	exp, err := otlploghttp.New(context.Background(), otlploghttp.WithEndpointURL(endpoint))
+	exp, err := otlploghttp.New(context.Background(), otlploghttp.WithEndpointURL(otlpHTTPEndpoint(endpoint, otlpLogsPath)))
 	if err != nil {
 		return nil, fmt.Errorf("log http exporter: %w", err)
 	}

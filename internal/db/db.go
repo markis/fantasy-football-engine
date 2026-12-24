@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -22,6 +21,8 @@ import (
 
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
+
+var errInvalidDSN = errors.New("parse dsn")
 
 // Pool is the global pgx connection pool.
 type Pool struct {
@@ -44,7 +45,7 @@ func New(ctx context.Context, dsn string) (*Pool, error) {
 func newWithRetryWindow(ctx context.Context, dsn string, retryWindow time.Duration) (*Pool, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
-		return nil, fmt.Errorf("parse dsn: %w", err)
+		return nil, fmt.Errorf("%w: %s", errInvalidDSN, parseFailure(err))
 	}
 	cfg.AfterConnect = registerVectorTypes
 	cfg.MaxConns = 20
@@ -57,7 +58,7 @@ func newWithRetryWindow(ctx context.Context, dsn string, retryWindow time.Durati
 		pool.Close()
 		return nil, err
 	}
-	slog.Info("database connected", "dsn", redactDSN(dsn))
+	slog.Info("database connected", "server", connectionAttrs(cfg.ConnConfig))
 	return &Pool{pool}, nil
 }
 
@@ -445,15 +446,37 @@ func rollbackTx(ctx context.Context, tx migrationTx, label string) {
 	}
 }
 
-// dsnKeyValueRedactor matches libpq key=value style credentials, e.g.
-// "password=secret".
-var dsnKeyValueRedactor = regexp.MustCompile(`(password|passwd|pwd)=([^ ]+)`)
+// connectionAttrs names the server for the log. It is built from the parsed
+// settings: masking the password in the DSN text means recognizing every way to
+// write one.
+func connectionAttrs(cfg *pgx.ConnConfig) slog.Value {
+	return slog.GroupValue(
+		slog.String("host", cfg.Host),
+		slog.Uint64("port", uint64(cfg.Port)),
+		slog.String("database", cfg.Database),
+		slog.String("user", cfg.User),
+	)
+}
 
-// dsnURLRedactor matches the password in a postgres:// URL DSN, e.g.
-// "postgres://user:secret@host/db".
-var dsnURLRedactor = regexp.MustCompile(`(://[^:/?#@]+):([^@/?#]+)@`)
-
-func redactDSN(dsn string) string {
-	dsn = dsnURLRedactor.ReplaceAllString(dsn, "${1}:***@")
-	return dsnKeyValueRedactor.ReplaceAllString(dsn, "${1}=***")
+// parseFailure returns the reason why pgx could not parse a DSN, without any
+// value from the DSN, which can be a piece of the password. pgx's text is
+// "cannot parse `<dsn>`: <reason>: <value> (<cause>)". The DSN in it is only
+// masked as far as pgx recognizes the password, and the cause can quote it again.
+func parseFailure(err error) string {
+	const unknown = "cannot parse it"
+	parseErr, ok := errors.AsType[*pgconn.ParseConfigError](err)
+	if !ok {
+		return unknown
+	}
+	msg := parseErr.Error()
+	if cause := parseErr.Unwrap(); cause != nil {
+		msg = strings.TrimSuffix(msg, " ("+cause.Error()+")")
+	}
+	// An error for the same DSN without a reason is the part before the reason.
+	reason, ok := strings.CutPrefix(msg, pgconn.NewParseConfigError(parseErr.ConnString, "", nil).Error())
+	if !ok {
+		return unknown
+	}
+	reason, _, _ = strings.Cut(reason, ": ")
+	return reason
 }

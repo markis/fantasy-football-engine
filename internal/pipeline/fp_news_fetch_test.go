@@ -100,6 +100,7 @@ func TestFPNewsFetch_Failures(t *testing.T) {
 		"broken connection": {handler: func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }},
 		"broken error body": {handler: func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Length", "1000")
+			w.Header().Set("Retry-After", "60") // too long to wait, so the client does not retry
 			w.WriteHeader(http.StatusBadGateway)
 		}, target: io.ErrUnexpectedEOF},
 		"source cannot be created": {handler: func(w http.ResponseWriter, _ *http.Request) {

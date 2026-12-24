@@ -98,14 +98,35 @@ func TestRegisterSteps_BatchLimits(t *testing.T) {
 		{"pipeline.enrich_embed_dedup_cluster", []int{50, 250, 50, 10, 200}, []int{50, 250, 50, 7, 200}},
 	} {
 		for limit, want := range map[int][]int{0: tc.byDefault, 7: tc.withSeven} {
-			// Each run gets its own name: a job is skipped while one of the same name runs.
-			job := &config.JobConfig{Name: tc.step + strconv.Itoa(limit), Limit: limit}
+			// Each run gets its own source, which these steps ignore: a run is skipped
+			// while one of the same step and source goes on.
+			job := &config.JobConfig{Name: tc.step, Source: strconv.Itoa(limit), Limit: limit}
 			if err := sched.TriggerStep(t.Context(), tc.step, job); err != nil {
 				t.Fatalf("trigger %s: %v", tc.step, err)
 			}
 			if got := nextBatchLimits(t, database, len(want)); !slices.Equal(got, want) {
 				t.Errorf("%s with limit %d: batches of %v, want %v", tc.step, limit, got, want)
 			}
+		}
+	}
+}
+
+func TestNameRanking(t *testing.T) {
+	const step = "sync.rankings"
+	dynastyDaddy := config.JobConfig{Step: step, Source: "Dynasty Daddy", Market: 14}
+	keepTradeCut := config.JobConfig{Step: step, Source: "KeepTradeCut"}
+	players := config.JobConfig{Step: "sync.players"}
+	for _, tc := range []struct{ job, want config.JobConfig }{
+		{config.JobConfig{Step: step}, dynastyDaddy},
+		{config.JobConfig{Step: step, Source: "Dynasty Daddy"}, dynastyDaddy},
+		{dynastyDaddy, dynastyDaddy},
+		{keepTradeCut, keepTradeCut},
+		{players, players},
+	} {
+		got := tc.job
+		nameRanking(&got)
+		if got != tc.want {
+			t.Errorf("nameRanking(%+v) = %+v, want %+v", tc.job, got, tc.want)
 		}
 	}
 }
@@ -216,8 +237,7 @@ func TestRunTradesBackfill_ScansWeeks(t *testing.T) {
 	}
 }
 
-// The sync only logs requests that fail, so a backfill that a signal cut short
-// must not look complete.
+// A backfill that a signal cut short must not look complete.
 func TestRunTradesBackfill_InterruptedIsNotSuccess(t *testing.T) {
 	allowSelfSIGTERM(t)
 	release := make(chan struct{})

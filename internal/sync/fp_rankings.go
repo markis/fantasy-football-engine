@@ -116,15 +116,16 @@ func (s *FPRankingsSyncer) Sync(ctx context.Context) (*FPRankingsResult, error) 
 
 	// Delete stale rows for this source/market, but only once we know we
 	// have fresh data to replace them — never wipe on an empty/failed sync.
-	if _, err := deleteStaleRankings(ctx, s.pool, fpRankingsSource, fpRankingsMarket, freshIDs); err != nil {
-		slog.Warn("failed to delete stale rankings", "err", err)
-	}
+	_, staleErr := deleteStaleRankings(ctx, s.pool, fpRankingsSource, fpRankingsMarket, freshIDs)
 
 	result.PlayersWithDyn = playersWithDyn
 	result.Matched = matched
 	result.Unmatched = unmatched
 	slog.Info("FP rankings sync complete", "matched", matched, "unmatched", unmatched)
-	return result, nil
+	if staleErr != nil {
+		return result, staleErr
+	}
+	return result, checkStored("store FP rankings", len(freshIDs), matched)
 }
 
 // fetchFPRankingsData fetches and decodes the raw FantasyPros ECR players

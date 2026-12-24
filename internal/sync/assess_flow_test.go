@@ -274,14 +274,14 @@ func TestTeamAssessValuesOwnRosterPerLeagueFormat(t *testing.T) {
 	}
 }
 
-func TestTeamAssessGoesOnWithoutReadableRosters(t *testing.T) {
+func TestTeamAssessFailsWithoutReadableRosters(t *testing.T) {
 	routes := map[string]string{}
 	for id := range models.LeagueFormats {
 		routes["/league/"+id+"/rosters"] = `not json`
 	}
 	result, err := NewTeamAssessor(newWireDB(t).pool, newWireSleeper(t, routes).client).Assess(t.Context())
-	if err != nil || result.LeaguesAssessed != 0 {
-		t.Errorf("got %+v, %v, want no league assessed and no error", result, err)
+	if err == nil || result.LeaguesAssessed != 0 {
+		t.Errorf("got %+v, %v, want no league assessed and an error", result, err)
 	}
 }
 
@@ -295,9 +295,9 @@ func TestValuePlayersPicksColumnOfFormat(t *testing.T) {
 		useSF bool
 		want  float64
 	}{{false, 5000}, {true, 9000}} {
-		got := a.valuePlayers(t.Context(), []string{"4046", "1"}, "Dynasty Daddy", 14, tt.useSF)
-		if len(got) != 2 {
-			t.Fatalf("useSF %v: valued %d players, want 2", tt.useSF, len(got))
+		got, err := a.valuePlayers(t.Context(), []string{"4046", "1"}, "Dynasty Daddy", 14, tt.useSF)
+		if err != nil || len(got) != 2 {
+			t.Fatalf("useSF %v: valued %d players, %v; want 2", tt.useSF, len(got), err)
 		}
 		qb := got["4046"]
 		if qb.tradeValue != tt.want || qb.position != "QB" || qb.fullName != "Patrick Mahomes" || qb.age == nil || *qb.age != 31 {
@@ -307,8 +307,8 @@ func TestValuePlayersPicksColumnOfFormat(t *testing.T) {
 			t.Errorf("useSF %v: unranked player = %+v, want no value", tt.useSF, *unranked)
 		}
 	}
-	if got := a.valuePlayers(t.Context(), nil, "Dynasty Daddy", 14, false); len(got) != 0 {
-		t.Errorf("no players: got %v", got)
+	if got, err := a.valuePlayers(t.Context(), nil, "Dynasty Daddy", 14, false); err != nil || len(got) != 0 {
+		t.Errorf("no players: got %v, %v", got, err)
 	}
 	if n := len(database.calls(valuePlayersSQL)); n != 2 {
 		t.Errorf("%d queries, want none for an empty roster", n)

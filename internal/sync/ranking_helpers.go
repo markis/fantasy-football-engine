@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -17,6 +18,9 @@ import (
 // dbBatchSize is the maximum number of statements queued per pgx.Batch
 // round-trip across bulk syncers.
 const dbBatchSize = 500
+
+// errNothingStored means that a sync had rows to store and every write failed.
+var errNothingStored = errors.New("no row could be stored")
 
 // batchConn is the part of db.Pool that execBatch needs, so tests can stand in
 // for a database.
@@ -123,6 +127,14 @@ func buildUpsertParts(cols []string, offset int) upsertParts {
 		placeholders: strings.Join(placeholders, ", "),
 		updates:      strings.Join(updates, ", "),
 	}
+}
+
+// checkStored returns errNothingStored if a sync queued rows but stored none.
+func checkStored(what string, queued, stored int) error {
+	if queued > 0 && stored == 0 {
+		return fmt.Errorf("%s: %w (%d tried)", what, errNothingStored, queued)
+	}
+	return nil
 }
 
 // deleteStaleRankings removes player_ranking rows for the given source/market

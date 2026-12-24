@@ -145,8 +145,10 @@ func TestFeedEntries_FailedOneDoesNotStopTheOthers(t *testing.T) {
 		{GUID: "guid-broken", Title: "Cannot be stored"}, {GUID: "guid-fine", Title: "Fine"},
 	}}
 	var got FetchResult
-	newFeedTestFetcher(pool).processFeedEntries(t.Context(), scriptedID(90), feed, scriptedID(80), 45, &got)
-	if want := (FetchResult{ItemsNew: 1}); got != want {
+	if err := newFeedTestFetcher(pool).processFeedEntries(t.Context(), scriptedID(90), feed, scriptedID(80), 45, &got); err != nil {
+		t.Fatal(err)
+	}
+	if want := (FetchResult{ItemsNew: 1, ItemsFailed: 1}); got != want {
 		t.Errorf("result = %+v, want %+v", got, want)
 	}
 	script.wantCount(t, 1, feedInsertMatch, "'guid-fine'")
