@@ -135,7 +135,7 @@ func (a *LeaguemateAssessor) computeSignals(ctx context.Context, userID string) 
 	s.ContenderScore = min(int(s.WinPct*100), 100)
 
 	// Trade counts. roster_id is only unique within a league (per
-	// migrations/004_leaguemates_tier2.sql), so the roster_id lookup must be
+	// internal/db/migrations/004_leaguemates_tier2.sql), so the roster_id lookup must be
 	// correlated on a.league_id — otherwise it also matches unrelated
 	// managers who happen to hold the same roster_id in a different league.
 	if err := a.pool.QueryRow(ctx, `
