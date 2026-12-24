@@ -11,6 +11,9 @@ import (
 	"ff-engine/internal/sleeper"
 )
 
+// oneQBLeague is Sleeper's answer about a league that is not superflex.
+const oneQBLeague = `{"roster_positions":["QB","RB","WR","FLEX"]}`
+
 func evaluateRosterDefaultUser(t *testing.T, s *Server) any {
 	t.Helper()
 	props, _ := s.tools["evaluate_roster"].InputSchema[schemaProperties].(map[string]any)
@@ -19,9 +22,13 @@ func evaluateRosterDefaultUser(t *testing.T, s *Server) any {
 }
 
 func TestSetDefaultUserID(t *testing.T) {
-	sleeperAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	sleeperAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", contentTypeJSON)
-		_, _ = w.Write([]byte(`[{"roster_id":1,"owner_id":"42","players":[]}]`))
+		if strings.HasSuffix(r.URL.Path, "/rosters") {
+			_, _ = w.Write([]byte(`[{"roster_id":1,"owner_id":"42","players":[]}]`))
+			return
+		}
+		_, _ = w.Write([]byte(oneQBLeague))
 	}))
 	defer sleeperAPI.Close()
 

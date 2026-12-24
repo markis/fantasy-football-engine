@@ -69,6 +69,7 @@ const (
 
 var (
 	errRosterNotFound = errors.New("roster not found")
+	errUnknownFormat  = errors.New("cannot tell whether the league is superflex")
 	errEmptyEmbedding = errors.New("embed query: the embedding server returned an all-zero vector")
 )
 
@@ -87,7 +88,7 @@ func New(pool *db.Pool, embedClient *embed.Client, sleeperClient *sleeper.Client
 }
 
 // SetLeagueFormats replaces the leagues whose market selects the trade values.
-// Whether a league is superflex is up to the caller of each method.
+// NumQbs and Market also tell whether a league is superflex, see leagueSuperflex.
 func (s *Service) SetLeagueFormats(formats map[string]models.LeagueFormat) {
 	s.leagueFormats = formats
 }
@@ -713,21 +714,67 @@ func buildFreeAgentsQuery(ownedIDs []string, position *string, limit int, superf
 	return sql, params
 }
 
-// GetFreeAgents returns top ranked free agents in a league.
+// leagueSuperflex reports whether a league can start two quarterbacks, which
+// about doubles their value. The caller's word counts first, then the configured
+// format, then the lineup that Sleeper has for the league. Without a league it is
+// false. If none of them tells, it is an error: a guess could turn a verdict
+// around without a sign.
+func (s *Service) leagueSuperflex(ctx context.Context, leagueID string, explicit *bool) (bool, error) {
+	if explicit != nil {
+		return *explicit, nil
+	}
+	if leagueID == "" {
+		return false, nil
+	}
+	if lf, ok := s.leagueFormats[leagueID]; ok {
+		if numQbs := configuredQbs(&lf); numQbs > 0 {
+			return numQbs >= 2, nil
+		}
+	}
+	league, err := s.sleeper.GetLeagueInfo(ctx, leagueID)
+	if err != nil {
+		return false, fmt.Errorf("look up the format of league %s (or pass superflex): %w", leagueID, err)
+	}
+	if len(league.RosterPositions) == 0 {
+		return false, fmt.Errorf("%w: league %s, pass superflex", errUnknownFormat, leagueID)
+	}
+	return league.StartsTwoQuarterbacks(), nil
+}
+
+// configuredQbs returns how many quarterbacks the format says a team can start,
+// or 0 if it does not say.
+func configuredQbs(lf *models.LeagueFormat) int {
+	if lf.NumQbs > 0 || lf.Market == nil {
+		return lf.NumQbs
+	}
+	for i := range models.FormatCombos {
+		if models.FormatCombos[i].Market == *lf.Market {
+			return models.FormatCombos[i].NumQbs
+		}
+	}
+	return 0
+}
+
+// GetFreeAgents returns top ranked free agents in a league. A nil superflex is
+// looked up, see leagueSuperflex.
 func (s *Service) GetFreeAgents(
 	ctx context.Context,
 	leagueID string,
 	position *string,
 	limit int,
-	superflex bool,
+	superflex *bool,
 ) ([]map[string]any, error) {
 	rosters, err := s.sleeper.GetLeagueRosters(ctx, leagueID)
 	if err != nil {
 		return nil, err
 	}
+	useSF, err := s.leagueSuperflex(ctx, leagueID, superflex)
+	if err != nil {
+		return nil, err
+	}
 	ownedIDs := collectOwnedPlayerIDs(rosters)
 
-	sql, params := buildFreeAgentsQuery(ownedIDs, position, limit, superflex)
+	sql, params := buildFreeAgentsQuery(ownedIDs, position, limit, useSF)
 	rows, err := s.pool.Query(ctx, sql, params...)
 	if err != nil {
 		return nil, fmt.Errorf("query dynasty values: %w", err)
@@ -759,12 +806,13 @@ func (s *Service) GetFreeAgents(
 	return result, nil
 }
 
-// EvaluateTrade returns structured data for a trade proposal.
+// EvaluateTrade returns structured data for a trade proposal. A nil superflex is
+// looked up, see leagueSuperflex.
 func (s *Service) EvaluateTrade(
 	ctx context.Context,
 	giveNames, getNames []string,
 	leagueID string,
-	superflex bool,
+	superflex *bool,
 ) (map[string]any, error) {
 	lf, hasLF := s.leagueFormats[leagueID]
 	source := srcDynastyDaddy
@@ -774,7 +822,11 @@ func (s *Service) EvaluateTrade(
 		market = *lf.Market
 	}
 
-	valueCol := tradeValueColumn(source, superflex)
+	useSF, formatErr := s.leagueSuperflex(ctx, leagueID, superflex)
+	if formatErr != nil {
+		return nil, formatErr
+	}
+	valueCol := tradeValueColumn(source, useSF)
 
 	unvalued := 0
 	valuePlayers := func(names []string) ([]map[string]any, int, error) {
@@ -854,8 +906,9 @@ func (s *Service) EvaluateTrade(
 	}, nil
 }
 
-// EvaluateRoster returns structured roster data.
-func (s *Service) EvaluateRoster(ctx context.Context, leagueID, userID string, superflex bool) (map[string]any, error) {
+// EvaluateRoster returns structured roster data. A nil superflex is looked up,
+// see leagueSuperflex.
+func (s *Service) EvaluateRoster(ctx context.Context, leagueID, userID string, superflex *bool) (map[string]any, error) {
 	rosters, err := s.sleeper.GetLeagueRosters(ctx, leagueID)
 	if err != nil {
 		return nil, err
@@ -882,7 +935,11 @@ func (s *Service) EvaluateRoster(ctx context.Context, leagueID, userID string, s
 		market = *lf.Market
 	}
 
-	valueCol := tradeValueColumn(source, superflex)
+	useSF, err := s.leagueSuperflex(ctx, leagueID, superflex)
+	if err != nil {
+		return nil, err
+	}
+	valueCol := tradeValueColumn(source, useSF)
 
 	found, err := s.fetchRosterValues(ctx, players, source, market, valueCol)
 	if err != nil {

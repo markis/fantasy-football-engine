@@ -131,7 +131,7 @@ func listQueries(ctx context.Context, svc *Service, limit int) map[string]func()
 		"GetRecentNews":        func() (any, error) { return svc.GetRecentNews(ctx, limit, false) },
 		"SearchPlayers":        func() (any, error) { return svc.SearchPlayers(ctx, "allen", nil, limit) },
 		"GetRankings":          func() (any, error) { return svc.GetRankings(ctx, nil, limit, srcDynastyDaddy, 14, false) },
-		"GetFreeAgents":        func() (any, error) { return svc.GetFreeAgents(ctx, "1", nil, limit, false) },
+		"GetFreeAgents":        func() (any, error) { return svc.GetFreeAgents(ctx, "1", nil, limit, new(false)) },
 		"PlayerTradeValue":     func() (any, error) { return svc.PlayerTradeValue(ctx, "4046", limit) },
 		"fetchManagerLeagues":  func() (any, error) { return svc.fetchManagerLeagues(ctx, "1") },
 		"fetchMostHeldPlayers": func() (any, error) { return svc.fetchMostHeldPlayers(ctx, "1") },
@@ -145,8 +145,8 @@ func TestQueriesReportFailedStatements(t *testing.T) {
 	svc := newFakeService(t, func(string) fakeResult { return fakeResult{fails: true} })
 	calls := listQueries(ctx, svc, 5)
 	calls["GetPlayer"] = func() (any, error) { return svc.GetPlayer(ctx, "4046") }
-	calls["EvaluateTrade"] = func() (any, error) { return svc.EvaluateTrade(ctx, []string{"a"}, []string{"b"}, "", false) }
-	calls["EvaluateRoster"] = func() (any, error) { return svc.EvaluateRoster(ctx, "1", "me", false) }
+	calls["EvaluateTrade"] = func() (any, error) { return svc.EvaluateTrade(ctx, []string{"a"}, []string{"b"}, "", new(false)) }
+	calls["EvaluateRoster"] = func() (any, error) { return svc.EvaluateRoster(ctx, "1", "me", new(false)) }
 	calls["LeaguemateOverlap"] = func() (any, error) { return svc.LeaguemateOverlap(ctx, "4046", false) }
 	calls["ManagerProfile"] = func() (any, error) { return svc.ManagerProfile(ctx, "someone") }
 	calls["fetchTradeAssets"] = func() (any, error) { return svc.fetchTradeAssets(ctx, []string{"1"}) }
@@ -211,7 +211,7 @@ func TestQueriesFallBackToTeam(t *testing.T) {
 	})
 	for name, call := range map[string]func() (any, error){
 		"GetPlayer":        func() (any, error) { return svc.GetPlayer(ctx, "4046") },
-		"EvaluateRoster":   func() (any, error) { return svc.EvaluateRoster(ctx, "1", "me", false) },
+		"EvaluateRoster":   func() (any, error) { return svc.EvaluateRoster(ctx, "1", "me", new(false)) },
 		"fetchTradeAssets": func() (any, error) { return svc.fetchTradeAssets(ctx, []string{"1"}) },
 	} {
 		statements = nil
@@ -249,7 +249,7 @@ func TestEvaluateTradeVerdict(t *testing.T) {
 		{"Rookie Back", "2027 1st", incomplete},
 		{"Unranked", "Rookie Back", incomplete},
 	} {
-		got, err := svc.EvaluateTrade(t.Context(), []string{tt.give}, []string{tt.get}, "", false)
+		got, err := svc.EvaluateTrade(t.Context(), []string{tt.give}, []string{tt.get}, "", new(false))
 		if err != nil {
 			t.Fatalf("%s for %s: %v", tt.give, tt.get, err)
 		}
