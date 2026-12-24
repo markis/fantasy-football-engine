@@ -15,7 +15,7 @@ and exposes it as an MCP server.
 
 ```
 fantasy-football-engine (Go daemon)
- ├── internal cron scheduler (16 jobs in the example config)
+ ├── internal cron scheduler (17 jobs in the example config)
  ├── pipeline workers (RSS, enrich, embed, dedup, cluster, facts, stories)
  ├── sync workers (players, rankings, fantasycalc, leaguemates, FP)
  ├── MCP server (Streamable HTTP, :3100)
@@ -114,10 +114,12 @@ These use the GraphQL API behind the Sleeper apps (`sleeper.graphqlUrl`).
 ## Configuration
 
 See `config.example.yaml` for all options. The database password comes from the
-environment, through `${FF_PG_PASSWORD}` in `database.dsn`. The other secrets
-are files in `/run/secrets` (or the directory set in `FF_SECRETS_DIR`), named by
-`llm.apiKeySecret`, `fantasyPros.apiKeySecret` and `sleeper.tokenSecret`. If
-`LLM_API_KEY` is set, it is used instead of the LLM key file.
+environment, through `${FF_PG_PASSWORD}` in `database.dsn`. The optional bearer
+token for `/mcp` is `server.mcpAuthToken`, or else `FF_MCP_AUTH_TOKEN` in the
+environment. The other secrets are files in `/run/secrets` (or the directory set
+in `FF_SECRETS_DIR`), named by `llm.apiKeySecret`, `fantasyPros.apiKeySecret`
+and `sleeper.tokenSecret`. If `LLM_API_KEY` is set, it is used instead of the
+LLM key file.
 
 Only the `${VAR}` form is replaced in `database.dsn`; a bare `$` is part of the
 value.
@@ -213,5 +215,5 @@ data directory and it detects which pre-tracking migrations are already present,
 marks them as applied, and runs any pending migrations. Two of those drop data
 that the daemon does not use: the article-level embeddings
 (`news_item.embedding`; search uses per-chunk embeddings, which the pipeline
-builds for articles with stored HTML) and the `fp_note_check` table. Back up the
-data directory first if you may go back to the old pipeline.
+builds for articles with stored HTML or text) and the `fp_note_check` table.
+Back up the data directory first if you may go back to the old pipeline.
