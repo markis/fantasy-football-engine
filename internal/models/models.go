@@ -301,15 +301,6 @@ type LeaguemateSignal struct {
 	CreatedAt      time.Time `db:"created_at"      json:"createdAt"`
 }
 
-// FPNoteCheck tracks when each FantasyPros player was last checked.
-type FPNoteCheck struct {
-	Slug          string    `db:"slug"            json:"slug"`
-	PlayerName    *string   `db:"player_name"     json:"playerName,omitempty"`
-	ECR           *int      `db:"ecr"             json:"ecr,omitempty"`
-	LastCheckedAt time.Time `db:"last_checked_at" json:"lastCheckedAt"`
-	HasNote       bool      `db:"has_note"        json:"hasNote"`
-}
-
 // NFLState is the current Sleeper NFL state, as returned by GetNFLState.
 // SeasonType is "pre", "post" or "regular". The JSON keys are camelCase like
 // the rest of this package: Sleeper's payload names two of the fields
