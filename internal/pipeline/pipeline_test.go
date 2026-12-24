@@ -2,18 +2,26 @@ package pipeline
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"github.com/mmcdole/gofeed"
+	"github.com/pgvector/pgvector-go"
 
+	"ff-engine/internal/embed"
 	"ff-engine/internal/llm"
+	"ff-engine/internal/models"
 )
 
 // --- simhash ---
@@ -244,15 +252,163 @@ func TestExtractEntities(t *testing.T) {
 	}
 	// Abbreviation form also maps to the full team name.
 	ents = extractEntities("KC looks strong this season.", "")
-	found := false
-	for _, e := range ents {
-		if e == "Kansas City Chiefs" {
-			found = true
-		}
-	}
-	if !found {
+	if !slices.Contains(ents, "Kansas City Chiefs") {
 		t.Fatalf("abbr must resolve: %v", ents)
 	}
+}
+
+func TestExtractEntitiesPrecompiledRegexParity(t *testing.T) {
+	if len(teamRegexes) != len(models.NFLTeams) {
+		t.Fatalf("teamRegexes len = %d, want %d", len(teamRegexes), len(models.NFLTeams))
+	}
+	if len(posRegexes) != len(fantasyPositions) {
+		t.Fatalf("posRegexes len = %d, want %d", len(posRegexes), len(fantasyPositions))
+	}
+
+	cases := []struct {
+		name     string
+		text     string
+		title    string
+		want     []string
+		unwanted []string
+	}{
+		{
+			name: "nickname only",
+			text: "The 49ers clinched the division.",
+			want: []string{"San Francisco 49ers"},
+		},
+		{
+			name: "multi-word city only",
+			text: "Rain expected in Green Bay on Sunday.",
+			want: []string{"Green Bay Packers"},
+		},
+		{
+			name: "abbreviation and positions",
+			text: "SF promoted a rookie WR and starting TE while QB rested.",
+			want: []string{"San Francisco 49ers", "WR", "TE", "QB"},
+		},
+		{
+			name:     "word boundary prevents substring false positives",
+			text:     "WRite up on a Kicker in SF99 with RB1 status.",
+			unwanted: []string{"WR", "K", "RB", "San Francisco 49ers"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ents := extractEntities(tc.text, tc.title)
+			for _, w := range tc.want {
+				if !slices.Contains(ents, w) {
+					t.Errorf("missing expected entity %q in %v", w, ents)
+				}
+			}
+			for _, u := range tc.unwanted {
+				if slices.Contains(ents, u) {
+					t.Errorf("unexpected entity %q matched in %v", u, ents)
+				}
+			}
+		})
+	}
+}
+
+func TestNearDupQueryBoundedByTimeWindow(t *testing.T) {
+	if timeWindowHours != 48 {
+		t.Fatalf("timeWindowHours = %d, want 48", timeWindowHours)
+	}
+	if !strings.Contains(nearDupQuery, "created_at >= $3::timestamptz - make_interval(hours => $4)\n") {
+		t.Fatalf("nearDupQuery must not look back further than $4 hours, got:\n%s", nearDupQuery)
+	}
+	if !strings.Contains(nearDupQuery, "created_at < $3\n") {
+		t.Fatalf("nearDupQuery must restrict to prior items created_at < $3, got:\n%s", nearDupQuery)
+	}
+}
+
+func TestNewEmbedderDefaultsBatchSize(t *testing.T) {
+	e := NewEmbedder(nil, nil, 0, 0)
+	if e.batchSize != defaultEmbedBatchSize {
+		t.Fatalf("default batchSize = %d, want %d", e.batchSize, defaultEmbedBatchSize)
+	}
+	if e.maxConcurrency != 8 {
+		t.Fatalf("default maxConcurrency = %d, want 8", e.maxConcurrency)
+	}
+
+	e2 := NewEmbedder(nil, nil, 16, 4)
+	if e2.batchSize != 16 || e2.maxConcurrency != 4 {
+		t.Fatalf("explicit settings = (%d, %d), want (16, 4)", e2.batchSize, e2.maxConcurrency)
+	}
+}
+
+// newEmbedStub is an embedding server that rejects any request containing the
+// text "bad". Otherwise it answers each text, which must be a number, with a
+// one-element vector holding that number.
+func newEmbedStub(t *testing.T) (*embed.Client, *atomic.Int32) {
+	t.Helper()
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		var req struct {
+			Input []string `json:"input"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if slices.Contains(req.Input, "bad") {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"error":{"message":"input is too large to process. increase the physical batch size"}}`)
+			return
+		}
+		vectors := make([]string, len(req.Input))
+		for i, text := range req.Input {
+			vectors[i] = `{"embedding":[` + text + `]}`
+		}
+		_, _ = io.WriteString(w, `{"data":[`+strings.Join(vectors, ",")+`]}`)
+	}))
+	t.Cleanup(srv.Close)
+	return embed.New(srv.URL, "test-model"), &requests
+}
+
+func numberedChunks(n int) []chunkItem {
+	items := make([]chunkItem, n)
+	for i := range items {
+		items[i] = chunkItem{id: uuid.New(), text: strconv.Itoa(i)}
+	}
+	return items
+}
+
+// checkStoredVectors asserts that every chunk is stored with its own vector. The
+// embedding stub returns the number in a chunk's text as its vector.
+func checkStoredVectors(t *testing.T, chunks []chunkItem, vecs [][]float32) {
+	t.Helper()
+	for i, q := range queueEmbeddings(chunks, vecs).QueuedQueries {
+		vec, ok := q.Arguments[0].(pgvector.Vector)
+		if !ok || strconv.Itoa(int(vec.Slice()[0])) != chunks[i].text || q.Arguments[1] != chunks[i].id {
+			t.Errorf("chunk %s (%s) is stored with the arguments %v", chunks[i].text, chunks[i].id, q.Arguments)
+		}
+	}
+}
+
+func TestEmbedSliceSendsHealthyChunksInOneRequest(t *testing.T) {
+	client, requests := newEmbedStub(t)
+	items := numberedChunks(32)
+
+	embedded, vecs := NewEmbedder(nil, client, 32, 8).embedSlice(context.Background(), items)
+	if !slices.Equal(embedded, items) || len(vecs) != len(items) {
+		t.Fatalf("embedded %d chunks with %d vectors, want all %d", len(embedded), len(vecs), len(items))
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("sent %d requests, want 1", got)
+	}
+	checkStoredVectors(t, embedded, vecs)
+}
+
+func TestEmbedSliceBadChunkOnlyLosesItself(t *testing.T) {
+	client, _ := newEmbedStub(t)
+	items := numberedChunks(32)
+	items[7].text = "bad"
+
+	embedded, vecs := NewEmbedder(nil, client, 32, 8).embedSlice(context.Background(), items)
+	if want := slices.Delete(slices.Clone(items), 7, 8); !slices.Equal(embedded, want) {
+		t.Fatalf("embedded %d chunks, want every chunk except the bad one (%d)", len(embedded), len(want))
+	}
+	checkStoredVectors(t, embedded, vecs)
 }
 
 func TestExtractTopics(t *testing.T) {

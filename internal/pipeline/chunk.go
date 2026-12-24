@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -12,6 +13,17 @@ import (
 	"ff-engine/internal/db"
 	"ff-engine/internal/htmlx"
 	"ff-engine/internal/util"
+)
+
+const (
+	chunkInsertBatchSize = 500
+	chunkInsertSQL       = `
+		INSERT INTO news_chunk (news_item_id, chunk_index, heading, chunk_text)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (news_item_id, chunk_index) DO UPDATE SET
+			heading = EXCLUDED.heading,
+			chunk_text = EXCLUDED.chunk_text
+	`
 )
 
 // Chunker splits news items into section-level chunks by HTML headings.
@@ -183,15 +195,22 @@ func (c *Chunker) replaceChunks(ctx context.Context, rows []chunkRow, newsItemID
 		return fmt.Errorf("delete old chunks: %w", err)
 	}
 
-	for _, r := range rows {
-		if _, insertErr := tx.Exec(ctx, `
-			INSERT INTO news_chunk (news_item_id, chunk_index, heading, chunk_text)
-			VALUES ($1, $2, $3, $4)
-			ON CONFLICT (news_item_id, chunk_index) DO UPDATE SET
-				heading = EXCLUDED.heading,
-				chunk_text = EXCLUDED.chunk_text
-		`, r.newsItemID, r.chunkIndex, r.heading, r.chunkText); insertErr != nil {
-			return fmt.Errorf("insert chunk %d: %w", r.chunkIndex, insertErr)
+	for chunkRows := range slices.Chunk(rows, chunkInsertBatchSize) {
+		var batch pgx.Batch
+		for _, r := range chunkRows {
+			batch.Queue(chunkInsertSQL, r.newsItemID, r.chunkIndex, r.heading, r.chunkText)
+		}
+		br := tx.SendBatch(ctx, &batch)
+		for _, r := range chunkRows {
+			if _, insertErr := br.Exec(); insertErr != nil {
+				if closeErr := br.Close(); closeErr != nil {
+					slog.Warn("close chunk insert batch after error", "err", closeErr)
+				}
+				return fmt.Errorf("insert chunk %d: %w", r.chunkIndex, insertErr)
+			}
+		}
+		if closeErr := br.Close(); closeErr != nil {
+			return fmt.Errorf("close chunk insert batch: %w", closeErr)
 		}
 	}
 

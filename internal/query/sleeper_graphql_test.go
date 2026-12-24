@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"ff-engine/internal/sleeper"
@@ -514,6 +515,110 @@ func TestUniqueNonEmpty(t *testing.T) {
 	got := uniqueNonEmpty([]string{" a", "b ", "a", "", "c", "b"})
 	if strings.Join(got, ",") != "a,b,c" {
 		t.Errorf("got %q", got)
+	}
+}
+
+// ownerOfRoster1 answers the lookups that precede a transaction as an account
+// that owns roster 1, and the transaction itself with reply.
+func ownerOfRoster1(reply string) func(string) string {
+	return func(q string) string {
+		switch {
+		case strings.Contains(q, "me {"):
+			return `{"data":{"me":{"user_id":"7"}}}`
+		case strings.Contains(q, "league_rosters"):
+			return `{"data":{"rosters":[{"roster_id":1,"owner_id":"7"}]}}`
+		default:
+			return reply
+		}
+	}
+}
+
+func TestCreateLeagueTransactionInvalidatesRosterCache(t *testing.T) {
+	var rosterHits atomic.Int32
+	restSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/league/lg-1/rosters" {
+			n := rosterHits.Add(1)
+			if n == 1 {
+				_, _ = io.WriteString(w, `[{"roster_id":1,"players":["old"]}]`)
+				return
+			}
+			_, _ = io.WriteString(w, `[{"roster_id":1,"players":["new"]}]`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(restSrv.Close)
+
+	fake := newFakeGraphQL(t, "tok", ownerOfRoster1(`{"data":{"transaction":{"transaction_id":"tx-1","status":"complete"}}}`))
+	svc := &Service{
+		sleeper: sleeper.New(restSrv.URL),
+		gql:     fake.client,
+	}
+
+	ctx := context.Background()
+	rosters, err := svc.sleeper.GetLeagueRosters(ctx, "lg-1")
+	if err != nil {
+		t.Fatalf("initial GetLeagueRosters: %v", err)
+	}
+	if len(rosters) != 1 || len(rosters[0].Players) != 1 || rosters[0].Players[0] != "old" {
+		t.Fatalf("unexpected initial rosters: %+v", rosters)
+	}
+	// Cached hit should not increment server counter.
+	if _, cacheErr := svc.sleeper.GetLeagueRosters(ctx, "lg-1"); cacheErr != nil {
+		t.Fatalf("cached GetLeagueRosters: %v", cacheErr)
+	}
+	if got := rosterHits.Load(); got != 1 {
+		t.Fatalf("want 1 roster request before transaction, got %d", got)
+	}
+
+	// Mutation must invalidate the cached rosters for lg-1.
+	if _, txnErr := svc.CreateLeagueTransaction(ctx, &TransactionRequest{
+		LeagueID: "lg-1",
+		Adds:     []string{"new"},
+		Drops:    []string{"old"},
+		RosterID: 1,
+		Confirm:  true,
+	}); txnErr != nil {
+		t.Fatalf("CreateLeagueTransaction: %v", txnErr)
+	}
+
+	rosters, err = svc.sleeper.GetLeagueRosters(ctx, "lg-1")
+	if err != nil {
+		t.Fatalf("post-txn GetLeagueRosters: %v", err)
+	}
+	if got := rosterHits.Load(); got != 2 {
+		t.Fatalf("want 2 roster requests after invalidation, got %d", got)
+	}
+	if len(rosters) != 1 || len(rosters[0].Players) != 1 || rosters[0].Players[0] != "new" {
+		t.Fatalf("expected fresh rosters after invalidation, got %+v", rosters)
+	}
+}
+
+// A lost response does not mean that Sleeper did not make the move.
+func TestFailedLeagueTransactionInvalidatesRosterCache(t *testing.T) {
+	var rosterHits atomic.Int32
+	restSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		rosterHits.Add(1)
+		_, _ = io.WriteString(w, `[{"roster_id":1}]`)
+	}))
+	t.Cleanup(restSrv.Close)
+	fake := newFakeGraphQL(t, "tok", ownerOfRoster1(`{"data":{"transaction":`))
+	svc := &Service{sleeper: sleeper.New(restSrv.URL), gql: fake.client}
+
+	ctx := context.Background()
+	if _, err := svc.sleeper.GetLeagueRosters(ctx, "lg-1"); err != nil {
+		t.Fatalf("GetLeagueRosters before the transaction: %v", err)
+	}
+	if _, err := svc.CreateLeagueTransaction(ctx, &TransactionRequest{
+		LeagueID: "lg-1", Adds: []string{"new"}, RosterID: 1, Confirm: true,
+	}); err == nil {
+		t.Fatal("a response that is cut off must be reported as an error")
+	}
+	if _, err := svc.sleeper.GetLeagueRosters(ctx, "lg-1"); err != nil {
+		t.Fatalf("GetLeagueRosters after the transaction: %v", err)
+	}
+	if got := rosterHits.Load(); got != 2 {
+		t.Fatalf("got %d roster requests, want a second one after the failed transaction", got)
 	}
 }
 
