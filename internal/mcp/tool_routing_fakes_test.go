@@ -59,7 +59,11 @@ func (b *dispatchBackends) serveREST(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"week":5,"season":"2026","season_type":"regular"}`)
 	case "/league/L1/rosters":
 		_, _ = io.WriteString(w, `[{"roster_id":4,"owner_id":"7","players":["4046"]}]`)
-	case "/league/L1", "/user/someone":
+	case "/league/L1":
+		_, _ = io.WriteString(w, oneQBLeague)
+	case "/league/SF":
+		_, _ = io.WriteString(w, `{"roster_positions":["QB","SUPER_FLEX"]}`)
+	case "/user/someone":
 		_, _ = io.WriteString(w, `{}`)
 	default:
 		_, _ = io.WriteString(w, `[]`)

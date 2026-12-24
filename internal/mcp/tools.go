@@ -67,5 +67,5 @@ const (
 	descWeekSeasonType = "pre, regular or post. Defaults to regular; with week omitted, to that of the current week"
 
 	descPosition        = "Sleeper position code, e.g. QB, RB, WR, TE, K or DEF"
-	descLeagueSuperflex = "Pass true if the league can start two quarterbacks: this is not detected for every league"
+	descLeagueSuperflex = "Whether the league can start two quarterbacks. Omit it to use the league's own format; without a league it is false"
 )

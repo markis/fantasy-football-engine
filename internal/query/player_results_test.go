@@ -103,7 +103,7 @@ func TestGetFreeAgentsResults(t *testing.T) {
 			types: []uint32{pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.Int4OID},
 			rows:  [][]string{{"17", "Free Agent", "TE", "NYJ", "1200"}, {"18", "NULL", "NULL", "", "NULL"}},
 		}})
-	got, err := db.svc.GetFreeAgents(t.Context(), "lg", new("TE"), 4, true)
+	got, err := db.svc.GetFreeAgents(t.Context(), "lg", new("TE"), 4, new(true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,10 +118,10 @@ func TestGetFreeAgentsResults(t *testing.T) {
 // agent would be wrong, so the database is not even asked.
 func TestRosterToolsReportSleeperFailure(t *testing.T) {
 	db := newStagedDB(t, "not JSON")
-	if got, err := db.svc.GetFreeAgents(t.Context(), "lg", nil, 5, false); err == nil {
+	if got, err := db.svc.GetFreeAgents(t.Context(), "lg", nil, 5, new(false)); err == nil {
 		t.Errorf("GetFreeAgents: got %v, want an error", got)
 	}
-	if got, err := db.svc.EvaluateRoster(t.Context(), "lg", "me", false); err == nil {
+	if got, err := db.svc.EvaluateRoster(t.Context(), "lg", "me", new(false)); err == nil {
 		t.Errorf("EvaluateRoster: got %v, want an error", got)
 	}
 }
@@ -134,7 +134,7 @@ func TestEvaluateRosterResults(t *testing.T) {
 		// In another order than the roster, and without player 2.
 		rows: [][]string{{"3", "Unranked", "K", "", "NULL", "NULL"}, {"1", "Josh Allen", "QB", "BUF", "30", "9000"}},
 	}})
-	got, err := db.svc.EvaluateRoster(t.Context(), "lg", "me", false)
+	got, err := db.svc.EvaluateRoster(t.Context(), "lg", "me", new(false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestEvaluateRosterResults(t *testing.T) {
 	})
 	db.assertLastStatement(t, []string{`= ANY( '{1,2,3}' )`}, nil)
 
-	got, err = db.svc.EvaluateRoster(t.Context(), "lg", "empty", false)
+	got, err = db.svc.EvaluateRoster(t.Context(), "lg", "empty", new(false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestEvaluateRosterResults(t *testing.T) {
 		t.Errorf("an empty roster needs no lookup, got %d statements", n)
 	}
 
-	if got, err := db.svc.EvaluateRoster(t.Context(), "lg", "stranger", false); !errors.Is(err, errRosterNotFound) {
+	if got, err := db.svc.EvaluateRoster(t.Context(), "lg", "stranger", new(false)); !errors.Is(err, errRosterNotFound) {
 		t.Errorf("stranger: got %v with error %v, want errRosterNotFound", got, err)
 	}
 }
@@ -181,11 +181,11 @@ func TestLeagueFormatSelectsValueSource(t *testing.T) {
 		{"unknown superflex league", "1", true, []string{dynastyDaddy, superflexColumn}, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := db.svc.EvaluateTrade(t.Context(), []string{"a"}, nil, tt.leagueID, tt.superflex); err != nil {
+			if _, err := db.svc.EvaluateTrade(t.Context(), []string{"a"}, nil, tt.leagueID, new(tt.superflex)); err != nil {
 				t.Fatal(err)
 			}
 			db.assertLastStatement(t, tt.want, tt.unwanted)
-			if _, err := db.svc.EvaluateRoster(t.Context(), tt.leagueID, "me", tt.superflex); err != nil {
+			if _, err := db.svc.EvaluateRoster(t.Context(), tt.leagueID, "me", new(tt.superflex)); err != nil {
 				t.Fatal(err)
 			}
 			db.assertLastStatement(t, tt.want, tt.unwanted)
@@ -201,7 +201,7 @@ func TestEvaluateTradeItemsAndTotals(t *testing.T) {
 		stagedReply{"'%nobody%'", fakeResult{types: types}},
 		stagedReply{"'%broken%'", fakeResult{types: types, fails: true}},
 	)
-	got, err := db.svc.EvaluateTrade(t.Context(), []string{" Allen ", " "}, []string{"kicker", "nobody"}, "lg", false)
+	got, err := db.svc.EvaluateTrade(t.Context(), []string{" Allen ", " "}, []string{"kicker", "nobody"}, "lg", new(false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +216,7 @@ func TestEvaluateTradeItemsAndTotals(t *testing.T) {
 	})
 	// Either gap alone makes the verdict incomplete.
 	for _, name := range []string{"kicker", "nobody"} {
-		got, err := db.svc.EvaluateTrade(t.Context(), []string{"allen"}, []string{name}, "", false)
+		got, err := db.svc.EvaluateTrade(t.Context(), []string{"allen"}, []string{name}, "", new(false))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -225,7 +225,7 @@ func TestEvaluateTradeItemsAndTotals(t *testing.T) {
 		}
 	}
 	// A failure on the second side must not leave the first one standing alone.
-	if got, err := db.svc.EvaluateTrade(t.Context(), []string{"allen"}, []string{"broken"}, "", false); err == nil {
+	if got, err := db.svc.EvaluateTrade(t.Context(), []string{"allen"}, []string{"broken"}, "", new(false)); err == nil {
 		t.Errorf("got %v, want the database error", got)
 	}
 }
