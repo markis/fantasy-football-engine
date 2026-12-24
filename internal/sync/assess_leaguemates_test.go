@@ -94,16 +94,19 @@ func TestBuildDossierPrompt(t *testing.T) {
 	prompt := buildDossierPrompt(sig)
 
 	for _, forbidden := range []string{"overpayer", "value-shopper"} {
-		if strings.Contains(strings.ToLower(prompt), forbidden) {
+		if strings.Contains(strings.ToLower(dossierSystemPrompt+prompt), forbidden) {
 			t.Errorf("prompt must not ask LLM to speculate about %q without overpay data", forbidden)
 		}
 	}
 	for _, want := range []string{
-		"Alex (alexff)", "Win%: 65.0 | Contender score: 65", "Trades total: 8", "Net 1sts: 2", "strictly on the signals provided",
+		"Alex (alexff)", "Win%: 65.0 | Contender score: 65", "Trades total: 8", "Net 1sts: 2",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt missing %q:\n%s", want, prompt)
 		}
+	}
+	if want := "strictly on the user-provided signals"; !strings.Contains(dossierSystemPrompt, want) {
+		t.Errorf("system prompt missing %q", want)
 	}
 }
 

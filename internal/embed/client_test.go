@@ -185,3 +185,18 @@ func TestIsContextSizeMessage(t *testing.T) {
 		}
 	}
 }
+
+func TestEmbed_OversizedBodyRejected(t *testing.T) {
+	origCap := maxEmbedResponseBytes
+	t.Cleanup(func() { maxEmbedResponseBytes = origCap })
+	maxEmbedResponseBytes = 32
+
+	bigBody := `{"data":[{"embedding":[` + strings.Repeat("0.1,", 50) + `0.1]}]}`
+	srv := stubEmbedServer(t, http.StatusOK, bigBody)
+	defer srv.Close()
+
+	c := New(srv.URL, "nomic-embed-text-v1.5")
+	if _, err := c.Embed(t.Context(), "text"); err == nil || !strings.Contains(err.Error(), "decode embed response") {
+		t.Fatalf("oversized embed response error = %v, want decode error", err)
+	}
+}
