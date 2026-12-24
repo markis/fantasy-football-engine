@@ -56,6 +56,34 @@ func TestDaemonAppliesMCPSecurityConfig(t *testing.T) {
 	}
 }
 
+// Without the setting, a public /mcp would offer the tools that change something.
+func TestDaemonAppliesMCPReadOnly(t *testing.T) {
+	for config, wantHidden := range map[string]bool{"\n": false, "\n  mcpReadOnly: true\n": true} {
+		addr := startWiringDaemon(t, config)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+addr+"/mcp",
+			strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(body), `"get_rankings"`) {
+			t.Errorf("config %q: get_rankings is not listed", config)
+		}
+		if hidden := !strings.Contains(string(body), `"sleeper_create_transaction"`); hidden != wantHidden {
+			t.Errorf("config %q: sleeper_create_transaction hidden = %v, want %v", config, hidden, wantHidden)
+		}
+	}
+}
+
 func postWiringRequest(t *testing.T, addr, token, origin string) int {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+addr+"/mcp",

@@ -8,7 +8,7 @@ and exposes it as an MCP server.
 - **Standalone daemon** — no dependency on zeroclaw's scheduler or skill system
 - **Internal cron scheduler** — runs the pipeline and sync jobs listed in
   `config.yaml`
-- **MCP server** — exposes 33 query and interaction tools over Streamable HTTP
+- **MCP server** — exposes 32 query and interaction tools over Streamable HTTP
 - **Single binary** — no self-heal scripts
 
 ## Architecture
@@ -49,6 +49,10 @@ About step 2:
   (`chmod 700 secrets`), not the files.
 
 ## MCP tools
+
+With `server.mcpReadOnly: true`, `sleeper_create_transaction`, the only tool that
+changes something, is neither listed nor callable. Use it when `/mcp` is
+reachable by others.
 
 The tools that list rows from the database return at most 500 of them.
 
@@ -94,10 +98,6 @@ leaguemates play in.
 - `evaluate_roster` — structured roster data with trade values
 - `evaluate_trade` — trade proposal data (both sides' values, delta)
 - `get_study_material` — digest for agent self-study
-
-### Pipeline control
-
-- `trigger_pipeline` — manually trigger a named step
 
 ### Sleeper GraphQL
 

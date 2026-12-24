@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -17,7 +18,9 @@ import (
 
 	"ff-engine/internal/config"
 	"ff-engine/internal/mcp"
+	"ff-engine/internal/query"
 	"ff-engine/internal/scheduler"
+	"ff-engine/internal/sleeper"
 )
 
 func TestBackfillWeeks(t *testing.T) {
@@ -106,14 +109,18 @@ func TestServeAndWait_StopsSchedulerDuringMCPDrain(t *testing.T) {
 	})
 
 	addr := unusedWiringAddr(t)
-	mcpServer := mcp.New(addr, nil)
 	inRequest := make(chan struct{})
 	releaseRequest := make(chan struct{})
-	mcpServer.SetTrigger(func(context.Context, string) error {
-		close(inRequest)
+	var arrived, released sync.Once
+	release := func() { released.Do(func() { close(releaseRequest) }) }
+	sleeperAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		arrived.Do(func() { close(inRequest) })
 		<-releaseRequest
-		return nil
-	})
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer sleeperAPI.Close()
+	defer release()
+	mcpServer := mcp.New(addr, query.New(nil, nil, sleeper.New(sleeperAPI.URL)))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -124,7 +131,7 @@ func TestServeAndWait_StopsSchedulerDuringMCPDrain(t *testing.T) {
 		t.Fatalf("TriggerStep: %v", err)
 	}
 	<-stepStarted
-	go callTriggerPipeline(addr)
+	go callNFLState(addr)
 	select {
 	case <-inRequest:
 	case <-time.After(5 * time.Second):
@@ -142,7 +149,7 @@ func TestServeAndWait_StopsSchedulerDuringMCPDrain(t *testing.T) {
 		t.Error("serveAndWait returned before the MCP request finished")
 	case <-time.After(50 * time.Millisecond):
 	}
-	close(releaseRequest)
+	release()
 	select {
 	case code := <-done:
 		if code != 0 {
@@ -153,10 +160,10 @@ func TestServeAndWait_StopsSchedulerDuringMCPDrain(t *testing.T) {
 	}
 }
 
-// callTriggerPipeline sends one trigger_pipeline call, retrying until the
+// callNFLState sends one get_nfl_state call, retrying until the
 // server at addr accepts connections.
-func callTriggerPipeline(addr string) {
-	const body = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"trigger_pipeline","arguments":{"step":"x"}}}`
+func callNFLState(addr string) {
+	const body = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_nfl_state","arguments":{}}}`
 	for range 100 {
 		resp, err := http.Post("http://"+addr+"/mcp", "application/json", strings.NewReader(body))
 		if err == nil {

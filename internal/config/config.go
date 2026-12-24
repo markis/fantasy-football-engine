@@ -53,6 +53,9 @@ type ServerConfig struct {
 	MCPAddr           string   `default:":3100"          yaml:"mcpAddr"`
 	MCPAuthToken      string   `yaml:"mcpAuthToken"`
 	MCPAllowedOrigins []string `yaml:"mcpAllowedOrigins"`
+	// MCPReadOnly hides the tools that change something:
+	// sleeper_create_transaction.
+	MCPReadOnly bool `yaml:"mcpReadOnly"`
 }
 
 type DatabaseConfig struct {

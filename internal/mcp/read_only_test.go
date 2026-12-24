@@ -1,0 +1,81 @@
+package mcp
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func listedToolNames(t *testing.T, s *Server) []string {
+	t.Helper()
+	result, ok := postMCP(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)["result"].(map[string]any)
+	if !ok {
+		t.Fatal("tools/list has no result")
+	}
+	tools, ok := result["tools"].([]any)
+	if !ok {
+		t.Fatal("tools/list has no tools")
+	}
+	names := make([]string, 0, len(tools))
+	for _, entry := range tools {
+		tool, ok := entry.(map[string]any)
+		if !ok {
+			t.Fatalf("tool is %T, want an object", entry)
+		}
+		name, ok := tool["name"].(string)
+		if !ok {
+			t.Fatalf("tool without a name: %v", tool)
+		}
+		names = append(names, name)
+	}
+	return names
+}
+
+func TestReadOnly_HidesOnlyTheToolsThatChangeSomething(t *testing.T) {
+	s := newTestServer(t)
+	want := slices.DeleteFunc(listedToolNames(t, s), func(name string) bool {
+		return name == "sleeper_create_transaction"
+	})
+
+	s.SetReadOnly()
+	// Registers the team tools again, which must not bring anything back.
+	s.SetDefaultUserID("1")
+
+	if got := listedToolNames(t, s); !slices.Equal(got, want) {
+		t.Errorf("listed tools = %v, want %v", got, want)
+	}
+}
+
+func TestReadOnly_RefusesCallsToHiddenTools(t *testing.T) {
+	s := New(":0", nil)
+	called := false
+	register := func() {
+		s.registerTool(Tool{
+			Name:        "effect",
+			Annotations: map[string]any{readOnlyHint: false},
+			Handler: func(context.Context, map[string]any) (any, error) {
+				called = true
+				return statusOK, nil
+			},
+		})
+	}
+	register()
+	s.SetReadOnly()
+	register() // too late to get in
+
+	for _, name := range []string{"effect", "sleeper_create_transaction"} {
+		resp := postMCP(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+name+`","arguments":{}}}`)
+		rpcErr, ok := resp["error"].(map[string]any)
+		if !ok {
+			t.Errorf("%s: got %v, want an error", name, resp)
+			continue
+		}
+		if msg, ok := rpcErr["message"].(string); !ok || !strings.Contains(msg, "tool not found") {
+			t.Errorf("%s: error %v, want tool not found", name, rpcErr)
+		}
+	}
+	if called {
+		t.Error("a hidden tool ran")
+	}
+}
