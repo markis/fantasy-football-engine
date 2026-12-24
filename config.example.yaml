@@ -13,11 +13,10 @@ database:
   # FF_PG_PASSWORD goes into this URL as is, so use only letters and digits in it.
 
 embeddings:
-  provider: "llama-server"   # "llama-server" (HTTP) | "candle" (future)
   url: "http://llama-server:8080"
-  model: "nomic-embed-text-v1.5"
-  dimensions: 768
+  model: "nomic-embed-text-v1.5"  # its vectors must have 768 dimensions, like the database columns
   batchSize: 32              # texts per HTTP call (batched)
+  maxConcurrency: 8          # HTTP calls at the same time
 
 llm:
   # provider selects the chat wire format:
@@ -35,10 +34,24 @@ llm:
 sleeper:
   baseUrl: "https://api.sleeper.app/v1"
   rateLimitPerMin: 1000
-  seasons: [2026]
   graphqlUrl: "https://api.sleeper.app/graphql"
   token: ""                    # GraphQL session token, or the docker secret named by tokenSecret
   tokenSecret: "sleeper-token" # file name under /run/secrets (or FF_SECRETS_DIR); optional
+  # The daemon syncs all leagues of this account. The default is the author's: set your own user
+  # id before the first start, because the database remembers whose leagues it holds. The id is
+  # the user_id in https://api.sleeper.app/v1/user/<username>.
+  # userId: "123456789012345678"
+  # leagues:                   # only for assess_teams and for the trade values of a league; empty
+  #                            # by default once userId is your own. Sleeper gives a renewed league
+  #                            # a new id: update this list every season
+  #   - id: "123456789012345678"
+  #     name: "My dynasty league"
+  #     numQbs: 2              # 2 for superflex. Only assess_teams uses it, if there is no market;
+  #                            # evaluate_roster and evaluate_trade have a superflex argument
+  #     market: 2              # FantasyCalc values for one format: 1 = 12-team 1QB, PPR; 2 = 12-team
+  #                            # superflex, PPR, tight end premium (TEP 1.0); 3 = 10-team superflex,
+  #                            # half PPR. If none of them fits, omit it for Dynasty Daddy values
+  #     type: "dynasty"        # or "redraft", which assess_teams skips
 
 sources:
   - name: "Rotowire Fantasy News"
@@ -76,35 +89,35 @@ telemetry:
   sampleRate: 1.0             # trace sampling ratio (0.0–1.0)
 
 scheduler:
-  timezone: "America/New_York"
+  timezone: "America/New_York"   # the zone of every schedule below (ET)
   jobs:
     - name: "fetch_rss"
-      schedule: "0 2 * * * *"       # :02 ET hourly
+      schedule: "0 2 * * * *"       # :02 hourly
       step: "pipeline.fetch"
     - name: "fetch_bodies"
-      schedule: "0 27,57 * * * *"   # :27/:57 ET hourly
+      schedule: "0 27,57 * * * *"   # :27/:57 hourly
       step: "pipeline.fetch_bodies"
       limit: 20
     - name: "fp_news"
-      schedule: "0 30 * * * *"      # :30 ET hourly
+      schedule: "0 30 * * * *"      # :30 hourly
       step: "pipeline.fetch_fp_news"
     - name: "fp_injuries"
-      schedule: "0 20 * * * *"      # :20 ET hourly
+      schedule: "0 20 * * * *"      # :20 hourly
       step: "sync.fp_injuries"
     - name: "enrich_embed_dedup_cluster"
-      schedule: "0 33 * * * *"      # :33 ET hourly
+      schedule: "0 33 * * * *"      # :33 hourly
       step: "pipeline.enrich_embed_dedup_cluster"
       limit: 10
     - name: "chunk_embed"
-      schedule: "0 35 * * * *"      # :35 ET hourly; search_news needs these chunks
+      schedule: "0 35 * * * *"      # :35 hourly; search_news needs these chunks
       step: "pipeline.chunk_embed"
       limit: 50
     - name: "extract_facts"
-      schedule: "0 37 * * * *"      # :37 ET hourly
+      schedule: "0 37 * * * *"      # :37 hourly
       step: "pipeline.facts"
       limit: 10
     - name: "generate_stories"
-      schedule: "0 41 * * * *"      # :41 ET hourly
+      schedule: "0 41 * * * *"      # :41 hourly
       step: "pipeline.stories"
       limit: 10
     - name: "assess_leaguemates"

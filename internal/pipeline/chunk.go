@@ -225,3 +225,29 @@ func (c *Chunker) replaceChunks(ctx context.Context, rows []chunkRow, newsItemID
 	committed = true
 	return nil
 }
+
+// fetchChunkVectors loads the embedding vectors for an item's chunks as text,
+// suitable for casting to vector in a similarity query.
+func fetchChunkVectors(ctx context.Context, pool *db.Pool, itemID uuid.UUID) ([]string, error) {
+	rows, err := pool.Query(ctx,
+		"SELECT embedding::text FROM news_chunk WHERE news_item_id = $1 AND embedding IS NOT NULL",
+		itemID)
+	if err != nil {
+		return nil, fmt.Errorf("query item chunk vectors: %w", err)
+	}
+	defer rows.Close()
+	var vecs []string
+	for rows.Next() {
+		var v *string
+		if err := rows.Scan(&v); err != nil {
+			continue
+		}
+		if v != nil && *v != "" {
+			vecs = append(vecs, *v)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate item chunk vectors: %w", err)
+	}
+	return vecs, nil
+}

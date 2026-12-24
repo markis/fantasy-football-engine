@@ -19,6 +19,8 @@ import (
 
 var errStoryValidation = errors.New("story validation failed")
 
+var whitespaceRe = regexp.MustCompile(`\s+`)
+
 // StoryGenerator generates fantasy football blurbs for news items.
 type StoryGenerator struct {
 	pool *db.Pool

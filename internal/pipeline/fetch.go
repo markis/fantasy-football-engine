@@ -20,6 +20,7 @@ import (
 	"github.com/mmcdole/gofeed"
 
 	"ff-engine/internal/db"
+	"ff-engine/internal/htmlx"
 	"ff-engine/internal/telemetry"
 	"ff-engine/internal/util"
 )
@@ -304,12 +305,6 @@ func (f *RSSFetcher) updateSourcePoll(ctx context.Context, sourceID uuid.UUID, e
 	}
 }
 
-func stripHTML(s string) string {
-	s = htmlTagRe.ReplaceAllString(s, " ")
-	s = whitespaceRe.ReplaceAllString(s, " ")
-	return strings.TrimSpace(s)
-}
-
 func canonicalizeURL(rawURL string) string {
 	if rawURL == "" {
 		return ""
@@ -397,16 +392,16 @@ func extractContentFields(item *gofeed.Item) (string, string, string) {
 
 	summaryShort = item.Description
 	if summaryShort == "" && contentHTML != "" {
-		summaryShort = stripHTML(contentHTML)
+		summaryShort = htmlx.StripTags(contentHTML)
 		if len(summaryShort) > 500 {
 			summaryShort = util.TruncateRunes(summaryShort, 500)
 		}
 	}
 
 	if contentHTML != "" && contentHTML != summaryShort {
-		contentText = stripHTML(contentHTML)
+		contentText = htmlx.StripTags(contentHTML)
 	} else if summaryShort != "" {
-		contentText = stripHTML(summaryShort)
+		contentText = htmlx.StripTags(summaryShort)
 	}
 	return contentHTML, summaryShort, contentText
 }

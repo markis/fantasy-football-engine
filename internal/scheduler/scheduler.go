@@ -53,20 +53,10 @@ type Scheduler struct {
 	cron    *cron.Cron
 	steps   map[string]StepFunc
 	mu      sync.RWMutex
-	status  map[string]JobStatus
 	running map[string]bool
 	stopCh  chan struct{}
 	stopped bool
 	wg      sync.WaitGroup
-}
-
-// JobStatus tracks the last run of a job.
-type JobStatus struct {
-	Name         string    `json:"name"`
-	LastRun      time.Time `json:"lastRun"`
-	LastStatus   string    `json:"lastStatus"` // ok | error | canceled
-	LastDuration string    `json:"lastDuration"`
-	NextRun      time.Time `json:"nextRun"`
 }
 
 // New creates a new scheduler.
@@ -79,7 +69,6 @@ func New(tz string) (*Scheduler, error) {
 	s := &Scheduler{
 		cron:    c,
 		steps:   make(map[string]StepFunc),
-		status:  make(map[string]JobStatus),
 		running: make(map[string]bool),
 		stopCh:  make(chan struct{}),
 	}
@@ -192,15 +181,6 @@ func (s *Scheduler) runJob(parent context.Context, job *config.JobConfig, fn Ste
 
 	jobDur.Record(ctx, duration.Seconds(), metric.WithAttributes(attrs...))
 	jobTotal.Add(ctx, 1, metric.WithAttributes(attrs...))
-
-	s.mu.Lock()
-	s.status[job.Name] = JobStatus{
-		Name:         job.Name,
-		LastRun:      start,
-		LastStatus:   status,
-		LastDuration: duration.String(),
-	}
-	s.mu.Unlock()
 }
 
 // runStep runs fn and recovers from a panic, converting it into an error so

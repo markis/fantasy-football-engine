@@ -73,7 +73,7 @@ func TestLeaguemateSyncFailsWithoutMarkisLeagues(t *testing.T) {
 	fakeDB := newFakeLeaguemateDB()
 	syncer := newLeaguemateSyncerWithDB(fakeDB, sleeper.New(newMockSleeperServer(t, routes).URL))
 	res, err := syncer.Sync(t.Context(), 15, "2026")
-	if err == nil || !strings.Contains(err.Error(), "get Markis leagues") {
+	if err == nil || !strings.Contains(err.Error(), "get leagues of user "+models.MarkisUserID) {
 		t.Fatalf("got error %v, want the failed league list", err)
 	}
 	if res != nil || len(fakeDB.leagues) != 0 {

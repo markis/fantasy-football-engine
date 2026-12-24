@@ -1,0 +1,69 @@
+package mcp
+
+const (
+	schemaTypeObject  = "object"
+	schemaProperties  = "properties"
+	schemaType        = "type"
+	schemaTypeString  = "string"
+	schemaTypeInteger = "integer"
+	schemaTypeBoolean = "boolean"
+	schemaTypeArray   = "array"
+	schemaDescription = "description"
+	schemaDefault     = "default"
+	schemaEnum        = "enum"
+	schemaRequired    = "required"
+	schemaItems       = "items"
+	contentTypeJSON   = "application/json"
+	statusOK          = "ok"
+	toolStatus        = "status"
+	toolService       = "service"
+	toolsKey          = "tools"
+	textType          = "text"
+	jsonrpcVersion    = "2.0"
+	isErrorKey        = "isError"
+	contentKey        = "content"
+	paramPosition     = "position"
+	paramSuperflex    = "superflex"
+	paramLeagueID     = "league_id"
+	paramUserID       = "user_id"
+	paramWeek         = "week"
+	paramStep         = "step"
+	paramQuery        = "query"
+	paramPlayerID     = "player_id"
+	paramLimit        = "limit"
+	paramDays         = "days"
+	paramRelevantOnly = "relevant_only"
+
+	// Sleeper GraphQL tool arguments.
+	paramSport      = "sport"
+	paramSeason     = "season"
+	paramSeasonType = "season_type"
+	paramRosterID   = "roster_id"
+	paramStatus     = "status"
+	paramType       = "type"
+	paramOrderBy    = "order_by"
+	paramPositions  = "positions"
+	paramCategory   = "category"
+	paramGameID     = "game_id"
+	paramAdds       = "adds"
+	paramDrops      = "drops"
+	paramConfirm    = "confirm"
+
+	// Sleeper GraphQL defaults.
+	sportNFL          = "nfl"
+	seasonTypeRegular = "regular"
+	statCategory      = "stat"
+	statOrderByPtsPPR = "pts_ppr"
+	txnTypeFreeAgent  = "free_agent"
+	defaultStatRows   = 25
+	defaultTxnRows    = 50
+	// maxTxnPlayers bounds each list of a transaction; no roster is this large.
+	maxTxnPlayers = 100
+
+	descCurrentSeason  = "Defaults to the current season"
+	descCurrentWeek    = "Defaults to the current NFL week. Required with another season or season_type"
+	descWeekSeasonType = "pre, regular or post. Defaults to regular; with week omitted, to that of the current week"
+
+	descPosition        = "Sleeper position code, e.g. QB, RB, WR, TE, K or DEF"
+	descLeagueSuperflex = "Pass true if the league can start two quarterbacks: this is not detected for every league"
+)
