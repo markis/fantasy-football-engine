@@ -5,7 +5,7 @@ and exposes it as an MCP server.
 
 ## Overview
 
-- **Standalone daemon** — no dependency on zeroclaw's scheduler or skill system
+- **Standalone daemon** — no external scheduler or skill system
 - **Internal cron scheduler** — runs the pipeline and sync jobs listed in
   `config.yaml`
 - **MCP server** — exposes 32 query and interaction tools over Streamable HTTP

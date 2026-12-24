@@ -28,7 +28,7 @@ import (
 var errFeedHTTP = errors.New("feed HTTP error")
 
 const (
-	userAgent = "ZeroClawFantasyBot/0.1 (homelab)"
+	userAgent = "fantasy-football-engine/1.0"
 
 	// maxFeedBytes caps how much of an RSS/Atom response body is read into
 	// memory. Feeds are fetched 8-at-a-time, so without a cap a single huge
