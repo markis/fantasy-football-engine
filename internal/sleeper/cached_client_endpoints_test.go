@@ -188,9 +188,9 @@ func TestCachedClientGetRetriesWithBackoff(t *testing.T) {
 
 func TestCachedClientGetGivesUpAfterThreeAttempts(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, urls := newCachedScriptedClient(cachedScriptedReply{status: http.StatusNotFound, body: strings.NewReader("no such league")})
+		c, urls := newCachedScriptedClient(cachedScriptedReply{status: http.StatusBadGateway, body: strings.NewReader("down")})
 		_, err := c.GetLeagueInfo(context.Background(), "1")
-		if !errors.Is(err, errSleeperHTTP) || !strings.Contains(err.Error(), "404") {
+		if !errors.Is(err, errSleeperHTTP) || !strings.Contains(err.Error(), "502") {
 			t.Errorf("err = %v, want the HTTP error with its status", err)
 		}
 		if len(urls()) != 3 {

@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -161,8 +162,8 @@ func TestAssignBatch_CancelDuringLookup(t *testing.T) {
 				return answer
 			})...)
 			result, err := NewClusterer(database.pool).AssignBatch(ctx, 0)
-			if err != nil {
-				t.Fatal(err)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("error = %v, want context.Canceled", err)
 			}
 			if result.ItemsAssigned != 0 {
 				t.Errorf("result = %+v, want nothing assigned", *result)
@@ -198,8 +199,8 @@ func TestAssignBatch_CancelDuringWrites(t *testing.T) {
 			rules := clusterRules([]string{clusterItemA, clusterItemB}, tc.vectors, alwaysReply(nearestClusterReply(clusterNear, "0.05")))
 			database := newWritesDB(t, append([]writesRule{rules[0], canceling}, rules[1:]...)...)
 			result, err := NewClusterer(database.pool).AssignBatch(ctx, 0)
-			if err != nil {
-				t.Fatal(err)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("error = %v, want context.Canceled", err)
 			}
 			if result.ItemsAssigned != 1 {
 				t.Errorf("result = %+v, want the first item finished and the second not begun", *result)

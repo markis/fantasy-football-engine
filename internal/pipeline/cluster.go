@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"ff-engine/internal/db"
 	"ff-engine/internal/util"
@@ -86,8 +88,13 @@ func (c *Clusterer) AssignBatch(ctx context.Context, limit int) (*ClusterResult,
 	rows.Close()
 
 	result := &ClusterResult{Status: "ok"}
+	var outcomes util.BatchErrors
 	for _, id := range itemIDs {
+		if ctx.Err() != nil {
+			break
+		}
 		action, err := c.processItem(ctx, id)
+		outcomes.Record(err)
 		if err != nil {
 			slog.Warn("cluster item", "id", id, "err", err)
 			continue
@@ -101,7 +108,7 @@ func (c *Clusterer) AssignBatch(ctx context.Context, limit int) (*ClusterResult,
 	}
 	slog.Info("cluster batch complete", "created", result.ClustersCreated,
 		"reused", result.ClustersReused, "assigned", result.ItemsAssigned)
-	return result, nil
+	return result, outcomes.Err(ctx, "cluster items")
 }
 
 func (c *Clusterer) processItem(ctx context.Context, itemID uuid.UUID) (string, error) {
@@ -143,6 +150,7 @@ func (c *Clusterer) processItem(ctx context.Context, itemID uuid.UUID) (string, 
 func (c *Clusterer) tryReuseCluster(ctx context.Context, itemID uuid.UUID, chunkVecs []string) (bool, error) {
 	var bestClusterID uuid.UUID
 	bestDistance := math.MaxFloat64
+	var lookupErr error
 	for _, vec := range chunkVecs {
 		var clusterID uuid.UUID
 		var distance float64
@@ -156,20 +164,22 @@ func (c *Clusterer) tryReuseCluster(ctx context.Context, itemID uuid.UUID, chunk
 			ORDER BY nc.embedding <=> $1::vector
 			LIMIT 1
 		`, vec, clusterWindowDays).Scan(&clusterID, &distance)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue // the index search found nothing for this chunk
+		}
 		if err != nil {
-			continue // no rows / scan error — try next chunk
+			lookupErr = fmt.Errorf("find nearest cluster: %w", err)
+			continue
 		}
 		if distance < bestDistance {
 			bestDistance = distance
 			bestClusterID = clusterID
 		}
 	}
-	if bestDistance == math.MaxFloat64 {
-		return false, nil // no existing clusters found
-	}
-	cosineSim := 1 - bestDistance
-	if cosineSim < clusterCosineThreshold {
-		return false, nil // no match
+	if bestDistance == math.MaxFloat64 || 1-bestDistance < clusterCosineThreshold {
+		// No match, unless a lookup failed: the item would then get a cluster of
+		// its own for good, maybe next to the right one. Leave it for the next run.
+		return false, lookupErr
 	}
 	if err := c.assignToCluster(ctx, itemID, bestClusterID); err != nil {
 		return false, err
@@ -198,8 +208,6 @@ func (c *Clusterer) assignToCluster(ctx context.Context, itemID, clusterID uuid.
 }
 
 func (c *Clusterer) createCluster(ctx context.Context, itemID uuid.UUID, title string, _ uuid.UUID) error {
-	// tryReuseCluster takes a failed lookup for "no match". WriteGroup refuses to
-	// start after a cancellation, so that can't create a duplicate cluster.
 	ctx, done, err := db.WriteGroup(ctx)
 	if err != nil {
 		return fmt.Errorf("create cluster: %w", err)

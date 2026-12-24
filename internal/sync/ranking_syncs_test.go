@@ -71,7 +71,10 @@ func TestRankingsSync_KeepsStoredRankingsWithoutMatches(t *testing.T) {
 
 func TestRankingsSync_ReportsFailures(t *testing.T) {
 	pool, pg := newSyncPostgresScript(t, rankedPlayers)
-	serveRankingSource(t, &ddURL, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) })
+	serveRankingSource(t, &ddURL, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "60") // too long to wait, so the client does not retry
+		w.WriteHeader(http.StatusBadGateway)
+	})
 	if result, err := NewRankingsSyncer(pool).Sync(t.Context(), 1, ""); err == nil {
 		t.Errorf("Sync() = %+v for a failed download", result)
 	}
@@ -119,6 +122,7 @@ func TestFantasyCalcSyncAll_SkipsFailedFormat(t *testing.T) {
 	failing := models.FormatCombos[1]
 	serveRankingSource(t, &fcBase, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("tep") == failing.TEP {
+			w.Header().Set("Retry-After", "60") // too long to wait, so the client does not retry
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}

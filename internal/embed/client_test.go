@@ -14,6 +14,9 @@ import (
 func stubEmbedServer(t *testing.T, status int, body string) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if status == http.StatusInternalServerError {
+			w.Header().Set("Retry-After", "60") // too long to wait, so the client does not retry
+		}
 		w.WriteHeader(status)
 		if body != "" {
 			_, _ = w.Write([]byte(body))

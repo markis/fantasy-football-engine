@@ -158,6 +158,7 @@ func TestFantasyCalcSyncAllStoresEachFormat(t *testing.T) {
 				{"player":{"sleeperId":null},"value":1},
 				{"value":1}]`)
 		case "2/12":
+			w.Header().Set("Retry-After", "60") // too long to wait, so the client does not retry
 			w.WriteHeader(http.StatusBadGateway)
 		default:
 			_, _ = io.WriteString(w, `[{"player":{"sleeperId":"4046"},"value":8000},{"player":{"sleeperId":"4046"},"trend30Day":5}]`)

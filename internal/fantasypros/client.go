@@ -10,6 +10,7 @@ import (
 	"net/http"
 
 	"ff-engine/internal/config"
+	"ff-engine/internal/telemetry"
 )
 
 // maxErrorBodyBytes caps how much of a non-200 response body is read for
@@ -26,7 +27,7 @@ type Request struct {
 }
 
 // GetJSON issues an authenticated GET request and decodes the JSON response
-// into out.
+// into out. Transient failures are retried.
 func GetJSON(ctx context.Context, client *http.Client, r *Request, out any) error {
 	apiKey, err := config.ReadSecret(r.APIKeySecret)
 	if err != nil {
@@ -43,7 +44,7 @@ func GetJSON(ctx context.Context, client *http.Client, r *Request, out any) erro
 	q.Add("limit", "500")
 	req.URL.RawQuery = q.Encode()
 
-	resp, err := client.Do(req)
+	resp, err := telemetry.DoWithRetry(client, req)
 	if err != nil {
 		return fmt.Errorf("%s request: %w", r.Name, err)
 	}

@@ -134,7 +134,7 @@ func restOnlyItem[T any](items []T, text func(*T) string) string {
 	return text(&items[0])
 }
 
-func TestRESTRetriesThenReportsLastError(t *testing.T) {
+func TestRESTRetriesOnlyTransientErrors(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, api := newScriptedClient(func(call int, _ string) (int, string) {
 			if call < 3 {
@@ -152,10 +152,10 @@ func TestRESTRetriesThenReportsLastError(t *testing.T) {
 		c, api = newScriptedClient(restAlwaysAnswer(http.StatusNotFound, "no such user"))
 		_, err := c.GetUserInfo(t.Context(), "7")
 		if !errors.Is(err, errSleeperHTTP) || !strings.Contains(err.Error(), "404") || !strings.Contains(err.Error(), "no such user") {
-			t.Errorf("got %v, want the last status and body", err)
+			t.Errorf("got %v, want the status and body", err)
 		}
-		if n := len(api.requests()); n != 3 {
-			t.Errorf("%d requests, want 3", n)
+		if n := len(api.requests()); n != 1 {
+			t.Errorf("%d requests, want 1: the user will not appear on the next try", n)
 		}
 	})
 }

@@ -96,8 +96,8 @@ func TestDedupBatch_Stages(t *testing.T) {
 				onSQL(dedupMarkMatch, scriptedOK),
 			)
 			got, err := NewDedupChecker(pool).CheckBatch(t.Context(), 6)
-			if err != nil {
-				t.Fatal(err)
+			if wantErr := name == "failed lookups do not hide an item" || name == "vectors cannot be read"; (err != nil) != wantErr {
+				t.Fatalf("error = %v, want one: %v", err, wantErr)
 			}
 			tc.want.Checked, tc.want.Status = 1, "ok"
 			if *got != tc.want {

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -27,6 +28,12 @@ var (
 
 // defaultSecretsDir is where Docker (and most runtimes) mount secrets.
 const defaultSecretsDir = "/run/secrets"
+
+// defaultSampleRate traces everything.
+const defaultSampleRate = 1.0
+
+// bracedReference matches a ${VAR} reference.
+var bracedReference = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*\}`)
 
 // Config is the top-level daemon configuration loaded from YAML.
 type Config struct {
@@ -182,7 +189,7 @@ type TelemetryConfig struct {
 	ServiceName  string  `default:"fantasy-football-engine" yaml:"serviceName"`
 	MetricsAddr  string  `yaml:"metricsAddr"`
 	Env          string  `default:"production"              yaml:"env"`
-	SampleRate   float64 `default:"1.0"                     yaml:"sampleRate"`
+	SampleRate   float64 `yaml:"sampleRate"` // default defaultSampleRate, set by Load
 }
 
 type SchedulerConfig struct {
@@ -211,6 +218,10 @@ func Load(path string) (*Config, error) {
 	// Set before decoding, the default only stays if the file has no value. The
 	// defaults package would also put it in place of an id that is blank by mistake.
 	cfg.Sleeper.UserID = models.MarkisUserID
+	// The defaults package takes a 0 for an unset field, but here it means that
+	// nothing is sampled. Set before decoding, the default only stays if the file
+	// has no value.
+	cfg.Telemetry.SampleRate = defaultSampleRate
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
@@ -232,8 +243,8 @@ func Load(path string) (*Config, error) {
 // /run/secrets, override with FF_SECRETS_DIR); the file contents are the
 // secret value.
 func (c *Config) resolveSecrets() {
-	// Database DSN
-	c.Database.DSN = expandEnv(c.Database.DSN)
+	// Database DSN. A password written into it may contain a bare $.
+	c.Database.DSN = expandBraced(c.Database.DSN)
 
 	// LLM API key: env LLM_API_KEY, or docker secret <apiKeySecret>
 	// Only a config value expands ${VAR}. The other two hold the key itself,
@@ -288,7 +299,15 @@ func (c *Config) resolveMCPAuthToken() error {
 	return nil
 }
 
-// expandEnv replaces ${VAR} with the environment variable value.
+// expandBraced replaces each ${VAR} with the environment variable's value and
+// leaves every other $ alone.
+func expandBraced(s string) string {
+	return bracedReference.ReplaceAllStringFunc(s, func(ref string) string {
+		return os.Getenv(ref[len("${") : len(ref)-len("}")])
+	})
+}
+
+// expandEnv replaces $VAR and ${VAR} with the environment variable value.
 func expandEnv(s string) string {
 	return os.Expand(s, os.Getenv)
 }

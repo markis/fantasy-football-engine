@@ -75,8 +75,8 @@ func TestEnrichBatch_FailedStoreIsNotCounted(t *testing.T) {
 	client, _ := newScriptedLLM(t, func(string) string { return "YES" })
 	// A concurrency of 0 would block forever if it were used as it is.
 	got, err := NewEnricher(pool, client, 0).EnrichBatch(t.Context(), 5)
-	if err != nil {
-		t.Fatal(err)
+	if err == nil {
+		t.Error("the failure of the only item was not reported")
 	}
 	if want := (EnrichResult{Status: "ok"}); *got != want {
 		t.Errorf("result = %+v, want %+v", *got, want)

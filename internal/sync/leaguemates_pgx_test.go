@@ -246,8 +246,8 @@ func TestNewLeaguemateSyncerSkipsLeagueWithoutRow(t *testing.T) {
 	syncer := NewLeaguemateSyncer(server.start(t),
 		sleeper.New(newMockSleeperServer(t, leaguemateOutcomeRoutes("2026")).URL))
 	res, err := syncer.Sync(t.Context(), 15, "2026")
-	if err != nil {
-		t.Fatalf("Sync error: %v", err)
+	if !errors.Is(err, errNothingStored) {
+		t.Fatalf("Sync error = %v, want errNothingStored", err)
 	}
 	if *res != (LeaguemateSyncResult{Status: statusPartial}) {
 		t.Errorf("got %+v, want status partial and no counts", *res)

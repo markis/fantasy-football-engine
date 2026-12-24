@@ -95,38 +95,50 @@ func (c *Chunker) ChunkBatch(ctx context.Context, limit int) (*ChunkResult, erro
 
 	result := &ChunkResult{Status: "ok"}
 
+	var outcomes util.BatchErrors
 	for _, id := range ids {
-		item, err := c.loadCandidate(ctx, id)
+		if ctx.Err() != nil {
+			break
+		}
+		created, err := c.chunkOne(ctx, id)
+		outcomes.Record(err)
 		if err != nil {
-			slog.Warn("load chunk item", "id", id, "err", err)
-			result.Errors++
-			continue
-		}
-		chunks := buildItemChunks(item.title, item.contentHTML, item.contentText)
-		chunkRows := make([]chunkRow, len(chunks))
-		for i, ch := range chunks {
-			chunkRows[i] = chunkRow{
-				newsItemID: item.id,
-				chunkIndex: i,
-				heading:    ch.Heading,
-				chunkText:  ch.Text,
-			}
-		}
-
-		// Always record chunked_content_hash (even when len(chunkRows) == 0)
-		// so empty/un-chunkable HTML like <div></div> does not loop forever
-		// and starve the LIMIT batch.
-		if err := c.replaceChunks(ctx, chunkRows, item.id, item.contentHash); err != nil {
-			slog.Warn("replace chunks", "id", item.id, "err", err)
+			slog.Warn("chunk item", "id", id, "err", err)
 			result.Errors++
 			continue
 		}
 		result.ItemsChecked++
-		result.ChunksCreated += len(chunkRows)
+		result.ChunksCreated += created
 	}
 
 	slog.Info("chunk batch complete", "items", result.ItemsChecked, "chunks", result.ChunksCreated, "errors", result.Errors)
-	return result, nil
+	return result, outcomes.Err(ctx, "chunk items")
+}
+
+// chunkOne replaces the chunks of one item and returns how many it has now.
+func (c *Chunker) chunkOne(ctx context.Context, id uuid.UUID) (int, error) {
+	item, err := c.loadCandidate(ctx, id)
+	if err != nil {
+		return 0, err
+	}
+	chunks := buildItemChunks(item.title, item.contentHTML, item.contentText)
+	chunkRows := make([]chunkRow, len(chunks))
+	for i, ch := range chunks {
+		chunkRows[i] = chunkRow{
+			newsItemID: item.id,
+			chunkIndex: i,
+			heading:    ch.Heading,
+			chunkText:  ch.Text,
+		}
+	}
+
+	// Always record chunked_content_hash (even when len(chunkRows) == 0)
+	// so empty/un-chunkable HTML like <div></div> does not loop forever
+	// and starve the LIMIT batch.
+	if err := c.replaceChunks(ctx, chunkRows, item.id, item.contentHash); err != nil {
+		return 0, err
+	}
+	return len(chunkRows), nil
 }
 
 // findCandidates returns the ids of the items to chunk, newest first. The cursor

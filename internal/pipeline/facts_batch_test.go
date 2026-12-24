@@ -118,8 +118,8 @@ func TestFactsBatch_MarksOnlyFinishedItems(t *testing.T) {
 			)
 			client, _ := newScriptedLLM(t, func(string) string { return tc.answer })
 			got, err := NewFactExtractor(pool, client, newScriptedEmbedder(t, tc.vectors)).ExtractBatch(t.Context(), 5)
-			if err != nil {
-				t.Fatal(err)
+			if wantErr := tc.want.Errors > 0 && !strings.HasPrefix(name, "bad answer"); (err != nil) != wantErr {
+				t.Fatalf("error = %v, want one: %v", err, wantErr)
 			}
 			tc.want.Status = "ok"
 			if *got != tc.want {

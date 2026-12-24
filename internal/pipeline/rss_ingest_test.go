@@ -127,7 +127,7 @@ func TestRSSFetch_ReportsFailures(t *testing.T) {
 			t.Parallel()
 			pool, pg := newScriptedPostgres(t, tt.replies...)
 			var req *http.Request
-			fetcher := &RSSFetcher{pool: pool, client: feedClient(tt.status, http.Header{}, tt.body, &req)}
+			fetcher := &RSSFetcher{pool: pool, client: feedClient(tt.status, http.Header{"Retry-After": {"60"}}, tt.body, &req)}
 			result, err := fetcher.Fetch(t.Context(), rssFeedURL, 7)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("error = %v, want %q", err, tt.want)
@@ -252,8 +252,8 @@ func TestRSSFetch_FailedUpdateIsNotCounted(t *testing.T) {
 		var req *http.Request
 		body := rssFeed(rssItem("known", "Title", "Text.", time.Now()))
 		fetcher := &RSSFetcher{pool: pool, client: feedClient(http.StatusOK, http.Header{}, body, &req)}
-		if result, err := fetcher.Fetch(t.Context(), rssFeedURL, 7); err != nil || result.ItemsUpdated != 0 {
-			t.Errorf("Fetch() = %+v, %v, want no counted update", result, err)
+		if result, err := fetcher.Fetch(t.Context(), rssFeedURL, 7); err == nil || result.ItemsUpdated != 0 || result.ItemsFailed != 1 {
+			t.Errorf("Fetch() = %+v, %v, want an error and one failed item", result, err)
 		}
 	}
 }

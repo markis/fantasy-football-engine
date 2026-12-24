@@ -30,6 +30,9 @@ func dossierModel(t *testing.T, status int, answer string, prompt *string) *llm.
 			t.Errorf("system prompt = %q", req.Messages[0]["content"])
 		}
 		*prompt = req.Messages[1]["content"]
+		if status != http.StatusOK {
+			w.Header().Set("Retry-After", "60") // too long to wait, so the client does not retry
+		}
 		w.WriteHeader(status)
 		content, err := json.Marshal(answer)
 		if err != nil {
@@ -110,8 +113,8 @@ func TestLeaguemateDossier_RetriesManagerWithoutDossier(t *testing.T) {
 	pool, pg := newSyncPostgresScript(t, managerSignals()...)
 	var prompt string
 	result, err := NewLeaguemateAssessor(pool, dossierModel(t, http.StatusBadGateway, "", &prompt)).Assess(t.Context(), 1)
-	if err != nil || result.Assessed != 0 {
-		t.Errorf("Assess() = %+v, %v", result, err)
+	if err == nil || result.Assessed != 0 {
+		t.Errorf("Assess() = %+v, %v, want an error and nobody assessed", result, err)
 	}
 	pg.wantNone(t, "INSERT INTO leaguemate_signal")
 }
@@ -142,8 +145,8 @@ func TestLeaguemateDossier_SkipsManagerWithFailedStatement(t *testing.T) {
 			if _, err := assessor.computeSignals(t.Context(), "manager-1"); err == nil || !strings.Contains(err.Error(), wantErr) {
 				t.Errorf("error = %v, want %q", err, wantErr)
 			}
-			if result, err := assessor.Assess(t.Context(), 1); err != nil || result.Assessed != 0 {
-				t.Errorf("Assess() = %+v, %v, want nobody assessed", result, err)
+			if result, err := assessor.Assess(t.Context(), 1); err == nil || result.Assessed != 0 {
+				t.Errorf("Assess() = %+v, %v, want an error and nobody assessed", result, err)
 			}
 			pg.wantNone(t, "INSERT INTO leaguemate_signal")
 		})

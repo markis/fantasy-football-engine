@@ -87,6 +87,7 @@ type FetchResult struct {
 	ItemsNew        int    `json:"itemsNew"`
 	ItemsUpdated    int    `json:"itemsUpdated"`
 	ItemsSkippedOld int    `json:"itemsSkippedOld"`
+	ItemsFailed     int    `json:"itemsFailed"`
 	HTTPStatus      int    `json:"httpStatus"`
 	Status          string `json:"status"`
 }
@@ -134,7 +135,7 @@ func (f *RSSFetcher) doConditionalFetch(ctx context.Context, feedURL string, eta
 		req.Header.Set(k, v)
 	}
 
-	resp, err := f.httpClient().Do(req)
+	resp, err := telemetry.DoWithRetry(f.httpClient(), req)
 	if err != nil {
 		return nil, fmt.Errorf("http request: %w", err)
 	}
@@ -194,16 +195,21 @@ func (f *RSSFetcher) storeRawDocument(
 }
 
 // processFeedEntries upserts each feed entry (skipping ones older than the
-// max age cutoff) and tallies new/updated/skipped counts into result.
+// max age cutoff) and tallies new/updated/skipped/failed counts into result. It
+// returns an error if every entry it tried failed or ctx ended.
 func (f *RSSFetcher) processFeedEntries(
 	ctx context.Context, sourceID uuid.UUID, feed *gofeed.Feed, rawDocID uuid.UUID, maxAgeDays int, result *FetchResult,
-) {
+) error {
 	var cutoff time.Time
 	if maxAgeDays > 0 {
 		cutoff = time.Now().UTC().AddDate(0, 0, -maxAgeDays)
 	}
 
+	var outcomes util.BatchErrors
 	for _, item := range feed.Items {
+		if ctx.Err() != nil {
+			break
+		}
 		// Recency filter
 		if maxAgeDays > 0 && item.PublishedParsed != nil && item.PublishedParsed.Before(cutoff) {
 			result.ItemsSkippedOld++
@@ -216,7 +222,9 @@ func (f *RSSFetcher) processFeedEntries(
 		}
 
 		isNew, isUpdated, err := f.upsertNewsItem(ctx, sourceID, "rss", item, rawDocID)
+		outcomes.Record(err)
 		if err != nil {
+			result.ItemsFailed++
 			slog.Warn("upsert news item", "title", item.Title, "err", err)
 			continue
 		}
@@ -226,6 +234,7 @@ func (f *RSSFetcher) processFeedEntries(
 			result.ItemsUpdated++
 		}
 	}
+	return outcomes.Err(ctx, "store feed entries")
 }
 
 // Fetch fetches a single RSS feed, stores the raw document, and upserts news items.
@@ -274,7 +283,18 @@ func (f *RSSFetcher) Fetch(ctx context.Context, feedURL string, maxAgeDays int) 
 		return result, fmt.Errorf("insert raw_document: %w", err)
 	}
 
-	f.processFeedEntries(ctx, sourceID, feed, rawDocID, maxAgeDays, result)
+	storeErr := f.processFeedEntries(ctx, sourceID, feed, rawDocID, maxAgeDays, result)
+	if storeErr != nil || result.ItemsFailed > 0 {
+		// Keep the old validators. With the new ones the server would answer "not
+		// modified" from now on and never offer the failed entries again.
+		f.updateSourcePoll(ctx, sourceID, etag, lastModified)
+		result.Status = statusPartial
+		if storeErr != nil {
+			result.Status = statusError
+		}
+		slog.Warn("rss feed not stored completely", "url", feedURL, "items", result.ItemsFetched, "failed", result.ItemsFailed)
+		return result, storeErr
+	}
 
 	// Update source poll state
 	newETag := resp.Header.Get("ETag")
@@ -471,23 +491,23 @@ func normalizeFeedItem(item *gofeed.Item) normalizedItem {
 // findExistingItem looks up an existing news item by GUID, falling back to
 // canonical URL hash when the GUID doesn't match anything (e.g. a feed
 // changed its GUID format for an already-ingested URL).
-func (f *RSSFetcher) findExistingItem(ctx context.Context, sourceID uuid.UUID, guid, cURLHash string) *uuid.UUID {
+func (f *RSSFetcher) findExistingItem(ctx context.Context, sourceID uuid.UUID, guid, cURLHash string) (*uuid.UUID, error) {
 	var existingID *uuid.UUID
 	if err := f.pool.QueryRow(ctx,
 		"SELECT id FROM news_item WHERE source_id = $1 AND external_id = $2",
 		sourceID, guid,
 	).Scan(&existingID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		slog.Warn("lookup existing item by guid", "err", err)
+		return nil, fmt.Errorf("look up item by guid: %w", err)
 	}
 	if existingID == nil && cURLHash != "" {
 		if err := f.pool.QueryRow(ctx,
 			"SELECT id FROM news_item WHERE source_id = $1 AND canonical_url_hash = $2",
 			sourceID, cURLHash,
 		).Scan(&existingID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			slog.Warn("lookup existing item by canonical url hash", "err", err)
+			return nil, fmt.Errorf("look up item by canonical url hash: %w", err)
 		}
 	}
-	return existingID
+	return existingID, nil
 }
 
 // insertNewNewsItem inserts a brand-new news item row for a normalized feed entry.
@@ -524,7 +544,10 @@ func (f *RSSFetcher) upsertNewsItem(
 ) (bool, bool, error) {
 	n := normalizeFeedItem(item)
 
-	existingID := f.findExistingItem(ctx, sourceID, n.guid, n.cURLHash)
+	existingID, err := f.findExistingItem(ctx, sourceID, n.guid, n.cURLHash)
+	if err != nil {
+		return false, false, err
+	}
 	if existingID != nil {
 		changed, uerr := f.updateExistingItem(ctx, existingID, &n.link, &n.cURL, util.NilIfEmpty(&n.cURLHash),
 			&n.title, &n.author, n.published, &n.contentHTML, &n.contentText, &n.summaryShort, &n.cHash, &n.simhash, rawDocID, n.bodyStatus)

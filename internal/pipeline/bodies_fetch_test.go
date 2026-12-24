@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -121,8 +122,8 @@ func TestBodyFetchBatch_FailedStoreCountsAsSkipped(t *testing.T) {
 	var requests []*http.Request
 	fetcher := &BodyFetcher{pool: pool, client: pageClient(map[string]string{"https://news.test/a": longArticlePage}, &requests)}
 	result, err := fetcher.FetchBatch(t.Context(), 5)
-	if err != nil || result.Skipped != 2 || result.Fetched != 0 {
-		t.Fatalf("FetchBatch() = %+v, %v, want 2 skipped", result, err)
+	if !errors.Is(err, errBodyUnavailable) || result.Skipped != 2 || result.Fetched != 0 {
+		t.Fatalf("FetchBatch() = %+v, %v, want an error and 2 skipped", result, err)
 	}
 	pg.wantOne(t, "body_fetch_status = 'skipped'", bodyItemA)
 	pg.wantOne(t, "body_fetch_status = 'skipped'", bodyItemB)

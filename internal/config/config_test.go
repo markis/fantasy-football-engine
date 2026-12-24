@@ -195,3 +195,56 @@ func TestConfigExample_ResolvesSecrets(t *testing.T) {
 		t.Errorf("Sleeper.Token = %q, want %q", cfg.Sleeper.Token, "test-sleeper-token")
 	}
 }
+
+func loadYAML(t *testing.T, raw string) *Config {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func TestTelemetryConfig_SampleRate(t *testing.T) {
+	cases := []struct {
+		name, yaml string
+		want       float64
+	}{
+		{"zero turns sampling off", "telemetry:\n  sampleRate: 0.0\n", 0},
+		{"explicit ratio", "telemetry:\n  sampleRate: 0.25\n", 0.25},
+		{"left out", "telemetry:\n  env: test\n", 1},
+		{"left empty", "telemetry:\n  sampleRate:\n", 1},
+		{"no telemetry section", "server:\n  mcpAddr: \":3100\"\n", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := loadYAML(t, tc.yaml).Telemetry.SampleRate; got != tc.want {
+				t.Errorf("SampleRate = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDatabaseConfig_DSNExpandsBracedReferencesOnly(t *testing.T) {
+	t.Setenv("FF_TEST_PASSWORD", "pa$word${HOME}")
+	t.Setenv("FF_TEST_UNSET", "")
+	cases := []struct{ name, dsn, want string }{
+		{"reference", "postgres://u:${FF_TEST_PASSWORD}@h/db", "postgres://u:pa$word${HOME}@h/db"},
+		{"bare dollar", "postgres://u:ab$cd@h/db", "postgres://u:ab$cd@h/db"},
+		{"bare dollar before a set variable's name", "postgres://u:x$FF_TEST_PASSWORD@h/db", "postgres://u:x$FF_TEST_PASSWORD@h/db"},
+		{"double dollar", "postgres://u:a$$b@h/db", "postgres://u:a$$b@h/db"},
+		{"trailing dollar", "host=h password=ab$", "host=h password=ab$"},
+		{"unset reference", "postgres://u:${FF_TEST_UNSET}@h/db", "postgres://u:@h/db"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := loadYAML(t, "database:\n  dsn: '"+tc.dsn+"'\n").Database.DSN; got != tc.want {
+				t.Errorf("DSN = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

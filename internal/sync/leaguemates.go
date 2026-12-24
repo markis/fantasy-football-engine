@@ -165,7 +165,8 @@ type rosterPlayerRow struct {
 // discovered across Markis's leaguemates (with at most
 // maxOtherLeaguesPerManager newly discovered leagues per manager). A league
 // that fails to sync keeps its previous snapshot and is only logged; Sync
-// returns an error if Markis's leagues cannot be listed or ctx ends.
+// returns an error if Markis's leagues cannot be listed, no league could be
+// stored or ctx ends.
 func (s *LeaguemateSyncer) Sync(ctx context.Context, maxLeagues int, season string) (*LeaguemateSyncResult, error) {
 	if season == "" {
 		season = s.sleeper.CurrentSeason(ctx)
@@ -187,6 +188,9 @@ func (s *LeaguemateSyncer) Sync(ctx context.Context, maxLeagues int, season stri
 
 	// Pass 1: sync all of Markis's own leagues unconditionally.
 	for i := range markisLeagues {
+		if ctx.Err() != nil {
+			break
+		}
 		lg := &markisLeagues[i]
 		leagueID := string(lg.LeagueID)
 		if leagueID == "" || seenLeagues[leagueID] {
@@ -211,7 +215,6 @@ func (s *LeaguemateSyncer) Sync(ctx context.Context, maxLeagues int, season stri
 	// capped at maxLeagues newly discovered leagues overall.
 	discovered := 0
 	for _, ownerID := range directManagers {
-		// The Sleeper client sleeps between retries even when ctx is done.
 		if discovered >= maxLeagues || ctx.Err() != nil {
 			break
 		}
@@ -224,7 +227,7 @@ func (s *LeaguemateSyncer) Sync(ctx context.Context, maxLeagues int, season stri
 	result.ManagersSeen = len(seenManagers)
 	slog.Info("leaguemate sync complete", "status", result.Status,
 		"managers", result.ManagersSeen, "leagues", result.LeaguesSeen, "rosters", result.RosterRows)
-	return result, nil
+	return result, checkStored("store leagues", len(seenLeagues), result.LeaguesSeen)
 }
 
 // syncLeague upserts one league and atomically replaces its managers and

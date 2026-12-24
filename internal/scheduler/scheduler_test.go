@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -46,6 +47,88 @@ func TestRunJob_EmitsSpan(t *testing.T) {
 	}
 	if spans[0].Name != "cron.test-job" {
 		t.Errorf("span name = %q, want %q", spans[0].Name, "cron.test-job")
+	}
+	if got := spans[0].Status.Code; got != codes.Unset {
+		t.Errorf("status of a successful job = %v, want it unset", got)
+	}
+}
+
+func TestRunJob_FailedJobSetsSpanStatus(t *testing.T) {
+	spanExporter := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(spanExporter))
+	otel.SetTracerProvider(tp)
+	once = sync.Once{} // bind the package's instruments to this test's provider
+	defer tp.Shutdown(context.Background())
+
+	s, err := New("UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.runJob(context.Background(), &config.JobConfig{Name: "job", Step: "step"},
+		func(context.Context, config.JobConfig) error { return errTestStep })
+
+	spans := spanExporter.GetSpans()
+	if len(spans) != 1 {
+		t.Fatalf("expected 1 span, got %d", len(spans))
+	}
+	if got := spans[0].Status; got.Code != codes.Error || got.Description != errTestStep.Error() {
+		t.Errorf("span status = %+v, want error %q", got, errTestStep)
+	}
+}
+
+// TestRunJob_OverlappingRuns starts a second run while a first one is going.
+func TestRunJob_OverlappingRuns(t *testing.T) {
+	const step = "sync.rankings"
+	dynastyDaddy := config.JobConfig{Name: "dd", Step: step, Market: 14, Source: "Dynasty Daddy"}
+	keepTradeCut := config.JobConfig{Name: "ktc", Step: step, Source: "KeepTradeCut"}
+	manual := config.JobConfig{Name: "manual:" + step, Step: step}
+	cases := []struct {
+		name          string
+		first, second config.JobConfig
+		wantRuns      int
+	}{
+		{"same job", dynastyDaddy, dynastyDaddy, 1},
+		{"manual during scheduled", dynastyDaddy, manual, 1},
+		{"scheduled during manual", manual, dynastyDaddy, 1},
+		{"other limit", config.JobConfig{Name: "a", Step: step, Limit: 10}, config.JobConfig{Name: "b", Step: step, Limit: 20}, 1},
+		{"other source and market", dynastyDaddy, keepTradeCut, 2},
+		{"other step", manual, config.JobConfig{Name: "players", Step: "sync.players"}, 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := New("UTC")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var runs atomic.Int32
+			started, release := make(chan struct{}, 1), make(chan struct{})
+			var first sync.WaitGroup
+			first.Go(func() {
+				s.runJob(t.Context(), &tc.first, func(context.Context, config.JobConfig) error {
+					runs.Add(1)
+					started <- struct{}{}
+					<-release
+					return nil
+				})
+			})
+			<-started
+			quick := func(context.Context, config.JobConfig) error {
+				runs.Add(1)
+				return nil
+			}
+			s.runJob(t.Context(), &tc.second, quick)
+			if got := int(runs.Load()); got != tc.wantRuns {
+				t.Errorf("%d runs, want %d", got, tc.wantRuns)
+			}
+			close(release)
+			first.Wait()
+
+			// The step is free again once the first run is over.
+			s.runJob(t.Context(), &tc.second, quick)
+			if got := int(runs.Load()); got != tc.wantRuns+1 {
+				t.Errorf("%d runs after the first one ended, want %d", got, tc.wantRuns+1)
+			}
+		})
 	}
 }
 
@@ -288,7 +371,8 @@ func TestTriggerStep_ConcurrentWithStop(t *testing.T) {
 
 			var callers sync.WaitGroup
 			trigger := func(id int) {
-				job := &config.JobConfig{Name: "manual:quick-" + strconv.Itoa(id)}
+				// Runs of one step only go at the same time with different sources.
+				job := &config.JobConfig{Name: "manual:quick-" + strconv.Itoa(id), Source: strconv.Itoa(id)}
 				err := s.TriggerStep(context.Background(), "quick.step", job)
 				if err != nil && !errors.Is(err, errSchedulerStopped) {
 					t.Errorf("TriggerStep = %v, want nil or %v", err, errSchedulerStopped)

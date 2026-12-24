@@ -638,7 +638,7 @@ func TestLeaguemateSyncStopsWhenContextEnds(t *testing.T) {
 			if fakeDB.commits != commits {
 				t.Fatalf("got %d leagues stored, want %d", fakeDB.commits, commits)
 			}
-			// Each lookup on a dead ctx would sleep 6 s in the client's retries.
+			// Neither the loops nor the client's retries may go on with a dead ctx.
 			if took := time.Since(start); took > 3*time.Second {
 				t.Fatalf("Sync went on for %v", took)
 			}
@@ -920,8 +920,8 @@ func assertBadResponsesKeepSnapshot(t *testing.T, fakeDB *fakeLeaguemateDB, good
 		routes[bad.path] = bad.body
 		syncer := newLeaguemateSyncerWithDB(fakeDB, sleeper.New(newMockSleeperServer(t, routes).URL))
 		res, err := syncer.Sync(context.Background(), 15, "2026")
-		if err != nil {
-			t.Fatalf("%s = %s: Sync returned error: %v", bad.path, bad.body, err)
+		if !errors.Is(err, errNothingStored) {
+			t.Fatalf("%s = %s: Sync returned error %v, want errNothingStored", bad.path, bad.body, err)
 		}
 		if res.LeaguesSeen != 0 || res.Status != statusPartial {
 			t.Fatalf("%s = %s: got %+v, want 0 leagues and status partial", bad.path, bad.body, res)
@@ -971,8 +971,8 @@ func TestLeaguemateSyncPreservesDataOnFetchOrTxFailure(t *testing.T) {
 	srv3 := newMockSleeperServer(t, goodRoutes)
 	syncer3 := newLeaguemateSyncerWithDB(fakeDB, sleeper.New(srv3.URL))
 	res3, err := syncer3.Sync(context.Background(), 15, "2026")
-	if err != nil {
-		t.Fatalf("Sync with tx error returned fatal error: %v", err)
+	if !errors.Is(err, errNothingStored) {
+		t.Fatalf("Sync with tx error returned %v, want errNothingStored", err)
 	}
 	if res3.RosterRows != 0 {
 		t.Fatalf("failed tx should report 0 committed roster rows, got %d", res3.RosterRows)
@@ -988,8 +988,8 @@ func TestLeaguemateSyncPreservesDataOnFetchOrTxFailure(t *testing.T) {
 	// Case C: the commit itself fails -> its league and rows are not counted.
 	fakeDB.failOnSQL = "COMMIT"
 	res4, err := syncer3.Sync(context.Background(), 15, "2026")
-	if err != nil {
-		t.Fatalf("Sync with commit error returned fatal error: %v", err)
+	if !errors.Is(err, errNothingStored) {
+		t.Fatalf("Sync with commit error returned %v, want errNothingStored", err)
 	}
 	if res4.RosterRows != 0 || res4.LeaguesSeen != 0 || res4.Status != statusPartial {
 		t.Fatalf("failed commit: got %+v, want no leagues, no rows and status partial", res4)

@@ -16,6 +16,7 @@ import (
 	"ff-engine/internal/db"
 	"ff-engine/internal/fantasypros"
 	"ff-engine/internal/telemetry"
+	"ff-engine/internal/util"
 )
 
 var errFPNewsHTTP = errors.New("FP news HTTP error")
@@ -55,6 +56,41 @@ type FPNewsResult struct {
 func (f *FPNewsFetcher) Fetch(ctx context.Context) (*FPNewsResult, error) {
 	result := &FPNewsResult{Status: "ok"}
 
+	items, err := f.fetchNotes(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	// Ensure source exists
+	sourceID, err := f.ensureSource(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	var outcomes util.BatchErrors
+	for _, item := range items {
+		if ctx.Err() != nil {
+			break
+		}
+		id := getStr(item, "id")
+		if id == "" || isNonFootballSport(getStr(item, "title"), getStr(item, "desc")) {
+			continue
+		}
+		err := f.upsertNews(ctx, sourceID, id, item)
+		outcomes.Record(err)
+		if err != nil {
+			slog.Warn("store FP news", "id", id, "err", err)
+			continue
+		}
+		result.Ingested++
+	}
+
+	slog.Info("FP news fetched", "ingested", result.Ingested)
+	return result, outcomes.Err(ctx, "store FP news")
+}
+
+// fetchNotes downloads the latest player notes.
+func (f *FPNewsFetcher) fetchNotes(ctx context.Context) ([]map[string]any, error) {
 	var apiResp struct {
 		News []map[string]any `json:"news"`
 	}
@@ -67,21 +103,7 @@ func (f *FPNewsFetcher) Fetch(ctx context.Context) (*FPNewsResult, error) {
 	}, &apiResp); err != nil {
 		return nil, err
 	}
-
-	// Ensure source exists
-	sourceID, err := f.ensureSource(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	items := apiResp.News
-	for _, item := range items {
-		f.upsertNews(ctx, sourceID, item)
-		result.Ingested++
-	}
-
-	slog.Info("FP news fetched", "ingested", result.Ingested)
-	return result, nil
+	return apiResp.News, nil
 }
 
 func (f *FPNewsFetcher) ensureSource(ctx context.Context) (uuid.UUID, error) {
@@ -89,6 +111,9 @@ func (f *FPNewsFetcher) ensureSource(ctx context.Context) (uuid.UUID, error) {
 	err := f.pool.QueryRow(ctx, "SELECT id FROM source WHERE name = $1", fpNewsSourceName).Scan(&sourceID)
 	if err == nil {
 		return sourceID, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, fmt.Errorf("query FP news source: %w", err)
 	}
 	err = f.pool.QueryRow(ctx, `
 		INSERT INTO source (name, type, url, fetch_method, poll_interval_sec, is_active)
@@ -100,19 +125,10 @@ func (f *FPNewsFetcher) ensureSource(ctx context.Context) (uuid.UUID, error) {
 	return sourceID, nil
 }
 
-func (f *FPNewsFetcher) upsertNews(ctx context.Context, sourceID uuid.UUID, item map[string]any) {
-	id := getStr(item, "id")
-	if id == "" {
-		return
-	}
-
+func (f *FPNewsFetcher) upsertNews(ctx context.Context, sourceID uuid.UUID, id string, item map[string]any) error {
 	title := getStr(item, "title")
 	desc := getStr(item, "desc")
 	impact := getStr(item, "impact")
-
-	if isNonFootballSport(title, desc) {
-		return
-	}
 	created := getStr(item, "created")
 
 	// Content: desc + impact
@@ -138,7 +154,7 @@ func (f *FPNewsFetcher) upsertNews(ctx context.Context, sourceID uuid.UUID, item
 	if err := f.pool.QueryRow(ctx,
 		"SELECT id FROM news_item WHERE source_id = $1 AND external_id = $2",
 		sourceID, id).Scan(&existingID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		slog.Warn("query existing news item", "err", err)
+		return fmt.Errorf("query existing news item: %w", err)
 	}
 
 	// is_relevant/is_news/quality_score are deliberately left unset here (as
@@ -162,9 +178,9 @@ func (f *FPNewsFetcher) upsertNews(ctx context.Context, sourceID uuid.UUID, item
 			WHERE id = $7
 		`, title, desc, content, cHash, sh, published, *existingID)
 		if err != nil {
-			slog.Warn("FP news update", "id", id, "err", err)
+			return fmt.Errorf("update news item: %w", err)
 		}
-		return
+		return nil
 	}
 
 	_, err := f.pool.Exec(ctx, `
@@ -174,8 +190,9 @@ func (f *FPNewsFetcher) upsertNews(ctx context.Context, sourceID uuid.UUID, item
 		VALUES ($1, 'api', $2, $3, $4, $5, $6, $7, $8, now(), 'fetched')
 	`, sourceID, id, title, desc, content, cHash, sh, published)
 	if err != nil {
-		slog.Warn("FP news upsert", "id", id, "err", err)
+		return fmt.Errorf("insert news item: %w", err)
 	}
+	return nil
 }
 
 func getStr(m map[string]any, key string) string {

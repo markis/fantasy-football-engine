@@ -133,8 +133,8 @@ func TestBatchingEmbedChunkBatchStoresNothingWhenServerIsDown(t *testing.T) {
 	client, _ := newEmbedStub(t)
 
 	got, err := NewEmbedder(wire.pool, client, 4, 1).EmbedChunkBatch(context.Background(), 4)
-	if err != nil {
-		t.Fatal(err)
+	if err == nil {
+		t.Error("the outage was not reported")
 	}
 	if want := (EmbedResult{Errors: 1, Total: 1, Status: "ok"}); *got != want {
 		t.Errorf("result = %+v, want %+v", *got, want)
