@@ -1,0 +1,231 @@
+package query
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+// Leagues of models.LeagueFormats, which decides where their values come from.
+const (
+	playerTestLeague12TeamSF = "1312183009700499456" // FantasyCalc market 2
+	playerTestLeagueRedraft  = "1343410990741479425" // no FantasyCalc market
+)
+
+func TestSearchPlayersResults(t *testing.T) {
+	db := newStagedDB(t, "", stagedReply{"FROM player p", fakeResult{
+		types: []uint32{
+			pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.Int4OID,
+			pgtype.TextOID, pgtype.BoolOID, pgtype.TextOID, pgtype.TextOID,
+		},
+		rows: [][]string{
+			{"4984", "Josh Allen", "QB", "BUF", "30", "Active", "t", "Questionable", "QB"},
+			{"17", "NULL", "NULL", "", "NULL", "NULL", "f", "NULL", "NULL"},
+		},
+	}})
+	got, err := db.svc.SearchPlayers(t.Context(), "allen", new("QB"), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSameJSON(t, "SearchPlayers", got, []map[string]any{
+		{
+			"player_id": "4984", "full_name": "Josh Allen", "position": "QB", "team": "BUF",
+			"active": true, "age": 30, "injury_status": "Questionable",
+		},
+		{"player_id": "17", "full_name": "", "position": "", "team": "", "active": false},
+	})
+	db.assertLastStatement(t, []string{"p.position = 'QB'", "LIMIT '7'"}, nil)
+}
+
+func TestGetPlayerResults(t *testing.T) {
+	row := fakeResult{
+		types: []uint32{
+			pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.BoolOID,
+			pgtype.Int4OID, pgtype.Int4OID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
+		},
+		rows: [][]string{{"4984", "Josh Allen", "QB", "BUF", "Active", "t", "30", "8", "Out", "Foot", "In a boot"}},
+	}
+	db := newStagedDB(t, "",
+		stagedReply{"p.sleeper_player_id = '4984'", row},
+		stagedReply{"p.sleeper_player_id = '0'", fakeResult{types: row.types}},
+	)
+	got, err := db.svc.GetPlayer(t.Context(), "4984")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each column has to reach its own key: several share a type.
+	assertSameJSON(t, "GetPlayer", got, map[string]any{
+		"player_id": "4984", "full_name": "Josh Allen", "position": "QB", "team": "BUF", "status": "Active",
+		"active": true, "age": 30, "years_exp": 8,
+		"injury_status": "Out", "injury_body_part": "Foot", "injury_notes": "In a boot",
+	})
+	if got, err := db.svc.GetPlayer(t.Context(), "0"); !errors.Is(err, pgx.ErrNoRows) {
+		t.Errorf("unknown player: got %v with error %v, want ErrNoRows", got, err)
+	}
+}
+
+func TestGetRankingsResults(t *testing.T) {
+	db := newStagedDB(t, "", stagedReply{"JOIN player_ranking r", fakeResult{
+		types: []uint32{
+			pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.Int4OID, pgtype.Int4OID, pgtype.Int4OID,
+		},
+		rows: [][]string{
+			{"4984", "Josh Allen", "QB", "BUF", "9000", "2", "1"},
+			{"17", "NULL", "NULL", "NULL", "NULL", "NULL", "NULL"},
+		},
+	}})
+	got, err := db.svc.GetRankings(t.Context(), new("QB"), 3, srcFantasyCalc, 2, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A missing rank or value stays out: 0 would read as a worthless player.
+	assertSameJSON(t, "GetRankings", got, []map[string]any{
+		{
+			"player_id": "4984", "full_name": "Josh Allen", "position": "QB", "team": "BUF",
+			"trade_value": 9000, "overall_rank": 2, "position_rank": 1,
+		},
+		{"player_id": "17", "full_name": "", "position": "", "team": ""},
+	})
+	db.assertLastStatement(t, []string{"r.source = 'FantasyCalc' AND r.market = '2'", "p.position = 'QB'", "LIMIT '3'"}, nil)
+
+	// Without a source and limit there is still a source to filter by.
+	if _, err := db.svc.GetRankings(t.Context(), nil, 0, "", 1, false); err != nil {
+		t.Fatal(err)
+	}
+	db.assertLastStatement(t, []string{"r.source = 'FantasyCalc' AND r.market = '1'", "LIMIT '15'"}, []string{"p.position ="})
+}
+
+func TestGetFreeAgentsResults(t *testing.T) {
+	db := newStagedDB(t, `[{"roster_id":1,"players":["1","2"],"taxi":["3"],"reserve":["4"]}]`,
+		stagedReply{"JOIN player_ranking r", fakeResult{
+			types: []uint32{pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.Int4OID},
+			rows:  [][]string{{"17", "Free Agent", "TE", "NYJ", "1200"}, {"18", "NULL", "NULL", "", "NULL"}},
+		}})
+	got, err := db.svc.GetFreeAgents(t.Context(), "lg", new("TE"), 4, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSameJSON(t, "GetFreeAgents", got, []map[string]any{
+		{"player_id": "17", "full_name": "Free Agent", "position": "TE", "team": "NYJ", "trade_value": 1200},
+		{"player_id": "18", "full_name": "", "position": "", "team": ""},
+	})
+	db.assertLastStatement(t, []string{`NOT (p.sleeper_player_id = ANY( '{1,2,3,4}' ))`, "r.sf_trade_value", "LIMIT '4'"}, nil)
+}
+
+// Without the rosters nobody can tell who is free. Listing everybody as a free
+// agent would be wrong, so the database is not even asked.
+func TestRosterToolsReportSleeperFailure(t *testing.T) {
+	db := newStagedDB(t, "not JSON")
+	if got, err := db.svc.GetFreeAgents(t.Context(), "lg", nil, 5, false); err == nil {
+		t.Errorf("GetFreeAgents: got %v, want an error", got)
+	}
+	if got, err := db.svc.EvaluateRoster(t.Context(), "lg", "me", false); err == nil {
+		t.Errorf("EvaluateRoster: got %v, want an error", got)
+	}
+}
+
+func TestEvaluateRosterResults(t *testing.T) {
+	const rosters = `[{"roster_id":1,"owner_id":null,"players":["9"]},
+		{"roster_id":2,"owner_id":"me","players":["1","2","3"]},{"roster_id":3,"owner_id":"empty","players":null}]`
+	db := newStagedDB(t, rosters, stagedReply{"LEFT JOIN player_ranking r", fakeResult{
+		types: []uint32{pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.Int4OID, pgtype.Int4OID},
+		// In another order than the roster, and without player 2.
+		rows: [][]string{{"3", "Unranked", "K", "", "NULL", "NULL"}, {"1", "Josh Allen", "QB", "BUF", "30", "9000"}},
+	}})
+	got, err := db.svc.EvaluateRoster(t.Context(), "lg", "me", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSameJSON(t, "EvaluateRoster", got, map[string]any{
+		"league_id": "lg", "user_id": "me", "total_value": 9000, "player_count": 3,
+		"roster": []map[string]any{
+			{"player_id": "1", "full_name": "Josh Allen", "position": "QB", "team": "BUF", "age": 30, "trade_value": 9000},
+			{"player_id": "2", "found": false},
+			{"player_id": "3", "full_name": "Unranked", "position": "K", "team": "", "trade_value": 0},
+		},
+	})
+	db.assertLastStatement(t, []string{`= ANY( '{1,2,3}' )`}, nil)
+
+	got, err = db.svc.EvaluateRoster(t.Context(), "lg", "empty", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSameJSON(t, "EvaluateRoster of an empty roster", got, map[string]any{
+		"league_id": "lg", "user_id": "empty", "total_value": 0, "player_count": 0, "roster": []any{},
+	})
+	if n := len(db.statements); n != 1 {
+		t.Errorf("an empty roster needs no lookup, got %d statements", n)
+	}
+
+	if got, err := db.svc.EvaluateRoster(t.Context(), "lg", "stranger", false); !errors.Is(err, errRosterNotFound) {
+		t.Errorf("stranger: got %v with error %v, want errRosterNotFound", got, err)
+	}
+}
+
+// A known league is valued in its own FantasyCalc market, where the value is in
+// trade_value whatever superflex says. Any other uses Dynasty Daddy.
+func TestLeagueFormatSelectsValueSource(t *testing.T) {
+	const fantasyCalc, dynastyDaddy = "r.source = 'FantasyCalc' AND r.market = '2'", "r.source = 'Dynasty Daddy' AND r.market = '14'"
+	const superflexColumn = "r.sf_trade_value"
+	db := newStagedDB(t, `[{"roster_id":1,"owner_id":"me","players":["1"]}]`, stagedReply{"player_ranking r", fakeResult{}})
+	for _, tt := range []struct {
+		name, leagueID string
+		superflex      bool
+		want           []string
+		unwanted       []string
+	}{
+		{"known league", playerTestLeague12TeamSF, true, []string{fantasyCalc}, []string{superflexColumn}},
+		{"known league without a market", playerTestLeagueRedraft, false, []string{dynastyDaddy}, []string{superflexColumn}},
+		{"unknown superflex league", "1", true, []string{dynastyDaddy, superflexColumn}, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := db.svc.EvaluateTrade(t.Context(), []string{"a"}, nil, tt.leagueID, tt.superflex); err != nil {
+				t.Fatal(err)
+			}
+			db.assertLastStatement(t, tt.want, tt.unwanted)
+			if _, err := db.svc.EvaluateRoster(t.Context(), tt.leagueID, "me", tt.superflex); err != nil {
+				t.Fatal(err)
+			}
+			db.assertLastStatement(t, tt.want, tt.unwanted)
+		})
+	}
+}
+
+func TestEvaluateTradeItemsAndTotals(t *testing.T) {
+	types := []uint32{pgtype.TextOID, pgtype.TextOID, pgtype.Int4OID}
+	db := newStagedDB(t, "",
+		stagedReply{"'%allen%'", fakeResult{types: types, rows: [][]string{{"4984", "Josh Allen", "9000"}}}},
+		stagedReply{"'%kicker%'", fakeResult{types: types, rows: [][]string{{"17", "Some Kicker", "NULL"}}}},
+		stagedReply{"'%nobody%'", fakeResult{types: types}},
+		stagedReply{"'%broken%'", fakeResult{types: types, fails: true}},
+	)
+	got, err := db.svc.EvaluateTrade(t.Context(), []string{" Allen ", " "}, []string{"kicker", "nobody"}, "lg", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSameJSON(t, "EvaluateTrade", got, map[string]any{
+		"give": []map[string]any{{"player_id": "4984", "full_name": "Josh Allen", "trade_value": 9000, "found": true}},
+		"get": []map[string]any{
+			{"player_id": "17", "full_name": "Some Kicker", "trade_value": 0, "found": true},
+			{"name": "nobody", "found": false},
+		},
+		"give_total": 9000, "get_total": 0, "value_delta": 9000, "league_id": "lg",
+		"recommendation": "incomplete: an item has no trade value",
+	})
+	// Either gap alone makes the verdict incomplete.
+	for _, name := range []string{"kicker", "nobody"} {
+		got, err := db.svc.EvaluateTrade(t.Context(), []string{"allen"}, []string{name}, "", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got["recommendation"] != "incomplete: an item has no trade value" {
+			t.Errorf("%s: got %v, want an incomplete verdict", name, got["recommendation"])
+		}
+	}
+	// A failure on the second side must not leave the first one standing alone.
+	if got, err := db.svc.EvaluateTrade(t.Context(), []string{"allen"}, []string{"broken"}, "", false); err == nil {
+		t.Errorf("got %v, want the database error", got)
+	}
+}

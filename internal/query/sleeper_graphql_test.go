@@ -319,32 +319,35 @@ func TestResolveSeasonUsesSportInfo(t *testing.T) {
 	fake := newFakeGraphQL(t, "", func(string) string { return info })
 	ctx := context.Background()
 
-	if season, week, err := resolveSeason(ctx, fake.client, sportNFL, "", 0, true); err != nil ||
-		season != "2026" || week != 16 {
-		t.Errorf("defaults: got %q week %d err %v", season, week, err)
+	if got, err := resolveSeason(ctx, fake.client, sportNFL, seasonWeek{}, true); err != nil ||
+		got != (seasonWeek{"2026", "regular", 16}) {
+		t.Errorf("defaults: got %+v err %v", got, err)
 	}
-	if _, week, err := resolveSeason(ctx, fake.client, sportNFL, "2025", 0, true); err != nil || week != 0 {
-		t.Errorf("another season must not borrow the current week: got week %d err %v", week, err)
+	if got, err := resolveSeason(ctx, fake.client, sportNFL, seasonWeek{season: "2025"}, true); err != nil || got.week != 0 {
+		t.Errorf("another season must not borrow the current week: got %+v err %v", got, err)
 	}
-	if season, week, err := resolveSeason(ctx, fake.client, sportNFL, "", 3, true); err != nil ||
-		season != "2026" || week != 3 {
-		t.Errorf("explicit week: got %q week %d err %v", season, week, err)
+	if got, err := resolveSeason(ctx, fake.client, sportNFL, seasonWeek{seasonType: "post"}, true); err != nil || got.week != 0 {
+		t.Errorf("another season type must not borrow the current week: got %+v err %v", got, err)
 	}
-	if n := len(fake.recorded()); n != 3 {
-		t.Errorf("want 3 lookups so far, got %d", n)
+	if got, err := resolveSeason(ctx, fake.client, sportNFL, seasonWeek{week: 3}, true); err != nil ||
+		got != (seasonWeek{season: "2026", week: 3}) {
+		t.Errorf("explicit week: got %+v err %v", got, err)
 	}
-	if season, _, err := resolveSeason(ctx, fake.client, sportNFL, "2026", 0, false); err != nil ||
-		season != "2026" {
-		t.Errorf("a given season needing no week must skip the lookup: got %q err %v", season, err)
+	if n := len(fake.recorded()); n != 4 {
+		t.Errorf("want 4 lookups so far, got %d", n)
 	}
-	if n := len(fake.recorded()); n != 3 {
+	if got, err := resolveSeason(ctx, fake.client, sportNFL, seasonWeek{season: "2026"}, false); err != nil ||
+		got != (seasonWeek{season: "2026"}) {
+		t.Errorf("a given season needing no week must skip the lookup: got %+v err %v", got, err)
+	}
+	if n := len(fake.recorded()); n != 4 {
 		t.Errorf("that last call must not have looked anything up, got %d requests", n)
 	}
 }
 
 func TestResolveSeasonWithoutCurrentSeason(t *testing.T) {
 	fake := newFakeGraphQL(t, "", func(string) string { return `{"data":{"info":null}}` })
-	_, _, err := resolveSeason(context.Background(), fake.client, sportNFL, "", 0, true)
+	_, err := resolveSeason(context.Background(), fake.client, sportNFL, seasonWeek{}, true)
 	if !errors.Is(err, sleeper.ErrGraphQLNoSeason) || !strings.Contains(err.Error(), "pass season") {
 		t.Errorf("got %v, want ErrGraphQLNoSeason with a hint", err)
 	}
@@ -394,13 +397,116 @@ func TestSeasonStatsBoundedAndWeeklyDefaultsWeek(t *testing.T) {
 	}
 }
 
+// In the playoffs "the current week" is a postseason week. Asked for as a week of
+// the regular season, it would return the games of September.
+func TestCurrentWeekKeepsItsSeasonType(t *testing.T) {
+	fake := newFakeGraphQL(t, "", func(query string) string {
+		if strings.Contains(query, "sport_info") {
+			return `{"data":{"info":{"week":2,"season":"2026","season_type":"post"}}}`
+		}
+		return `{"data":{"stats":[],"games":[]}}`
+	})
+	svc := &Service{gql: fake.client}
+	for _, tt := range []struct {
+		name           string
+		given          seasonWeek
+		wantSeasonType string
+		wantWeek       float64
+	}{
+		{"nothing given", seasonWeek{}, "post", 2},
+		{"current season given", seasonWeek{season: "2026"}, "post", 2},
+		{"week given", seasonWeek{week: 5}, "regular", 5},
+		{"current season type given", seasonWeek{seasonType: "post"}, "post", 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			q := sleeper.StatQuery{Season: tt.given.season, SeasonType: tt.given.seasonType, Week: tt.given.week}
+			if _, err := svc.WeeklyStats(t.Context(), &q); err != nil {
+				t.Fatalf("WeeklyStats: %v", err)
+			}
+			calls := fake.recorded()
+			stats := calls[len(calls)-1].variables
+			if _, err := svc.Scores(t.Context(), "", tt.given.season, tt.given.seasonType, tt.given.week, ""); err != nil {
+				t.Fatalf("Scores: %v", err)
+			}
+			calls = fake.recorded()
+			scores := calls[len(calls)-1].variables
+			for tool, vars := range map[string]map[string]any{"weekly stats": stats, "scores": scores} {
+				if vars["season_type"] != tt.wantSeasonType || vars["week"] != tt.wantWeek {
+					t.Errorf("%s: got %v, want %s week %v", tool, vars, tt.wantSeasonType, tt.wantWeek)
+				}
+			}
+		})
+	}
+}
+
 func TestWeeklyStatsWithoutCurrentWeek(t *testing.T) {
 	// A season with no week yet: nothing can stand in for the week.
 	fake := newFakeGraphQL(t, "", func(string) string {
 		return `{"data":{"info":{"season":"2027","season_type":"pre"}}}`
 	})
-	if _, err := (&Service{gql: fake.client}).WeeklyStats(context.Background(), &sleeper.StatQuery{}); !errors.Is(err, errGraphQLWeek) {
+	svc := &Service{gql: fake.client}
+	if _, err := svc.WeeklyStats(context.Background(), &sleeper.StatQuery{}); !errors.Is(err, errGraphQLWeek) {
 		t.Errorf("got %v, want errGraphQLWeek", err)
+	}
+	// Nor for a past season. Without a week the request would cover all its games.
+	for _, season := range []string{"", "2025"} {
+		if got, err := svc.Scores(t.Context(), "", season, "", 0, ""); !errors.Is(err, errGraphQLWeek) {
+			t.Errorf("scores of season %q: got %v with error %v, want errGraphQLWeek", season, got, err)
+		}
+	}
+}
+
+func TestScoresWithGameIDDoesNotInjectWeek(t *testing.T) {
+	const info = `{"data":{"info":{"week":16,"season":"2026","season_type":"regular"}}}`
+	const game = `{"data":{"games":[{"game_id":"202610101","week":1,"status":"final","metadata":{"home_team":"KC","away_team":"BUF"}}]}}`
+	fake := newFakeGraphQL(t, "", func(query string) string {
+		if strings.Contains(query, "sport_info") {
+			return info
+		}
+		return game
+	})
+	svc := &Service{gql: fake.client}
+
+	// Looking up an earlier game by game_id without season resolves season but must NOT inject week 16.
+	games, err := svc.Scores(context.Background(), sportNFL, "", seasonTypeRegular, 0, "202610101")
+	if err != nil {
+		t.Fatalf("Scores by game_id: %v", err)
+	}
+	if len(games) != 1 || games[0]["game_id"] != "202610101" {
+		t.Fatalf("games: got %v", games)
+	}
+	calls := fake.recorded()
+	if len(calls) != 2 {
+		t.Fatalf("want sport_info + scores (2 calls), got %d", len(calls))
+	}
+	vars := calls[1].variables
+	if vars["game_id"] != "202610101" || vars["season"] != "2026" {
+		t.Errorf("variables: %v", vars)
+	}
+	if vars["week"] != nil {
+		t.Errorf("game_id lookup must not inject current week, got week=%v", vars["week"])
+	}
+
+	// Looking up a prior-season game by game_id with explicit season skips sport_info completely.
+	before := len(fake.recorded())
+	if _, err := svc.Scores(context.Background(), sportNFL, "2025", seasonTypeRegular, 0, "202510101"); err != nil {
+		t.Fatalf("Scores prior season by game_id: %v", err)
+	}
+	after := fake.recorded()
+	if len(after)-before != 1 {
+		t.Fatalf("explicit season + game_id should skip sport_info (1 call), got %d", len(after)-before)
+	}
+	if after[len(after)-1].variables["week"] != nil {
+		t.Errorf("prior season game_id lookup must not set week, got %v", after[len(after)-1].variables["week"])
+	}
+
+	// Without game_id, current week IS still injected.
+	if _, err := svc.Scores(context.Background(), sportNFL, "", seasonTypeRegular, 0, ""); err != nil {
+		t.Fatalf("Scores current week: %v", err)
+	}
+	last := fake.recorded()
+	if last[len(last)-1].variables["week"] != 16.0 {
+		t.Errorf("scores without game_id must inject current week 16, got %v", last[len(last)-1].variables["week"])
 	}
 }
 
