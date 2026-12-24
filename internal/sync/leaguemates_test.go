@@ -715,7 +715,7 @@ func TestLeaguemateSyncStripsNULFromNames(t *testing.T) {
 }
 
 func TestBuildLeagueSnapshotKeepsPlayersOfOwnerlessRoster(t *testing.T) {
-	managers, players := buildLeagueSnapshot("m1", []sleeper.Roster{
+	managers, players := buildLeagueSnapshot("m1", models.MarkisUserID, []sleeper.Roster{
 		{RosterID: 3, Players: sleeper.FlexStringSlice{"p1", "p2"}, Reserve: sleeper.FlexStringSlice{"p2"}},
 	}, nil)
 	if len(managers) != 0 {

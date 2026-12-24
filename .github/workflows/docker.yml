@@ -31,8 +31,21 @@ permissions:
 
 jobs:
   test:
-    # Gate tag + image publication on the unit tests (pure, no DB needed).
+    # Gate tag + image publication on the unit and integration tests.
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        # The image that compose.yml runs.
+        image: pgvector/pgvector:0.8.7-pg16
+        env:
+          POSTGRES_PASSWORD: test
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,7 +53,10 @@ jobs:
       - name: Install tools from .config/mise.toml
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
 
-      - name: Run unit tests
+      - name: Run unit and integration tests
+        env:
+          # Without this the integration tests fail here, and are skipped locally.
+          FF_TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres?sslmode=disable
         run: mise exec -- hk check --all --step go-test
 
   tag:

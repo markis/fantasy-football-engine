@@ -106,7 +106,8 @@ func run(args []string) int {
 		telemetryProvider.Shutdown(shutdownCtx)
 	}()
 
-	slog.Info("starting fantasy-football-engine", "mcp_addr", cfg.Server.MCPAddr)
+	slog.Info("starting fantasy-football-engine", "mcp_addr", cfg.Server.MCPAddr,
+		"sleeper_user", cfg.Sleeper.UserID, "league_formats", len(cfg.Sleeper.LeagueFormats()))
 
 	// Connect to database (cancellable on SIGINT/SIGTERM during startup retries)
 	pool, err := db.New(ctx, cfg.Database.DSN)
@@ -150,17 +151,22 @@ func run(args []string) int {
 	fpInjuriesSyncer := ffsync.NewFPInjuriesSyncer(pool, cfg)
 	fpRankingsSyncer := ffsync.NewFPRankingsSyncer(pool, cfg)
 	leaguemateSyncer := ffsync.NewLeaguemateSyncer(pool, sleeperClient)
+	leaguemateSyncer.SetUserID(cfg.Sleeper.UserID)
 	tradesSyncer := ffsync.NewLeaguemateTradesSyncer(pool, sleeperClient)
 	leaguemateAssessor := ffsync.NewLeaguemateAssessor(pool, llmClient)
+	leaguemateAssessor.SetUserID(cfg.Sleeper.UserID)
 	leaguemateAssessor.SetTimezone(cfg.Scheduler.Timezone)
 	teamAssessor := ffsync.NewTeamAssessor(pool, sleeperClient)
+	teamAssessor.SetOwner(cfg.Sleeper.UserID, cfg.Sleeper.LeagueFormats())
 
 	// Initialize query service
 	queryService := query.New(pool, embedClient, sleeperClient)
 	queryService.SetSleeperGraphQL(sleeperGraphQL)
+	queryService.SetLeagueFormats(cfg.Sleeper.LeagueFormats())
 
 	// Initialize MCP server
 	mcpServer := mcp.New(cfg.Server.MCPAddr, queryService)
+	mcpServer.SetDefaultUserID(cfg.Sleeper.UserID)
 	mcpServer.SetHealthChecker(healthChecker)
 	mcpServer.SetAuthToken(cfg.Server.MCPAuthToken)
 	mcpServer.SetAllowedOrigins(cfg.Server.MCPAllowedOrigins)

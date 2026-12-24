@@ -1,4 +1,5 @@
-// Package models defines shared domain types, including the mapping of
+// Package models defines shared domain types, including the mapping of Sleeper
+// leagues to their formats.
 package models
 
 import (
@@ -317,8 +318,13 @@ type NFLState struct {
 
 const (
 	tepPPPlus = "te++"
-	typeType  = "dynasty"
 	typeNone  = "none"
+)
+
+// Values of LeagueFormat.Type.
+const (
+	LeagueTypeDynasty = "dynasty"
+	LeagueTypeRedraft = "redraft"
 )
 
 // LeagueFormat describes a Sleeper league's scoring format and its
@@ -333,14 +339,14 @@ type LeagueFormat struct {
 	Type   string  `json:"type"`
 }
 
-// LeagueFormats is the authoritative mapping of Markis's Sleeper league IDs
-// to their scoring formats and FantasyCalc market IDs.
+// LeagueFormats maps Markis's Sleeper league IDs to their scoring formats and
+// FantasyCalc market IDs. It is the default for sleeper.leagues in the config.
 var LeagueFormats = map[string]LeagueFormat{
-	"1343410990741479425": {Name: "Poor Life Choices", Teams: 18, NumQbs: 2, PPR: 1, TEP: tepPPPlus, Market: nil, Type: "redraft"},
-	"1312178509908545536": {Name: "Backyard Brawl", Teams: 12, NumQbs: 1, PPR: 1, TEP: typeNone, Market: new(1), Type: typeType},
-	"1312183009700499456": {Name: "Mama Says Foosball", Teams: 12, NumQbs: 2, PPR: 1, TEP: tepPPPlus, Market: new(2), Type: typeType},
-	"1312170789964898304": {Name: "Deja Vu Dynasty", Teams: 12, NumQbs: 2, PPR: 1, TEP: tepPPPlus, Market: new(2), Type: typeType},
-	"1312051514470055936": {Name: "Dave is the best", Teams: 10, NumQbs: 2, PPR: 0.5, TEP: typeNone, Market: new(3), Type: typeType},
+	"1343410990741479425": {Name: "Poor Life Choices", Teams: 18, NumQbs: 2, PPR: 1, TEP: tepPPPlus, Market: nil, Type: LeagueTypeRedraft},
+	"1312178509908545536": {Name: "Backyard Brawl", Teams: 12, NumQbs: 1, PPR: 1, TEP: typeNone, Market: new(1), Type: LeagueTypeDynasty},
+	"1312183009700499456": {Name: "Mama Says Foosball", Teams: 12, NumQbs: 2, PPR: 1, TEP: tepPPPlus, Market: new(2), Type: LeagueTypeDynasty},
+	"1312170789964898304": {Name: "Deja Vu Dynasty", Teams: 12, NumQbs: 2, PPR: 1, TEP: tepPPPlus, Market: new(2), Type: LeagueTypeDynasty},
+	"1312051514470055936": {Name: "Dave is the best", Teams: 10, NumQbs: 2, PPR: 0.5, TEP: typeNone, Market: new(3), Type: LeagueTypeDynasty},
 }
 
 // FormatCombo is a distinct dynasty format combo synced from FantasyCalc.
@@ -367,7 +373,8 @@ var MarketLabel = map[int]string{
 	3: "10t-SF-HalfPPR-none",
 }
 
-// MarkisUserID is Markis's Sleeper user ID.
+// MarkisUserID is Markis's Sleeper user ID, the default for sleeper.userId in
+// the config.
 const MarkisUserID = "558115100726579200"
 
 // PickValue constants — 1QB dynasty pick values.

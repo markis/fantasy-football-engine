@@ -74,15 +74,22 @@ var (
 
 // Service provides query implementations backing the MCP tools.
 type Service struct {
-	pool    *db.Pool
-	embed   *embed.Client
-	sleeper *sleeper.Client
-	gql     *sleeper.GraphQLClient
+	pool          *db.Pool
+	embed         *embed.Client
+	sleeper       *sleeper.Client
+	gql           *sleeper.GraphQLClient
+	leagueFormats map[string]models.LeagueFormat
 }
 
 // New creates a new query service.
 func New(pool *db.Pool, embedClient *embed.Client, sleeperClient *sleeper.Client) *Service {
-	return &Service{pool: pool, embed: embedClient, sleeper: sleeperClient}
+	return &Service{pool: pool, embed: embedClient, sleeper: sleeperClient, leagueFormats: models.LeagueFormats}
+}
+
+// SetLeagueFormats replaces the leagues whose market selects the trade values.
+// Whether a league is superflex is up to the caller of each method.
+func (s *Service) SetLeagueFormats(formats map[string]models.LeagueFormat) {
+	s.leagueFormats = formats
 }
 
 // buildSearchNewsQuery constructs a two-stage query for SearchNews. The inner
@@ -766,7 +773,7 @@ func (s *Service) EvaluateTrade(
 	leagueID string,
 	superflex bool,
 ) (map[string]any, error) {
-	lf, hasLF := models.LeagueFormats[leagueID]
+	lf, hasLF := s.leagueFormats[leagueID]
 	source := srcDynastyDaddy
 	market := 14
 	if hasLF && lf.Market != nil {
@@ -874,7 +881,7 @@ func (s *Service) EvaluateRoster(ctx context.Context, leagueID, userID string, s
 	}
 
 	players := myRoster.Players
-	lf, hasLF := models.LeagueFormats[leagueID]
+	lf, hasLF := s.leagueFormats[leagueID]
 	source := srcDynastyDaddy
 	market := 14
 	if hasLF && lf.Market != nil {

@@ -16,11 +16,19 @@ const fantasyCalcSource = "FantasyCalc"
 type TeamAssessor struct {
 	pool    *db.Pool
 	sleeper *sleeper.Client
+	userID  string
+	leagues map[string]models.LeagueFormat
 }
 
 // NewTeamAssessor creates a new team assessor.
 func NewTeamAssessor(pool *db.Pool, sleeperClient *sleeper.Client) *TeamAssessor {
-	return &TeamAssessor{pool: pool, sleeper: sleeperClient}
+	return &TeamAssessor{pool: pool, sleeper: sleeperClient, userID: models.MarkisUserID, leagues: models.LeagueFormats}
+}
+
+// SetOwner sets the Sleeper user whose teams are assessed and their leagues.
+func (a *TeamAssessor) SetOwner(userID string, leagues map[string]models.LeagueFormat) {
+	a.userID = userID
+	a.leagues = leagues
 }
 
 // TeamAssessResult is the result of a team assessment.
@@ -37,15 +45,15 @@ func valuationTarget(lf *models.LeagueFormat) (string, int, bool) {
 	if lf.Market != nil {
 		return fantasyCalcSource, *lf.Market, false
 	}
-	return defaultRankingsSource, defaultRankingsMarket, lf.NumQbs == 2
+	return defaultRankingsSource, defaultRankingsMarket, lf.NumQbs >= 2
 }
 
 // Assess runs the team assessment for all of Markis's leagues.
 func (a *TeamAssessor) Assess(ctx context.Context) (*TeamAssessResult, error) {
 	result := &TeamAssessResult{Status: "ok"}
 
-	for leagueID, lf := range models.LeagueFormats {
-		if lf.Type == "redraft" {
+	for leagueID, lf := range a.leagues {
+		if lf.Type == models.LeagueTypeRedraft {
 			continue // draft-prep mode
 		}
 
@@ -58,12 +66,13 @@ func (a *TeamAssessor) Assess(ctx context.Context) (*TeamAssessResult, error) {
 		// Find Markis's roster
 		var myRoster *sleeper.Roster
 		for i := range rosters {
-			if util.StrOrEmpty(rosters[i].OwnerID.Ptr()) == models.MarkisUserID {
+			if util.StrOrEmpty(rosters[i].OwnerID.Ptr()) == a.userID {
 				myRoster = &rosters[i]
 				break
 			}
 		}
 		if myRoster == nil {
+			slog.Warn("no roster of the user in league", "league", leagueID, "user", a.userID)
 			continue
 		}
 
@@ -75,6 +84,7 @@ func (a *TeamAssessor) Assess(ctx context.Context) (*TeamAssessResult, error) {
 		zone := classifyZone(winNow, future)
 		slog.Info("team assessment",
 			"league", lf.Name,
+			"league_id", leagueID,
 			"source", source,
 			"market", market,
 			"sf", useSF,

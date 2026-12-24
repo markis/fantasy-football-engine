@@ -299,6 +299,11 @@ func TestValuationTarget(t *testing.T) {
 	if src != "Dynasty Daddy" || mkt != 14 || !sf {
 		t.Fatalf("unmapped SF league: got (%q, %d, %v)", src, mkt, sf)
 	}
+	// More than two quarterbacks are superflex too.
+	src, mkt, sf = valuationTarget(&models.LeagueFormat{NumQbs: 3, Market: nil})
+	if src != "Dynasty Daddy" || mkt != 14 || !sf {
+		t.Fatalf("unmapped 3QB league: got (%q, %d, %v)", src, mkt, sf)
+	}
 	// Unmapped 1QB league falls back to Dynasty Daddy market 14 with 1QB trade_value.
 	src, mkt, sf = valuationTarget(&models.LeagueFormat{NumQbs: 1, Market: nil})
 	if src != "Dynasty Daddy" || mkt != 14 || sf {

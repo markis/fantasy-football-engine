@@ -3,17 +3,13 @@ package pipeline
 import (
 	"crypto/md5" // #nosec G501 -- MD5 used for locality-sensitive hashing, not cryptographic security
 	"encoding/binary"
-	"regexp"
 	"strings"
+
+	"ff-engine/internal/htmlx"
 )
 
 // HashBits is the SimHash fingerprint width.
 const HashBits = 64
-
-var (
-	htmlTagRe    = regexp.MustCompile(`<[^>]+>`)
-	whitespaceRe = regexp.MustCompile(`\s+`)
-)
 
 // SimhashCompute computes a 64-bit SimHash fingerprint for the given text.
 // The result is masked to signed 64-bit range for PostgreSQL bigint compatibility.
@@ -63,9 +59,7 @@ func HammingDistance(a, b int64) int {
 }
 
 func tokenize(text string) []string {
-	text = htmlTagRe.ReplaceAllString(text, " ")
-	text = whitespaceRe.ReplaceAllString(text, " ")
-	text = strings.TrimSpace(strings.ToLower(text))
+	text = strings.ToLower(htmlx.StripTags(text))
 	if text == "" {
 		return nil
 	}

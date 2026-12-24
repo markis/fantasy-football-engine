@@ -377,7 +377,7 @@ func TestFlushFantasyCalcBatchCountsStoredRankings(t *testing.T) {
 }
 
 // fpTestConfig builds a config whose FP secret resolves from a temp secrets
-// dir, so fetchFPJSON can run against a stub server.
+// dir, so the FantasyPros fetches can run against a stub server.
 func fpTestConfig(t *testing.T, secret string) *config.Config {
 	t.Helper()
 	dir := t.TempDir()
@@ -552,16 +552,6 @@ func TestFetchFPInjuriesData(t *testing.T) {
 	fpInjuriesURL = srv2.URL
 	if _, err := s.fetchFPInjuriesData(t.Context()); !errors.Is(err, errFPInjuriesHTTP) {
 		t.Fatalf("want errFPInjuriesHTTP, got %v", err)
-	}
-}
-
-func TestFetchFPJSONMissingSecret(t *testing.T) {
-	t.Setenv("FF_SECRETS_DIR", t.TempDir())
-	cfg := &config.Config{}
-	var out map[string]any
-	err := fetchFPJSON(t.Context(), http.DefaultClient, cfg, "http://unused", errFPRankingsHTTP, "req", "dec", &out)
-	if err == nil || !strings.Contains(err.Error(), "get FP API key") {
-		t.Fatalf("want secret error, got %v", err)
 	}
 }
 

@@ -114,7 +114,7 @@ func (c *Clusterer) processItem(ctx context.Context, itemID uuid.UUID) (string, 
 		return statusNotFound, fmt.Errorf("scan news item %s: %w", itemID, err)
 	}
 
-	chunkVecs, err := c.fetchItemChunkVectors(ctx, itemID)
+	chunkVecs, err := fetchChunkVectors(ctx, c.pool, itemID)
 	if err != nil {
 		return statusNotAssigned, err
 	}
@@ -133,33 +133,6 @@ func (c *Clusterer) processItem(ctx context.Context, itemID uuid.UUID) (string, 
 		return statusNotAssigned, err
 	}
 	return statusCreated, nil
-}
-
-// fetchItemChunkVectors loads the embedding vectors for an item's chunks as
-// text, suitable for casting to vector in a similarity query.
-func (c *Clusterer) fetchItemChunkVectors(ctx context.Context, itemID uuid.UUID) ([]string, error) {
-	rows, err := c.pool.Query(ctx,
-		"SELECT embedding::text FROM news_chunk WHERE news_item_id = $1 AND embedding IS NOT NULL",
-		itemID)
-	if err != nil {
-		return nil, fmt.Errorf("query item chunk vectors: %w", err)
-	}
-	defer rows.Close()
-
-	var vecs []string
-	for rows.Next() {
-		var v *string
-		if err := rows.Scan(&v); err != nil {
-			continue
-		}
-		if v != nil && *v != "" {
-			vecs = append(vecs, *v)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate item chunk vectors: %w", err)
-	}
-	return vecs, nil
 }
 
 // tryReuseCluster searches already-clustered news_chunk embeddings from the

@@ -8,7 +8,7 @@ MISE_EXEC := $(if $(shell command -v mise 2>/dev/null),mise exec --)
 GO := $(MISE_EXEC) go
 HK := $(MISE_EXEC) hk
 
-.PHONY: help build test test-coverage docker clean fmt lint lint-fix install-tools install-hooks check-all setup-dev deps run version
+.PHONY: help build test test-integration test-coverage docker clean fmt lint lint-fix install-tools install-hooks check-all setup-dev deps run version
 
 .DEFAULT_GOAL := help
 
@@ -17,6 +17,20 @@ build: ## Build the application
 
 test: ## Run tests with the race detector
 	$(HK) check --all --step go-test
+
+# The image that compose.yml runs. Docker picks a free port on 127.0.0.1.
+TEST_PG_IMAGE := pgvector/pgvector:0.8.7-pg16
+
+# dash skips the EXIT trap on a signal, so Ctrl-C needs the second one. Postgres
+# cannot stop while it creates its database, so it only gets a second to do so.
+test-integration: ## Run all tests, with a throwaway Postgres
+	@set -e; id=; \
+	trap '[ -z "$$id" ] || docker stop -t 1 "$$id" >/dev/null' EXIT; \
+	trap 'exit 1' HUP INT QUIT TERM; \
+	id=$$(docker run -d --rm -e POSTGRES_PASSWORD=test -p 127.0.0.1::5432 --tmpfs /var/lib/postgresql/data $(TEST_PG_IMAGE)); \
+	docker exec "$$id" timeout 60 sh -c 'until pg_isready -q -h 127.0.0.1 -U postgres; do sleep 0.5; done'; \
+	addr=$$(docker port "$$id" 5432/tcp); \
+	FF_TEST_DATABASE_URL="postgres://postgres:test@$$addr/postgres?sslmode=disable" $(GO) test -race -count=1 ./...
 
 test-coverage: ## Run tests with coverage
 	$(GO) test -coverprofile=coverage.out ./...
@@ -65,4 +79,4 @@ help: ## Show help
 	@echo '  make <target>'
 	@echo ''
 	@echo 'Targets:'
-	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / { printf "  %-15s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / { printf "  %-17s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
