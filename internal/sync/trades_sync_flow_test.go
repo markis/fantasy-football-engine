@@ -65,7 +65,7 @@ func TestTradesSyncStoresCompletedTradesOfActiveLeagues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (TradesSyncResult{TradesStored: 2, LeaguesScanned: 2, Status: "ok"}); *result != want {
+	if want := (TradesSyncResult{TradesStored: 2, LeaguesScanned: 2, WeeksFailed: 1, Status: "ok"}); *result != want {
 		t.Errorf("got %+v, want %+v", *result, want)
 	}
 	if season := database.calls(seasonLeagueSQL)[0].args[0]; season != "2026" {

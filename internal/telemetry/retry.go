@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -30,20 +31,30 @@ const (
 // DoWithRetry sends req and repeats it after a network error, a 408, a 429 or a
 // 5xx, waiting as long as Retry-After asks. It returns the last response or
 // error, so callers handle both as they do for client.Do. It ends at once with
-// req's context.
+// req's context. A context from WithPatience allows more and longer waits.
 //
 // Only use it for a request that may arrive twice: when an attempt fails, the
 // server may still have acted on it.
 func DoWithRetry(client *http.Client, req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
 	start := time.Now()
+	patience := patienceOf(ctx)
+	limits := patience.limits()
+	failed := false
+	defer func() {
+		if failed {
+			patience.spend(time.Since(start))
+		}
+	}()
 	for attempt := 1; ; attempt++ {
 		try, err := cloneRequest(req)
 		if err != nil {
 			return nil, err
 		}
 		resp, err := client.Do(try) //nolint:gosec // the caller chose the URL, and a client that checks addresses if needed
-		if attempt == retryAttempts || ctx.Err() != nil || !isTransient(resp, err) {
+		transient := isTransient(resp, err)
+		failed = failed || transient
+		if attempt == limits.attempts || ctx.Err() != nil || !transient {
 			return resp, err //nolint:wrapcheck // the same error as client.Do
 		}
 		delay := retryBaseDelay << (attempt - 1)
@@ -55,7 +66,7 @@ func DoWithRetry(client *http.Client, req *http.Request) (*http.Response, error)
 				reason = strconv.Itoa(resp.StatusCode)
 			}
 		}
-		if delay > maxRetryAfter || time.Since(start)+delay >= retryWindow {
+		if delay > limits.retryAfter || time.Since(start)+delay >= limits.window {
 			return resp, err //nolint:wrapcheck // the same error as client.Do
 		}
 		if err == nil {
@@ -116,8 +127,8 @@ func retryAfter(header string, now time.Time) time.Duration {
 	header = strings.TrimSpace(header)
 	if seconds, err := strconv.ParseUint(header, 10, 64); err == nil {
 		// Compare before multiplying, which could overflow.
-		if seconds > uint64(maxRetryAfter/time.Second) {
-			return maxRetryAfter + time.Second
+		if seconds > uint64(math.MaxInt64/time.Second) {
+			return math.MaxInt64
 		}
 		return time.Duration(seconds) * time.Second
 	}

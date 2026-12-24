@@ -32,6 +32,8 @@ func NewLeaguemateTradesSyncer(pool *db.Pool, sleeperClient *sleeper.Client) *Le
 type TradesSyncResult struct {
 	TradesStored   int    `json:"tradesStored"`
 	LeaguesScanned int    `json:"leaguesScanned"`
+	WeeksFailed    int    `json:"weeksFailed"`  // weeks of a league that could not be read
+	TradesFailed   int    `json:"tradesFailed"` // trades that were read but not stored
 	Status         string `json:"status"`
 }
 
@@ -57,7 +59,8 @@ type tradeOutcomes struct {
 }
 
 // Sync stores completed trades from mapped leagues for the current season. It
-// returns an error if no week could be read, no trade could be stored or ctx ends.
+// returns an error if no week could be read, no trade could be stored or ctx ends;
+// the result counts single failures.
 func (s *LeaguemateTradesSyncer) Sync(ctx context.Context, maxWeeks int) (*TradesSyncResult, error) {
 	if maxWeeks <= 0 {
 		maxWeeks = 3
@@ -93,7 +96,9 @@ func (s *LeaguemateTradesSyncer) Sync(ctx context.Context, maxWeeks int) (*Trade
 		result.LeaguesScanned++
 	}
 
-	slog.Info("trades sync complete", "trades", result.TradesStored, "leagues", result.LeaguesScanned)
+	result.WeeksFailed, result.TradesFailed = outcomes.reads.Failed(), outcomes.writes.Failed()
+	slog.Info("trades sync complete", "trades", result.TradesStored, "leagues", result.LeaguesScanned,
+		"weeks_failed", result.WeeksFailed, "trades_failed", result.TradesFailed)
 	if err := outcomes.reads.Err(ctx, "read transactions"); err != nil {
 		return result, err
 	}

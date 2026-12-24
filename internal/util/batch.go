@@ -38,3 +38,8 @@ func (b *BatchErrors) Err(ctx context.Context, job string) error {
 	}
 	return fmt.Errorf("%s: all %d failed, the first with: %w", job, b.failed, b.first)
 }
+
+// Failed returns how many items failed.
+func (b *BatchErrors) Failed() int {
+	return b.failed
+}
