@@ -37,6 +37,7 @@ const (
 // RSSFetcher fetches and ingests RSS/Atom feeds into the database.
 type RSSFetcher struct {
 	pool      *db.Pool
+	client    *http.Client
 	evergreen []string // canonical-URL substrings whose items are de-flagged as stale/evergreen
 }
 
@@ -44,8 +45,22 @@ type RSSFetcher struct {
 // substrings whose articles are evergreen aggregators (republished with a fresh
 // pubDate but stale body); matching items are ingested with is_news=false,
 // is_relevant=false so they never surface as current news.
+//
+// A feed's host must resolve to public addresses only. Feeds on a private
+// network, such as a self-hosted RSS bridge, are refused.
 func NewRSSFetcher(pool *db.Pool, evergreen []string) *RSSFetcher {
-	return &RSSFetcher{pool: pool, evergreen: evergreen}
+	return &RSSFetcher{
+		pool:      pool,
+		client:    telemetry.NewSafeHTTPClient(30*time.Second, nil),
+		evergreen: evergreen,
+	}
+}
+
+func (f *RSSFetcher) httpClient() *http.Client {
+	if f.client != nil {
+		return f.client
+	}
+	return telemetry.NewSafeHTTPClient(30*time.Second, nil)
 }
 
 // isEvergreen reports whether the item's canonical URL matches an evergreen
@@ -97,6 +112,10 @@ func (f *RSSFetcher) lookupSource(ctx context.Context, feedURL string) (sourceLo
 // doConditionalFetch issues a GET request for the feed URL with conditional
 // request headers (If-None-Match / If-Modified-Since) set when available.
 func (f *RSSFetcher) doConditionalFetch(ctx context.Context, feedURL string, etag, lastModified *string) (*http.Response, error) {
+	if _, err := telemetry.ValidateExternalURL(feedURL); err != nil {
+		return nil, fmt.Errorf("validate feed URL: %w", err)
+	}
+
 	headers := map[string]string{"User-Agent": userAgent}
 	if etag != nil && *etag != "" {
 		headers["If-None-Match"] = *etag
@@ -105,7 +124,6 @@ func (f *RSSFetcher) doConditionalFetch(ctx context.Context, feedURL string, eta
 		headers["If-Modified-Since"] = *lastModified
 	}
 
-	httpClient := telemetry.NewHTTPClient(30 * time.Second)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, http.NoBody)
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
@@ -114,7 +132,7 @@ func (f *RSSFetcher) doConditionalFetch(ctx context.Context, feedURL string, eta
 		req.Header.Set(k, v)
 	}
 
-	resp, err := httpClient.Do(req)
+	resp, err := f.httpClient().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("http request: %w", err)
 	}

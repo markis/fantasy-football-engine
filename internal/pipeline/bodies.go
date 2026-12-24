@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,16 +18,44 @@ import (
 	"ff-engine/internal/db"
 	"ff-engine/internal/htmlx"
 	"ff-engine/internal/telemetry"
+	"ff-engine/internal/util"
 )
+
+var errBotBlockedHost = errors.New("bot-blocked host")
 
 // BodyFetcher downloads full article bodies for news items.
 type BodyFetcher struct {
-	pool *db.Pool
+	pool   *db.Pool
+	client *http.Client
 }
 
 // NewBodyFetcher creates a new body fetcher.
 func NewBodyFetcher(pool *db.Pool) *BodyFetcher {
-	return &BodyFetcher{pool: pool}
+	return &BodyFetcher{
+		pool:   pool,
+		client: telemetry.NewSafeHTTPClient(20*time.Second, checkBodyFetchURL),
+	}
+}
+
+func (b *BodyFetcher) httpClient() *http.Client {
+	if b.client != nil {
+		return b.client
+	}
+	return telemetry.NewSafeHTTPClient(20*time.Second, checkBodyFetchURL)
+}
+
+func isBotBlockedHost(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	return botBlockedHosts[strings.ToLower(u.Hostname())]
+}
+
+func checkBodyFetchURL(u *url.URL) error {
+	if isBotBlockedHost(u) {
+		return fmt.Errorf("%w: %s", errBotBlockedHost, u.Hostname())
+	}
+	return nil
 }
 
 const (
@@ -139,15 +169,14 @@ func (b *BodyFetcher) FetchBatch(ctx context.Context, limit int) (*BodyFetchResu
 }
 
 func (b *BodyFetcher) processItem(ctx context.Context, item *pendingItem) string {
-	parsed, err := url.Parse(item.url)
+	parsed, err := telemetry.ValidateExternalURL(item.url)
 	if err != nil {
 		return statusSkipped
 	}
-	if botBlockedHosts[parsed.Host] {
+	if isBotBlockedHost(parsed) {
 		return statusSkipped
 	}
 
-	httpClient := telemetry.NewHTTPClient(20 * time.Second)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, item.url, http.NoBody)
 	if err != nil {
 		return statusSkipped
@@ -155,8 +184,10 @@ func (b *BodyFetcher) processItem(ctx context.Context, item *pendingItem) string
 	req.Header.Set("User-Agent", bodyUserAgent)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml")
 
-	resp, err := httpClient.Do(req)
+	resp, err := b.httpClient().Do(req)
 	if err != nil {
+		// The error quotes the last redirect target, which can be megabytes long.
+		slog.Warn("fetch body", "id", item.id, "err", util.TruncateRunes(err.Error(), 1000))
 		return statusSkipped
 	}
 	defer resp.Body.Close()
