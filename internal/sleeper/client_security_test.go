@@ -144,8 +144,8 @@ func TestSleeperClient_OversizedBodyRejected(t *testing.T) {
 
 	maxJSONResponseBytes = 32
 	c := New(srv.URL)
-	if _, err := c.GetNFLState(t.Context()); err == nil || !strings.Contains(err.Error(), "decode sleeper response") {
-		t.Fatalf("oversized REST body error = %v, want decode error", err)
+	if _, err := c.GetNFLState(t.Context()); !errors.Is(err, errSleeperInvalidJSON) {
+		t.Fatalf("oversized REST body error = %v, want %v", err, errSleeperInvalidJSON)
 	}
 
 	// 2. StreamPlayerDump oversized body

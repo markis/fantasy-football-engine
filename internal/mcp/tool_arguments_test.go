@@ -117,11 +117,13 @@ func TestStudyMaterialToolPassesHours(t *testing.T) {
 	}
 }
 
+// A search that comes back short through the index is repeated without it.
 func TestSemanticSearchToolsEmbedTheQuery(t *testing.T) {
 	backends := newToolBackends(t, "")
 	for _, tool := range []string{"search_news", "search_facts"} {
 		callToolOverHTTP(t, backends.server, tool, `{"query":"is allen hurt"}`)
-		if sent := backends.take(); len(sent) != 2 || sent[0] != "embed is allen hurt" || !strings.Contains(sent[1], "'[0.5]'") {
+		if sent := backends.take(); len(sent) != 3 || sent[0] != "embed is allen hurt" ||
+			!strings.Contains(sent[1], "'[0.5]'") || !strings.Contains(sent[2], "'[0.5]'") {
 			t.Errorf("%s: got requests %q, want the query embedded and searched for", tool, sent)
 		}
 	}

@@ -1,9 +1,12 @@
 package query
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/pgvector/pgvector-go"
 
 	"ff-engine/internal/sleeper"
 )
@@ -140,5 +143,129 @@ func TestBuildPlayerProfile(t *testing.T) {
 		if _, exists := minimal[omitted]; exists {
 			t.Errorf("expected %q to be omitted when nil, got %v", omitted, minimal)
 		}
+	}
+}
+
+func assertSQLContains(t *testing.T, sql string, fragments ...string) {
+	t.Helper()
+	for _, frag := range fragments {
+		if !strings.Contains(sql, frag) {
+			t.Errorf("expected SQL to contain %q, got:\n%s", frag, sql)
+		}
+	}
+}
+
+func assertIntParam(t *testing.T, params []any, idx, want int) {
+	t.Helper()
+	if got, ok := params[idx].(int); !ok || got != want {
+		t.Fatalf("params[%d] = %#v, want %d", idx, params[idx], want)
+	}
+}
+
+func TestBuildSearchNewsQuery_DefaultsUseInnerHNSWKNN(t *testing.T) {
+	vec := pgvector.NewVector([]float32{0.1, 0.2, 0.3})
+	sql, params := buildSearchNewsQuery(vec, 0, nil, false, false)
+
+	assertSQLContains(t, sql,
+		"WITH nearest_chunks AS",
+		"WHERE nc.embedding IS NOT NULL",
+		"ORDER BY nc.embedding <=> $1::vector ASC",
+		"LIMIT $2",
+		"SELECT DISTINCT ON (ni.id)",
+		"ORDER BY ni.id, nc.distance ASC",
+		"ORDER BY similarity DESC LIMIT $3",
+	)
+	if strings.Contains(sql, "make_interval") {
+		t.Fatalf("unexpected days filter when days is nil:\n%s", sql)
+	}
+	if strings.Contains(sql, "ni.is_relevant = true") {
+		t.Fatalf("unexpected relevant filter when relevantOnly is false:\n%s", sql)
+	}
+	if len(params) != 3 {
+		t.Fatalf("want 3 params, got %d: %v", len(params), params)
+	}
+	assertIntParam(t, params, 1, searchNewsMinOverfetchRows)
+	assertIntParam(t, params, 2, searchNewsDefaultLimit)
+}
+
+func TestBuildSearchNewsQuery_ScalesOverfetchAndAppliesFilters(t *testing.T) {
+	vec := pgvector.NewVector([]float32{0.1, 0.2, 0.3})
+	days := 7
+	sql, params := buildSearchNewsQuery(vec, 25, &days, true, false)
+
+	assertSQLContains(t, sql,
+		"make_interval(days => $3)",
+		"AND ni.is_relevant = true",
+		"ORDER BY similarity DESC LIMIT $4",
+	)
+	if len(params) != 4 {
+		t.Fatalf("want 4 params, got %d: %v", len(params), params)
+	}
+	assertIntParam(t, params, 1, 150)
+	assertIntParam(t, params, 2, 7)
+	assertIntParam(t, params, 3, 25)
+}
+
+func TestBuildSearchNewsQuery_ClampsNegativeDays(t *testing.T) {
+	vec := pgvector.NewVector([]float32{0.1, 0.2, 0.3})
+	days := -3
+	_, params := buildSearchNewsQuery(vec, 5, &days, false, false)
+	assertIntParam(t, params, 2, 0)
+}
+
+func TestBuildSearchNewsQuery_ExactCoversEveryChunk(t *testing.T) {
+	vec := pgvector.NewVector([]float32{0.1, 0.2, 0.3})
+	days := 7
+	sql, params := buildSearchNewsQuery(vec, 25, &days, true, true)
+
+	assertSQLContains(t, sql,
+		"WITH nearest_chunks AS",
+		"make_interval(days => $2)",
+		"AND ni.is_relevant = true",
+		"ORDER BY similarity DESC LIMIT $3",
+	)
+	if got := strings.Count(sql, "LIMIT"); got != 1 {
+		t.Fatalf("exact search must not limit the chunks it looks at, got %d LIMIT clauses:\n%s", got, sql)
+	}
+	if len(params) != 3 {
+		t.Fatalf("want 3 params, got %d: %v", len(params), params)
+	}
+	assertIntParam(t, params, 1, 7)
+	assertIntParam(t, params, 2, 25)
+}
+
+var errSearch = errors.New("search failed")
+
+func TestSearchIndexThenExact(t *testing.T) {
+	const limit = 3
+	tests := []struct {
+		name      string
+		indexRows int
+		err       error
+		wantExact []bool // the exact argument of each search that must run
+		wantRows  int
+	}{
+		{"full result needs no second search", limit, nil, []bool{false}, limit},
+		{"short result is searched again exactly", 1, nil, []bool{false, true}, limit},
+		{"empty result is searched again exactly", 0, nil, []bool{false, true}, limit},
+		{"error is returned", 0, errSearch, []bool{false}, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var searches []bool
+			rows, err := searchIndexThenExact(limit, func(exact bool) ([]map[string]any, error) {
+				searches = append(searches, exact)
+				if exact {
+					return make([]map[string]any, limit), nil
+				}
+				return make([]map[string]any, tt.indexRows), tt.err
+			})
+			if !errors.Is(err, tt.err) || len(rows) != tt.wantRows {
+				t.Fatalf("got %d rows, err = %v, want %d rows, err = %v", len(rows), err, tt.wantRows, tt.err)
+			}
+			if !slices.Equal(searches, tt.wantExact) {
+				t.Fatalf("searches (exact) = %v, want %v", searches, tt.wantExact)
+			}
+		})
 	}
 }

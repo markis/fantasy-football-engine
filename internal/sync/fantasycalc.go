@@ -13,11 +13,37 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"ff-engine/internal/db"
 	"ff-engine/internal/models"
 	"ff-engine/internal/telemetry"
 )
+
+const fcRankingHistorySQL = `
+	INSERT INTO player_ranking_history (player_id, source, market, snapshot_date, trade_value, overall_rank, position_rank, redraft_value)
+	VALUES ($1, $2, $3, CURRENT_DATE, $4, $5, $6, $7)
+	ON CONFLICT (player_id, source, market, snapshot_date) DO UPDATE SET
+		trade_value = EXCLUDED.trade_value, overall_rank = EXCLUDED.overall_rank,
+		position_rank = EXCLUDED.position_rank, redraft_value = EXCLUDED.redraft_value, created_at = now()
+`
+
+var fcRankingCols = []string{
+	colPosition, colTeam, "overall_rank", "position_rank",
+	"trade_value", "last_month_value", "redraft_value", "percent_owned",
+}
+
+var fcRankingUpsertSQL = buildFCRankingUpsertSQL()
+
+func buildFCRankingUpsertSQL() string {
+	up := buildUpsertParts(fcRankingCols, 4)
+	return fmt.Sprintf(`
+		INSERT INTO player_ranking (player_id, source, market, %s, snapshot_date)
+		VALUES ($1, $2, $3, %s, CURRENT_DATE)
+		ON CONFLICT (player_id, source, market) DO UPDATE SET
+			%s, snapshot_date = CURRENT_DATE, updated_at = now()
+	`, up.colNames, up.placeholders, up.updates)
+}
 
 var (
 	errFantasyCalcHTTP = errors.New("FantasyCalc HTTP error")
@@ -87,17 +113,21 @@ func (s *FantasyCalcSyncer) syncCombo(
 	}
 	result.Fetched = len(data)
 
-	cols := []string{
-		colPosition, colTeam, "overall_rank", "position_rank",
-		"trade_value", "last_month_value", "redraft_value", "percent_owned",
-	}
-
 	var freshIDs []uuid.UUID
+	var batch pgx.Batch
 	for _, rec := range data {
-		pid, matched := s.processFantasyCalcRecord(ctx, rec, combo, sid2pid, source, cols, result)
-		if matched {
-			freshIDs = append(freshIDs, pid)
+		pid, matched := queueFantasyCalcRecord(&batch, rec, combo, sid2pid, source, result)
+		if !matched {
+			continue
 		}
+		freshIDs = append(freshIDs, pid)
+		if batch.Len() >= dbBatchSize {
+			result.Matched += flushFantasyCalcBatch(ctx, s.pool, &batch)
+			batch = pgx.Batch{}
+		}
+	}
+	if batch.Len() > 0 {
+		result.Matched += flushFantasyCalcBatch(ctx, s.pool, &batch)
 	}
 
 	if removed, err := deleteStaleRankings(ctx, s.pool, source, combo.Market, freshIDs); err == nil {
@@ -142,11 +172,27 @@ func (s *FantasyCalcSyncer) fetchFantasyCalcData(ctx context.Context, combo mode
 	return data, nil
 }
 
-// processFantasyCalcRecord matches and upserts a single FantasyCalc record,
-// returning the matched player id and whether it should count as fresh.
-func (s *FantasyCalcSyncer) processFantasyCalcRecord(
-	ctx context.Context, rec map[string]any, combo models.FormatCombo,
-	sid2pid map[string]uuid.UUID, source string, cols []string, result *FantasyCalcResult,
+// flushFantasyCalcBatch runs batch, which holds a ranking upsert followed by a
+// history snapshot for each player, and returns how many rankings were stored.
+func flushFantasyCalcBatch(ctx context.Context, conn batchConn, batch *pgx.Batch) int {
+	stored := 0
+	for i, err := range execBatch(ctx, conn, batch) {
+		isRanking := i%2 == 0
+		if err != nil {
+			slog.Warn("FC ranking or history upsert", "ranking", isRanking, "err", err)
+		} else if isRanking {
+			stored++
+		}
+	}
+	return stored
+}
+
+// queueFantasyCalcRecord matches a single FantasyCalc record and queues both
+// its ranking upsert and daily history snapshot into batch, returning the
+// matched player id and whether it matched.
+func queueFantasyCalcRecord(
+	batch *pgx.Batch, rec map[string]any, combo models.FormatCombo,
+	sid2pid map[string]uuid.UUID, source string, result *FantasyCalcResult,
 ) (uuid.UUID, bool) {
 	p, ok := rec["player"].(map[string]any)
 	sid := ""
@@ -174,38 +220,22 @@ func (s *FantasyCalcSyncer) processFantasyCalcRecord(
 		lastMonth = &lm
 	}
 
-	params := []any{
+	overallRank := toInt(rec["overallRank"])
+	posRank := toInt(rec["positionRank"])
+	redraftVal := toInt(rec["redraftValue"])
+
+	batch.Queue(
+		fcRankingUpsertSQL,
 		pid, source, combo.Market,
 		getStrFromMap(p, "position"), getStrFromMap(p, "maybeTeam"),
-		toInt(rec["overallRank"]), toInt(rec["positionRank"]),
-		value, lastMonth, toInt(rec["redraftValue"]), rosterPercent(rec),
-	}
+		overallRank, posRank,
+		value, lastMonth, redraftVal, rosterPercent(rec),
+	)
 
-	up := buildUpsertParts(cols, 4)
-
-	sql := fmt.Sprintf(`
-		INSERT INTO player_ranking (player_id, source, market, %s, snapshot_date)
-		VALUES ($1, $2, $3, %s, CURRENT_DATE)
-		ON CONFLICT (player_id, source, market) DO UPDATE SET
-			%s, snapshot_date = CURRENT_DATE, updated_at = now()
-	`, up.colNames, up.placeholders, up.updates)
-
-	if _, err := s.pool.Exec(ctx, sql, params...); err != nil {
-		slog.Warn("FC ranking upsert", "player", pid, "err", err)
-	} else {
-		result.Matched++
-	}
-
-	// History snapshot
-	if _, err := s.pool.Exec(ctx, `
-		INSERT INTO player_ranking_history (player_id, source, market, snapshot_date, trade_value, overall_rank, position_rank, redraft_value)
-		VALUES ($1, $2, $3, CURRENT_DATE, $4, $5, $6, $7)
-		ON CONFLICT (player_id, source, market, snapshot_date) DO UPDATE SET
-			trade_value = EXCLUDED.trade_value, overall_rank = EXCLUDED.overall_rank,
-			position_rank = EXCLUDED.position_rank, redraft_value = EXCLUDED.redraft_value, created_at = now()
-	`, pid, source, combo.Market, value, toInt(rec["overallRank"]), toInt(rec["positionRank"]), toInt(rec["redraftValue"])); err != nil {
-		slog.Warn("insert ranking history", "err", err)
-	}
+	batch.Queue(
+		fcRankingHistorySQL,
+		pid, source, combo.Market, value, overallRank, posRank, redraftVal,
+	)
 
 	return pid, true
 }

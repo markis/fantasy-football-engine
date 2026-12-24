@@ -46,6 +46,25 @@ const (
 	rankColTradeValue = "r.trade_value"
 	rankColOverall    = "r.overall_rank"
 	rankColPosRank    = "r.position_rank"
+
+	// SearchNews KNN overfetch parameters: pull enough nearest chunks from the
+	// HNSW index to absorb multi-chunk articles and post-filters (days,
+	// relevantOnly, quality_score) before deduplicating to top-limit articles.
+	// When that is not enough, SearchNews falls back to an exact search.
+	searchNewsDefaultLimit     = 10
+	searchNewsOverfetchFactor  = 6
+	searchNewsMinOverfetchRows = 100
+
+	// SearchFacts queries. The vector index only serves an ORDER BY on the bare
+	// <=> operator, so adding 0 to it makes the search exact.
+	selectFactsSQL = `
+		SELECT f.id, f.fact_text, f.confidence, f.occurred_at,
+		       1 - (f.embedding <=> $1::vector) AS similarity
+		FROM fact f
+		WHERE f.embedding IS NOT NULL
+		ORDER BY `
+	searchFactsSQL      = selectFactsSQL + `f.embedding <=> $1::vector LIMIT $2`
+	searchFactsExactSQL = selectFactsSQL + `(f.embedding <=> $1::vector) + 0 LIMIT $2`
 )
 
 var (
@@ -66,12 +85,71 @@ func New(pool *db.Pool, embedClient *embed.Client, sleeperClient *sleeper.Client
 	return &Service{pool: pool, embed: embedClient, sleeper: sleeperClient}
 }
 
+// buildSearchNewsQuery constructs a two-stage query for SearchNews. The inner
+// CTE measures chunk distances, and the outer query joins news_item/source,
+// applies filters, deduplicates by news_item_id (keeping the closest chunk per
+// article), and returns the top limit results.
+//
+// Normally the CTE pulls only the top overfetch chunks, straight from
+// news_chunk_embedding_idx (HNSW) via ORDER BY nc.embedding <=> $1::vector ASC
+// LIMIT $2. The filters then see just those chunks, so the query can return
+// fewer than limit articles although more match. With exact set the CTE covers
+// every chunk: slower, but complete.
+func buildSearchNewsQuery(v pgvector.Vector, limit int, days *int, relevantOnly, exact bool) (string, []any) {
+	if limit <= 0 {
+		limit = searchNewsDefaultLimit
+	}
+
+	params := []any{v}
+	var sb strings.Builder
+	sb.WriteString(`WITH nearest_chunks AS (
+		SELECT nc.news_item_id, nc.embedding <=> $1::vector AS distance
+		FROM news_chunk nc
+		WHERE nc.embedding IS NOT NULL`)
+	if !exact {
+		params = append(params, max(limit*searchNewsOverfetchFactor, searchNewsMinOverfetchRows))
+		sb.WriteString(`
+		ORDER BY nc.embedding <=> $1::vector ASC
+		LIMIT $2`)
+	}
+	sb.WriteString(`
+	)
+	SELECT * FROM (
+		SELECT DISTINCT ON (ni.id)
+		       ni.id, ni.title, ni.url, ni.published_at, s.name AS source_name,
+		       1 - nc.distance AS similarity,
+		       ni.news_story
+		FROM nearest_chunks nc
+		JOIN news_item ni ON ni.id = nc.news_item_id
+		JOIN source s ON s.id = ni.source_id
+		WHERE COALESCE(ni.quality_score, 0) >= 0`)
+
+	if days != nil {
+		d := max(*days, 0)
+		params = append(params, d)
+		fmt.Fprintf(&sb, " AND ni.published_at >= now() - make_interval(days => $%d)", len(params))
+	}
+	if relevantOnly {
+		sb.WriteString(colRelevantFilter)
+	}
+	// The distance to an all-zero embedding is NaN, which sorts last here and
+	// first below, and which JSON cannot hold.
+	sb.WriteString(` ORDER BY ni.id, nc.distance ASC
+	) AS ranked
+	WHERE similarity <> 'NaN'
+	ORDER BY similarity DESC`)
+	params = append(params, limit)
+	fmt.Fprintf(&sb, " LIMIT $%d", len(params))
+
+	return sb.String(), params
+}
+
 // SearchNews performs semantic search over news_chunk embeddings, grouping
 // results by parent news_item so an article appears once even if multiple
 // chunks match. The highest-similarity chunk is used as the article's score.
 func (s *Service) SearchNews(ctx context.Context, query string, limit int, days *int, relevantOnly bool) ([]map[string]any, error) {
 	if limit <= 0 {
-		limit = 10
+		limit = searchNewsDefaultLimit
 	}
 	// Embed the query
 	v, err := s.embedQuery(ctx, query)
@@ -79,32 +157,27 @@ func (s *Service) SearchNews(ctx context.Context, query string, limit int, days 
 		return nil, err
 	}
 
-	// Build query — search chunk embeddings, dedupe by news_item.
-	sql := `SELECT * FROM (
-		       SELECT DISTINCT ON (ni.id)
-			       ni.id, ni.title, ni.url, ni.published_at, s.name AS source_name,
-			       1 - (nc.embedding <=> $1::vector) AS similarity,
-			       ni.news_story
-			FROM news_chunk nc
-			JOIN news_item ni ON ni.id = nc.news_item_id
-			JOIN source s ON s.id = ni.source_id
-			WHERE nc.embedding IS NOT NULL AND COALESCE(ni.quality_score, 0) >= 0`
-	params := []any{v}
-	if days != nil {
-		d := max(*days, 0)
-		params = append(params, d)
-		sql += fmt.Sprintf(" AND ni.published_at >= now() - make_interval(days => $%d)", len(params))
-	}
-	if relevantOnly {
-		sql += colRelevantFilter
-	}
-	// The distance to an all-zero embedding is NaN, which sorts last here and
-	// first below, and which JSON cannot hold.
-	sql += " ORDER BY ni.id, nc.embedding <=> $1::vector"
-	sql += ") AS ranked WHERE similarity <> 'NaN' ORDER BY similarity DESC"
-	params = append(params, limit)
-	sql += fmt.Sprintf(" LIMIT $%d", len(params))
+	return searchIndexThenExact(limit, func(exact bool) ([]map[string]any, error) {
+		sql, params := buildSearchNewsQuery(v, limit, days, relevantOnly, exact)
+		return s.queryNews(ctx, sql, params)
+	})
+}
 
+// searchIndexThenExact runs search over the vector index first and repeats it
+// as an exact search when that finds fewer than limit results. A full result
+// needs no repeat: apart from the index being approximate, whatever its scan
+// left out is farther away than what it returned.
+func searchIndexThenExact(limit int, search func(exact bool) ([]map[string]any, error)) ([]map[string]any, error) {
+	result, err := search(false)
+	if err != nil || len(result) >= limit {
+		return result, err
+	}
+	return search(true)
+}
+
+// queryNews runs a query built by buildSearchNewsQuery and maps its rows to
+// search results.
+func (s *Service) queryNews(ctx context.Context, sql string, params []any) ([]map[string]any, error) {
 	rows, err := s.pool.Query(ctx, sql, params...)
 	if err != nil {
 		return nil, fmt.Errorf("query similar news items: %w", err)
@@ -205,14 +278,19 @@ func (s *Service) SearchFacts(ctx context.Context, query string, limit int) ([]m
 		return nil, err
 	}
 
-	rows, err := s.pool.Query(ctx, `
-		SELECT f.id, f.fact_text, f.confidence, f.occurred_at,
-		       1 - (f.embedding <=> $1::vector) AS similarity
-		FROM fact f
-		WHERE f.embedding IS NOT NULL
-		ORDER BY f.embedding <=> $1::vector
-		LIMIT $2
-	`, v, limit)
+	return searchIndexThenExact(limit, func(exact bool) ([]map[string]any, error) {
+		sql := searchFactsSQL
+		if exact {
+			sql = searchFactsExactSQL
+		}
+		return s.queryFacts(ctx, sql, v, limit)
+	})
+}
+
+// queryFacts runs searchFactsSQL or searchFactsExactSQL and maps its rows to
+// search results.
+func (s *Service) queryFacts(ctx context.Context, sql string, v pgvector.Vector, limit int) ([]map[string]any, error) {
+	rows, err := s.pool.Query(ctx, sql, v, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query similar facts: %w", err)
 	}
