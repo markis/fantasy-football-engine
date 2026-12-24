@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"ff-engine/internal/sleeper"
 	"ff-engine/internal/util"
@@ -86,6 +89,9 @@ func (s *Service) LeaguemateOverlap(ctx context.Context, playerID string, includ
 			colLeagues:               util.StrOrEmpty(leagues),
 		})
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read leaguemate overlap owners: %w", err)
+	}
 	if owners == nil {
 		owners = []map[string]any{}
 	}
@@ -98,7 +104,7 @@ func (s *Service) LeaguemateOverlap(ctx context.Context, playerID string, includ
 
 // ManagerProfile builds a cross-league dossier for a leaguemate.
 func (s *Service) ManagerProfile(ctx context.Context, username string) (map[string]any, error) {
-	handle := strings.TrimSpace(username)
+	handle := strings.TrimPrefix(strings.TrimSpace(username), "@")
 	if handle == "" {
 		return nil, errUsernameRequired
 	}
@@ -108,52 +114,21 @@ func (s *Service) ManagerProfile(ctx context.Context, username string) (map[stri
 	err := s.pool.QueryRow(ctx,
 		"SELECT user_id, username, display_name FROM sleeper_user WHERE username = $1 OR display_name = $1 LIMIT 1", handle,
 	).Scan(&uid, &uname, &dname)
-	if err != nil || uid == "" {
-		if fErr := s.pool.QueryRow(ctx,
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = s.pool.QueryRow(ctx,
 			"SELECT user_id, username, display_name FROM sleeper_user WHERE username ILIKE $1 OR display_name ILIKE $1 LIMIT 1", handle,
-		).Scan(&uid, &uname, &dname); fErr != nil {
-			uid = "" // fallback miss; triggers not-found error below
-		}
+		).Scan(&uid, &uname, &dname)
 	}
-	if uid == "" {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("%w: %q", errLeaguemateNotFound, handle)
 	}
-
-	rows, err := s.pool.Query(ctx, `
-		SELECT l.name, l.league_id, l.is_markis_league, l.status,
-		  l.has_superflex, l.is_best_ball, lm.team_name,
-		  lm.wins, lm.losses, lm.ties, lm.roster_id
-		FROM league_manager lm JOIN league l ON l.league_id=lm.league_id
-		WHERE lm.user_id = $1 AND NOT lm.co_owner
-		ORDER BY l.is_markis_league DESC, l.name
-	`, uid)
 	if err != nil {
-		return nil, fmt.Errorf("query manager leagues: %w", err)
+		return nil, fmt.Errorf("query leaguemate %q: %w", handle, err)
 	}
-	defer rows.Close()
-	var leagues []map[string]any
-	for rows.Next() {
-		var lName, status, teamName *string
-		var leagueID string
-		var isMarkis, hasSF, isBB *bool
-		var wins, losses, ties, rosterID *int
-		if scanErr := rows.Scan(&lName, &leagueID, &isMarkis, &status, &hasSF, &isBB,
-			&teamName, &wins, &losses, &ties, &rosterID); scanErr != nil {
-			continue
-		}
-		leagues = append(leagues, map[string]any{
-			colName:            util.StrOrEmpty(lName),
-			colLeagueID:        leagueID,
-			"is_markis_league": boolPtrVal(isMarkis),
-			"status":           util.StrOrEmpty(status),
-			"has_superflex":    boolPtrVal(hasSF),
-			"is_best_ball":     boolPtrVal(isBB),
-			"team_name":        util.StrOrEmpty(teamName),
-			"wins":             intPtrVal(wins),
-			"losses":           intPtrVal(losses),
-			"ties":             intPtrVal(ties),
-			"roster_id":        intPtrVal(rosterID),
-		})
+
+	leagues, err := s.fetchManagerLeagues(ctx, uid)
+	if err != nil {
+		return nil, err
 	}
 
 	var lgCount, totalWins, totalLosses, totalTies, withStandings *int
@@ -177,7 +152,68 @@ func (s *Service) ManagerProfile(ctx context.Context, username string) (map[stri
 		"avg_win_pct":            floatPtrVal(avgWinPct),
 	}
 
-	mRows, err := s.pool.Query(ctx, `
+	mostHeld, err := s.fetchMostHeldPlayers(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+
+	return map[string]any{
+		"username":     util.StrOrEmpty(uname),
+		"display_name": util.StrOrEmpty(dname),
+		colUserID:      uid,
+		colLeagues:     leagues,
+		"standings":    standings,
+		"most_held":    mostHeld,
+	}, nil
+}
+
+// fetchManagerLeagues lists the leagues a user manages, those of Markis first.
+func (s *Service) fetchManagerLeagues(ctx context.Context, uid string) ([]map[string]any, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT l.name, l.league_id, l.is_markis_league, l.status,
+		  l.has_superflex, l.is_best_ball, lm.team_name,
+		  lm.wins, lm.losses, lm.ties, lm.roster_id
+		FROM league_manager lm JOIN league l ON l.league_id=lm.league_id
+		WHERE lm.user_id = $1 AND NOT lm.co_owner
+		ORDER BY l.is_markis_league DESC, l.name
+	`, uid)
+	if err != nil {
+		return nil, fmt.Errorf("query manager leagues: %w", err)
+	}
+	defer rows.Close()
+	leagues := []map[string]any{}
+	for rows.Next() {
+		var lName, status, teamName *string
+		var leagueID string
+		var isMarkis, hasSF, isBB *bool
+		var wins, losses, ties, rosterID *int
+		if scanErr := rows.Scan(&lName, &leagueID, &isMarkis, &status, &hasSF, &isBB,
+			&teamName, &wins, &losses, &ties, &rosterID); scanErr != nil {
+			continue
+		}
+		leagues = append(leagues, map[string]any{
+			colName:            util.StrOrEmpty(lName),
+			colLeagueID:        leagueID,
+			"is_markis_league": boolPtrVal(isMarkis),
+			"status":           util.StrOrEmpty(status),
+			"has_superflex":    boolPtrVal(hasSF),
+			"is_best_ball":     boolPtrVal(isBB),
+			"team_name":        util.StrOrEmpty(teamName),
+			"wins":             intPtrVal(wins),
+			"losses":           intPtrVal(losses),
+			"ties":             intPtrVal(ties),
+			"roster_id":        intPtrVal(rosterID),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read manager leagues: %w", err)
+	}
+	return leagues, nil
+}
+
+// fetchMostHeldPlayers lists the players a user holds in two or more leagues.
+func (s *Service) fetchMostHeldPlayers(ctx context.Context, uid string) ([]map[string]any, error) {
+	rows, err := s.pool.Query(ctx, `
 		SELECT r.sleeper_player_id, p.full_name, p.position, p.team, p.injury_status,
 		  count(*) AS leagues_owned,
 		  count(*) FILTER (WHERE l.is_markis_league) AS in_my_leagues,
@@ -195,13 +231,13 @@ func (s *Service) ManagerProfile(ctx context.Context, username string) (map[stri
 	if err != nil {
 		return nil, fmt.Errorf("query manager most-held players: %w", err)
 	}
-	defer mRows.Close()
-	var mostHeld []map[string]any
-	for mRows.Next() {
+	defer rows.Close()
+	mostHeld := []map[string]any{}
+	for rows.Next() {
 		var pid, fName, pos, team, inj *string
 		var leaguesOwned, inMy int
 		var starting bool
-		if scanErr := mRows.Scan(&pid, &fName, &pos, &team, &inj, &leaguesOwned, &inMy, &starting); scanErr != nil {
+		if scanErr := rows.Scan(&pid, &fName, &pos, &team, &inj, &leaguesOwned, &inMy, &starting); scanErr != nil {
 			continue
 		}
 		mostHeld = append(mostHeld, map[string]any{
@@ -215,21 +251,10 @@ func (s *Service) ManagerProfile(ctx context.Context, username string) (map[stri
 			"starting_somewhere": starting,
 		})
 	}
-	if mostHeld == nil {
-		mostHeld = []map[string]any{}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read manager most-held players: %w", err)
 	}
-	if leagues == nil {
-		leagues = []map[string]any{}
-	}
-
-	return map[string]any{
-		"username":     util.StrOrEmpty(uname),
-		"display_name": util.StrOrEmpty(dname),
-		colUserID:      uid,
-		colLeagues:     leagues,
-		"standings":    standings,
-		"most_held":    mostHeld,
-	}, nil
+	return mostHeld, nil
 }
 
 // tradeRow holds one completed trade involving the target player.
@@ -238,6 +263,7 @@ type tradeRow struct {
 	isMarkis               bool
 	createdAt              *time.Time
 	fromR, toR             *int
+	teams                  int // rosters taking part in the trade
 }
 
 // PlayerTradeValue shows what a player has actually been traded for across tracked leagues.
@@ -275,16 +301,22 @@ func (s *Service) PlayerTradeValue(ctx context.Context, playerID string, limit i
 	return buildTradeValueOut(trades, byTxn, mgr, playerID), nil
 }
 
+// playerTradesQuery selects the completed trades a player changed teams in. A
+// player who was only cut to make room in a trade has no receiving roster and
+// no price, so that trade is left out before LIMIT applies.
+const playerTradesQuery = `
+	SELECT tx.transaction_id, COALESCE(l.name, ''), l.league_id, l.is_markis_league,
+	  tx.created_at, a.from_roster_id, a.to_roster_id, cardinality(tx.roster_ids)
+	FROM leaguemate_trade_asset a
+	JOIN leaguemate_transaction tx ON tx.transaction_id=a.transaction_id
+	JOIN league l ON l.league_id=tx.league_id
+	WHERE a.sleeper_player_id=$1 AND a.asset_type='player' AND tx.status='complete'
+	  AND a.to_roster_id IS NOT NULL
+	ORDER BY tx.created_at DESC NULLS LAST LIMIT $2
+`
+
 func (s *Service) fetchPlayerTrades(ctx context.Context, playerID string, limit int) ([]tradeRow, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT tx.transaction_id, l.name, l.league_id, l.is_markis_league,
-		  tx.created_at, a.from_roster_id, a.to_roster_id
-		FROM leaguemate_trade_asset a
-		JOIN leaguemate_transaction tx ON tx.transaction_id=a.transaction_id
-		JOIN league l ON l.league_id=tx.league_id
-		WHERE a.sleeper_player_id=$1 AND a.asset_type='player' AND tx.status='complete'
-		ORDER BY tx.created_at DESC NULLS LAST LIMIT $2
-	`, playerID, limit)
+	rows, err := s.pool.Query(ctx, playerTradesQuery, playerID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query player trades: %w", err)
 	}
@@ -292,19 +324,41 @@ func (s *Service) fetchPlayerTrades(ctx context.Context, playerID string, limit 
 	var trades []tradeRow
 	for rows.Next() {
 		var t tradeRow
-		if scanErr := rows.Scan(&t.txnID, &t.lName, &t.leagueID, &t.isMarkis, &t.createdAt, &t.fromR, &t.toR); scanErr != nil {
+		if scanErr := rows.Scan(&t.txnID, &t.lName, &t.leagueID, &t.isMarkis, &t.createdAt, &t.fromR, &t.toR, &t.teams); scanErr != nil {
 			continue
 		}
 		trades = append(trades, t)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read player trades: %w", err)
+	}
 	return trades, nil
 }
 
-func (s *Service) fetchTradeAssets(ctx context.Context, txnIDs []string) (map[string][]map[string]any, error) {
+// tradeAsset holds one player or pick moved in a completed trade along with
+// its directional roster IDs so buildTradeValueOut can distinguish return
+// assets (traded_for) from co-sent assets (packaged_with).
+type tradeAsset struct {
+	assetType string
+	rawPID    string
+	fromR     *int
+	toR       *int
+	fields    map[string]any
+}
+
+type tradeSide int
+
+const (
+	tradeSideOther tradeSide = iota
+	tradeSideTradedFor
+	tradeSidePackagedWith
+)
+
+func (s *Service) fetchTradeAssets(ctx context.Context, txnIDs []string) (map[string][]tradeAsset, error) {
 	aRows, err := s.pool.Query(ctx, `
 		SELECT a.transaction_id, a.asset_type, a.sleeper_player_id,
-		  p.full_name, p.position, p.team, a.pick_season, a.pick_round,
-		  a.from_roster_id, a.to_roster_id
+		  p.full_name, p.position, COALESCE(NULLIF(p.team_abbr, ''), p.team, ''),
+		  a.pick_season, a.pick_round, a.from_roster_id, a.to_roster_id
 		FROM leaguemate_trade_asset a
 		LEFT JOIN player p ON p.sleeper_player_id=a.sleeper_player_id
 		WHERE a.transaction_id = ANY($1)
@@ -313,7 +367,7 @@ func (s *Service) fetchTradeAssets(ctx context.Context, txnIDs []string) (map[st
 		return nil, fmt.Errorf("query trade assets: %w", err)
 	}
 	defer aRows.Close()
-	byTxn := make(map[string][]map[string]any)
+	byTxn := make(map[string][]tradeAsset)
 	for aRows.Next() {
 		var txnID, assetType string
 		var pid, fName, pos, team, pickSeason *string
@@ -321,15 +375,22 @@ func (s *Service) fetchTradeAssets(ctx context.Context, txnIDs []string) (map[st
 		if scanErr := aRows.Scan(&txnID, &assetType, &pid, &fName, &pos, &team, &pickSeason, &pickRound, &fromR, &toR); scanErr != nil {
 			continue
 		}
-		byTxn[txnID] = append(byTxn[txnID], buildTradeAsset(assetType, pid, fName, pos, team, pickSeason, pickRound))
+		byTxn[txnID] = append(byTxn[txnID], buildTradeAsset(assetType, pid, fName, pos, team, pickSeason, pickRound, fromR, toR))
+	}
+	if err := aRows.Err(); err != nil {
+		return nil, fmt.Errorf("read trade assets: %w", err)
 	}
 	return byTxn, nil
 }
 
-func buildTradeAsset(assetType string, pid, fName, pos, team, pickSeason *string, pickRound *int) map[string]any {
-	var asset map[string]any
+func buildTradeAsset(
+	assetType string,
+	pid, fName, pos, team, pickSeason *string,
+	pickRound, fromR, toR *int,
+) tradeAsset {
+	var fields map[string]any
 	if assetType == colPlayer {
-		asset = map[string]any{
+		fields = map[string]any{
 			"type":      colPlayer,
 			colPlayerID: util.StrOrEmpty(pid),
 			colName:     util.StrOrEmpty(fName),
@@ -337,15 +398,20 @@ func buildTradeAsset(assetType string, pid, fName, pos, team, pickSeason *string
 			colTeam:     util.StrOrEmpty(team),
 		}
 	} else {
-		asset = map[string]any{
+		fields = map[string]any{
 			"type":   "pick",
 			"desc":   fmt.Sprintf("%s R%d", util.StrOrEmpty(pickSeason), intPtrOr(pickRound, 0)),
 			"season": util.StrOrEmpty(pickSeason),
 			"round":  intPtrOr(pickRound, 0),
 		}
 	}
-	asset["raw_pid"] = util.StrOrEmpty(pid)
-	return asset
+	return tradeAsset{
+		assetType: assetType,
+		rawPID:    util.StrOrEmpty(pid),
+		fromR:     fromR,
+		toR:       toR,
+		fields:    fields,
+	}
 }
 
 func (s *Service) fetchLeagueManagers(ctx context.Context, leagueIDs []string) (map[string]string, error) {
@@ -372,28 +438,58 @@ func (s *Service) fetchLeagueManagers(ctx context.Context, leagueIDs []string) (
 		}
 		mgr[lgID+"|"+strconv.Itoa(rosterID)] = name
 	}
+	if err := mRows.Err(); err != nil {
+		return nil, fmt.Errorf("read league managers: %w", err)
+	}
 	return mgr, nil
 }
 
-func buildTradeValueOut(trades []tradeRow, byTxn map[string][]map[string]any, mgr map[string]string, playerID string) []map[string]any {
+// classifyTradeAsset determines whether an asset in the same transaction was
+// received in return for the target player (traded_for), sent alongside the
+// target player (packaged_with), or unrelated (e.g. a waiver drop or another
+// leg of a multi-team trade).
+func classifyTradeAsset(t *tradeRow, a *tradeAsset) tradeSide {
+	if t.fromR != nil {
+		if a.toR != nil && *a.toR == *t.fromR {
+			return tradeSideTradedFor
+		}
+		if a.fromR != nil && *a.fromR == *t.fromR && a.toR != nil {
+			return tradeSidePackagedWith
+		}
+		return tradeSideOther
+	}
+	if t.toR != nil {
+		if a.fromR != nil && *a.fromR == *t.toR && a.toR != nil {
+			return tradeSideTradedFor
+		}
+		if a.toR != nil && *a.toR == *t.toR {
+			return tradeSidePackagedWith
+		}
+		return tradeSideOther
+	}
+	return tradeSideTradedFor
+}
+
+func buildTradeValueOut(trades []tradeRow, byTxn map[string][]tradeAsset, mgr map[string]string, playerID string) []map[string]any {
 	out := make([]map[string]any, 0, len(trades))
-	for _, t := range trades {
-		var pkg []map[string]any
-		for _, a := range byTxn[t.txnID] {
-			if a["type"] == colPlayer && a["raw_pid"] == playerID {
+	for i := range trades {
+		t := &trades[i]
+		tradedFor := []map[string]any{}
+		var packagedWith []map[string]any
+		assets := byTxn[t.txnID]
+		for j := range assets {
+			a := &assets[j]
+			if a.assetType == colPlayer && a.rawPID == playerID {
 				continue
 			}
-			clean := map[string]any{}
-			for k, v := range a {
-				if k == "raw_pid" {
-					continue
-				}
-				clean[k] = v
+			switch classifyTradeAsset(t, a) {
+			case tradeSideTradedFor:
+				tradedFor = append(tradedFor, maps.Clone(a.fields))
+			case tradeSidePackagedWith:
+				packagedWith = append(packagedWith, maps.Clone(a.fields))
+			case tradeSideOther:
+				// Exclude unrelated 3rd-team legs and waiver drops.
 			}
-			pkg = append(pkg, clean)
-		}
-		if pkg == nil {
-			pkg = []map[string]any{}
 		}
 		var fromMgr, toMgr string
 		if t.fromR != nil {
@@ -406,14 +502,23 @@ func buildTradeValueOut(trades []tradeRow, byTxn map[string][]map[string]any, mg
 		if t.createdAt != nil {
 			tradedAt = t.createdAt.UTC().Format(time.RFC3339)
 		}
-		out = append(out, map[string]any{
+		entry := map[string]any{
 			"league":           t.lName,
 			"is_markis_league": t.isMarkis,
 			"traded_at":        tradedAt,
 			"from_manager":     fromMgr,
 			"to_manager":       toMgr,
-			"traded_for":       pkg,
-		})
+			"traded_for":       tradedFor,
+		}
+		if len(packagedWith) > 0 {
+			entry["packaged_with"] = packagedWith
+		}
+		if t.teams > 2 {
+			// The assets above may come from, or go to, a team other than
+			// from_manager and to_manager.
+			entry["teams"] = t.teams
+		}
+		out = append(out, entry)
 	}
 	return out
 }
@@ -424,7 +529,11 @@ func (s *Service) GetUserInfo(ctx context.Context, usernameOrID string) (sleeper
 	return s.sleeper.GetUserInfo(ctx, usernameOrID)
 }
 
+// GetUserLeagues returns a user's leagues of a season, the current one if empty.
 func (s *Service) GetUserLeagues(ctx context.Context, userID, season string) ([]sleeper.League, error) {
+	if season == "" {
+		season = s.sleeper.CurrentSeason(ctx)
+	}
 	return s.sleeper.GetUserLeagues(ctx, userID, season)
 }
 
