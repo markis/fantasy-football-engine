@@ -127,3 +127,21 @@ func TestParseRosterNumericOwnerID(t *testing.T) {
 	eqInt(t, "RosterID", int(r.RosterID), 7)
 	eqFlexStr(t, "OwnerID", r.OwnerID, "42")
 }
+
+func TestParseRosterCoOwners(t *testing.T) {
+	const in = `{
+		"roster_id": 3,
+		"owner_id": "100",
+		"co_owners": ["200", 300, null, ""],
+		"co_owner_id": "400"
+	}`
+	var r Roster
+	if err := json.Unmarshal([]byte(in), &r); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	eqLen(t, "CoOwners", r.CoOwners, 2)
+	if r.CoOwners[0] != "200" || r.CoOwners[1] != "300" {
+		t.Errorf("CoOwners: got %v, want [200 300]", r.CoOwners)
+	}
+	eqFlexStr(t, "CoOwnerID", r.CoOwnerID, "400")
+}
