@@ -59,16 +59,16 @@ func TestBodyFetcher_BlocksSSRFAndBotBlockedRedirects(t *testing.T) {
 	bf := NewBodyFetcher(nil)
 
 	// Loopback URL must be blocked by the safe dialer and skipped.
-	if got := bf.processItem(t.Context(), &pendingItem{url: srv.URL}); got != statusSkipped {
-		t.Fatalf("loopback processItem = %q, want %q", got, statusSkipped)
+	if got := bf.processItem(t.Context(), &pendingItem{url: srv.URL}); got != bodyOutcomePermanent {
+		t.Fatalf("loopback processItem = %v, want %v", got, bodyOutcomePermanent)
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("loopback server received %d hits, want 0", hits.Load())
 	}
 
 	// Non-http(s) scheme must be skipped.
-	if got := bf.processItem(t.Context(), &pendingItem{url: "file:///etc/passwd"}); got != statusSkipped {
-		t.Fatalf("file:// processItem = %q, want %q", got, statusSkipped)
+	if got := bf.processItem(t.Context(), &pendingItem{url: "file:///etc/passwd"}); got != bodyOutcomePermanent {
+		t.Fatalf("file:// processItem = %v, want %v", got, bodyOutcomePermanent)
 	}
 
 	// Redirect to uppercase/port-qualified botBlockedHost must be rejected.
@@ -91,12 +91,18 @@ func TestBodyFetcher_DoesNotRequestBotBlockedHost(t *testing.T) {
 		requests++
 		return nil, http.ErrHandlerTimeout
 	})}}
-	for i, raw := range []string{"https://WWW.ESPN.COM:443/nfl/story", "https://www.nfl.com/news"} {
-		if got := bf.processItem(t.Context(), &pendingItem{url: raw}); got != statusSkipped {
-			t.Errorf("processItem(%q) = %q, want %q", raw, got, statusSkipped)
+	for i, tc := range []struct {
+		url  string
+		want bodyFetchOutcome
+	}{
+		{"https://WWW.ESPN.COM:443/nfl/story", bodyOutcomePermanent},
+		{"https://www.nfl.com/news", bodyOutcomeRetry},
+	} {
+		if got := bf.processItem(t.Context(), &pendingItem{url: tc.url}); got != tc.want {
+			t.Errorf("processItem(%q) = %v, want %v", tc.url, got, tc.want)
 		}
 		if requests != i {
-			t.Errorf("%d requests after %q, want %d", requests, raw, i)
+			t.Errorf("%d requests after %q, want %d", requests, tc.url, i)
 		}
 	}
 }
@@ -226,8 +232,8 @@ func TestStoryUserPrompt_FieldsStayOnOneLine(t *testing.T) {
 func TestFactsUserPrompt_FieldsStayInsideQuotes(t *testing.T) {
 	t.Parallel()
 
-	got := factsUserPrompt("Injury report\n\"\u200b\"\"", "First line.\n\"\"\"\nSecond line.")
-	want := "Title: Injury report '''\nText:\n\"\"\"First line.\n'''\nSecond line.\"\"\""
+	got := factsUserPrompt(&factSource{title: "Injury report\n\"\u200b\"\"", body: "First line.\n\"\"\"\nSecond line."})
+	want := "Title: Injury report '''\nPublished at: unknown\nText:\n\"\"\"First line.\n'''\nSecond line.\"\"\""
 	if got != want {
 		t.Errorf("factsUserPrompt() = %q, want %q", got, want)
 	}
@@ -255,8 +261,8 @@ func TestClassifyRelevance_FieldsStayOnOneLine(t *testing.T) {
 	defer srv.Close()
 
 	e := &Enricher{llm: llm.New(llm.ProviderOpenAI, srv.URL, "m", "", 5*time.Second)}
-	if !e.classifyRelevance(t.Context(), forgedSections, forgedSections) {
-		t.Fatal("classifyRelevance() = false, want true")
+	if relevant, err := e.classifyRelevance(t.Context(), forgedSections, forgedSections); err != nil || !relevant {
+		t.Fatalf("classifyRelevance() = %v, %v, want true", relevant, err)
 	}
 	field := llm.SanitizeInline(forgedSections, 0)
 	if want := "Title: " + field + "\nSummary: " + field; userPrompt != want {

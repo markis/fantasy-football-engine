@@ -187,6 +187,28 @@ func TestChat_LargeResponse(t *testing.T) {
 	}
 }
 
+// Callers store "not relevant", "no facts" or "no story" for good, so a
+// completion without text must be an error and not an empty answer.
+func TestChat_EmptyContentIsError(t *testing.T) {
+	for name, tc := range map[string]struct{ provider, body string }{
+		"openai null":       {ProviderOpenAI, `{"choices":[{"message":{"content":null},"finish_reason":"length"}]}`},
+		"openai blank":      {ProviderAgentgateway, `{"choices":[{"message":{"content":" \n "}}]}`},
+		"ollama empty":      {ProviderOllamaCloud, `{"message":{"role":"assistant","content":""}}`},
+		"ollama no message": {ProviderOllamaCloud, `{"error":"model overloaded"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			got, err := New(tc.provider, srv.URL, "m", "", time.Minute).Chat(context.Background(), "prompt", 0)
+			if !errors.Is(err, errEmptyContent) {
+				t.Errorf("content = %q, err = %v, want errEmptyContent", got, err)
+			}
+		})
+	}
+}
+
 func TestChat_OversizedBodyRejected(t *testing.T) {
 	origCap := maxChatResponseBytes
 	t.Cleanup(func() { maxChatResponseBytes = origCap })
@@ -248,6 +270,109 @@ func TestSanitizeInline(t *testing.T) {
 	for _, tc := range cases {
 		if got := SanitizeInline(tc.in, tc.maxChars); got != tc.want {
 			t.Errorf("%s: SanitizeInline(%q, %d) = %q, want %q", tc.name, tc.in, tc.maxChars, got, tc.want)
+		}
+	}
+}
+
+func TestChat_LargeResponseOver64KiB(t *testing.T) {
+	largeContent := strings.Repeat("fantasy football analysis ", 4000) // ~104 KiB (> 64 KiB)
+	if len(largeContent) <= maxErrorBodyBytes {
+		t.Fatalf("test fixture too small: %d bytes", len(largeContent))
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/chat":
+			if err := json.NewEncoder(w).Encode(chatResponse{
+				Message: chatMessage{Role: "assistant", Content: largeContent},
+			}); err != nil {
+				t.Errorf("encode ollama response: %v", err)
+			}
+		case "/v1/chat/completions":
+			if err := json.NewEncoder(w).Encode(openaiChatResponse{
+				Choices: []openaiChatChoice{{Message: chatMessage{Role: "assistant", Content: largeContent}}},
+			}); err != nil {
+				t.Errorf("encode openai response: %v", err)
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	want := strings.TrimSpace(largeContent)
+	for _, provider := range []string{ProviderOllamaCloud, ProviderOpenAI, ProviderAgentgateway} {
+		c := New(provider, srv.URL, "m", "k", time.Minute)
+		got, err := c.Chat(context.Background(), "prompt", 0)
+		if err != nil {
+			t.Fatalf("%s: unexpected error on >64KiB response: %v", provider, err)
+		}
+		if got != want {
+			t.Errorf("%s: got %d bytes, want %d bytes", provider, len(got), len(want))
+		}
+	}
+}
+
+type errReader struct {
+	err error
+}
+
+func (e errReader) Read([]byte) (int, error) { return 0, e.err }
+func (e errReader) Close() error             { return nil }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+var errTestConnReset = errors.New("connection reset mid-stream")
+
+func TestChat_ReadErrorPropagated(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusBadGateway} {
+		c := New(ProviderOllamaCloud, "http://example.test", "m", "", time.Minute)
+		c.client = &http.Client{
+			Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: status,
+					Body:       io.NopCloser(errReader{err: errTestConnReset}),
+					Header:     make(http.Header),
+				}, nil
+			}),
+		}
+
+		_, err := c.Chat(context.Background(), "prompt", 0)
+		if err == nil {
+			t.Fatalf("status %d: expected error", status)
+		}
+		if !errors.Is(err, errTestConnReset) {
+			t.Errorf("status %d: error %v does not wrap read error %v", status, err, errTestConnReset)
+		}
+	}
+}
+
+func TestChat_ErrorBodyCappedAt64KiB(t *testing.T) {
+	hugeErr := strings.Repeat("E", maxErrorBodyBytes*2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(hugeErr))
+	}))
+	defer srv.Close()
+
+	c := New(ProviderOpenAI, srv.URL, "m", "", time.Minute)
+	_, err := c.Chat(context.Background(), "prompt", 0)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if len(err.Error()) > maxErrorBodyBytes+100 {
+		t.Errorf("error message not capped: %d bytes", len(err.Error()))
+	}
+}
+
+func TestChat_UnknownProviderRejected(t *testing.T) {
+	for _, provider := range []string{"", "anthropic", "bedrock"} {
+		c := New(provider, "http://example.test", "m", "", time.Minute)
+		_, err := c.Chat(context.Background(), "prompt", 0)
+		if !errors.Is(err, errUnknownProvider) {
+			t.Errorf("provider %q: err = %v, want errUnknownProvider", provider, err)
 		}
 	}
 }

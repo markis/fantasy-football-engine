@@ -18,7 +18,11 @@ import (
 	"ff-engine/internal/util"
 )
 
-var errNoFactBody = errors.New("no fact body available")
+var (
+	errNoFactBody     = errors.New("no fact body available")
+	errMalformedFacts = errors.New("LLM answer is not a JSON array of facts")
+	errVectorCount    = errors.New("embedding server returned the wrong number of vectors")
+)
 
 // FactExtractor extracts atomic fantasy football facts from news items.
 type FactExtractor struct {
@@ -35,6 +39,11 @@ func NewFactExtractor(pool *db.Pool, llmClient *llm.Client, embedClient *embed.C
 const (
 	maxFactsPerItem = 8
 	maxBodyChars    = 6000
+
+	// factsRetryWindow is how long after ingest an item with an undecodable
+	// LLM answer is tried again. The prompt runs at temperature 0, so a bad
+	// answer can repeat; without a limit such items would fill every batch.
+	factsRetryWindow = 24 * time.Hour
 )
 
 const factsSystemPrompt = `You are extracting atomic fantasy football facts from a news item.
@@ -51,8 +60,7 @@ Rules:
   disputes, league business, broadcast news, Hall of Fame ceremonies, general
   NFL news with no player/team fantasy impact.
 - At most %d facts. Prefer fewer, higher-quality facts.
-- occurred_at: set to the article's published_at (RSS) so facts are filterable
-  by when the news occurred (the LLM event date is no longer used for this field).
+- occurredAt: set to the article's published_at (RFC3339) when provided,
   else null.
 - entities: 0-4 key named entities (players, teams) in the fact.
 - topics: 0-2 short topic labels (e.g. "injury", "depth chart", "transaction",
@@ -62,7 +70,7 @@ Rules:
 
 Return ONLY a JSON array (no markdown fences), each element:
 {"fact": "...", "confidence": "high",
-  "occurred_at": null, "entities": [], "topics": []}`
+  "occurredAt": null, "entities": [], "topics": []}`
 
 type llmFact struct {
 	Fact       string   `json:"fact"`
@@ -88,6 +96,7 @@ func (f *FactExtractor) ExtractBatch(ctx context.Context, limit int) (*FactsResu
 		  AND COALESCE(ni.is_news, true)
 		  AND ni.quality_score IS NOT NULL
 		  AND ni.body_fetch_status IN ('fetched', 'skipped')
+		  AND ni.facts_extracted_at IS NULL
 		  AND NOT EXISTS (SELECT 1 FROM fact f WHERE f.news_item_id = ni.id)
 		ORDER BY ni.published_at DESC NULLS LAST, ni.created_at DESC
 		LIMIT $1
@@ -95,16 +104,21 @@ func (f *FactExtractor) ExtractBatch(ctx context.Context, limit int) (*FactsResu
 	if err != nil {
 		return nil, fmt.Errorf("query items for fact extraction: %w", err)
 	}
-	defer rows.Close()
 
 	var itemIDs []uuid.UUID
 	for rows.Next() {
 		var id uuid.UUID
 		if err := rows.Scan(&id); err != nil {
+			rows.Close()
 			return nil, fmt.Errorf("scan news item id: %w", err)
 		}
 		itemIDs = append(itemIDs, id)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("iterate fact candidates: %w", err)
+	}
+	rows.Close()
 
 	result := &FactsResult{Status: "ok"}
 	for _, id := range itemIDs {
@@ -128,6 +142,12 @@ type factSource struct {
 	body        string
 	publishedAt *time.Time
 	createdAt   *time.Time
+}
+
+// retryExpired reports whether the item is too old for another try after an
+// undecodable LLM answer.
+func (s *factSource) retryExpired(now time.Time) bool {
+	return s.createdAt == nil || now.Sub(*s.createdAt) > factsRetryWindow
 }
 
 // validFact pairs an LLM-extracted fact with its trimmed, validated text.
@@ -216,25 +236,22 @@ func normalizeConfidence(confidence string) *string {
 	return &confidence
 }
 
-// insertFacts stores each valid fact (with its embedding) and returns the
-// count of facts actually inserted.
+// insertFacts stores each valid fact with the embedding at the same index. It
+// returns the count of facts stored and the first error when some were not.
 func (f *FactExtractor) insertFacts(
 	ctx context.Context, itemID uuid.UUID, valid []validFact, vecs [][]float32, publishedAt, createdAt *time.Time,
-) int {
+) (int, error) {
 	// An item that has one fact is never selected again, so stopping between two
 	// inserts would lose the remaining facts for good.
 	ctx, done, err := db.WriteGroup(ctx)
 	if err != nil {
-		slog.Warn("store facts", "id", itemID, "err", err)
-		return 0
+		return 0, fmt.Errorf("store facts: %w", err)
 	}
 	defer done()
 
 	inserted := 0
+	var firstErr error
 	for i, vf := range valid {
-		if i >= len(vecs) {
-			break
-		}
 		fact, text := vf.fact, vf.text
 
 		occurredAt := resolveOccurredAt(&fact, publishedAt, createdAt)
@@ -259,31 +276,50 @@ func (f *FactExtractor) insertFacts(
 		`, itemID, text, entities, topics, occurredAt, confPtr, v)
 		if err != nil {
 			slog.Warn("store fact", "err", err)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("store fact: %w", err)
+			}
 			continue
 		}
 		inserted++
 	}
-	return inserted
+	return inserted, firstErr
+}
+
+func (f *FactExtractor) markFactsExtracted(ctx context.Context, itemID uuid.UUID) {
+	if _, err := f.pool.Exec(ctx,
+		"UPDATE news_item SET facts_extracted_at = now() WHERE id = $1",
+		itemID); err != nil {
+		slog.Warn("mark facts_extracted_at", "id", itemID, "err", err)
+	}
 }
 
 func (f *FactExtractor) extractOne(ctx context.Context, itemID uuid.UUID) (int, error) {
 	src, err := f.loadFactSource(ctx, itemID)
 	if err != nil {
 		if errors.Is(err, errNoFactBody) {
+			f.markFactsExtracted(ctx, itemID)
 			return 0, nil
 		}
 		return 0, err
 	}
 
 	systemPrompt := fmt.Sprintf(factsSystemPrompt, maxFactsPerItem)
-	resp, err := f.llm.ChatWithSystem(ctx, systemPrompt, factsUserPrompt(src.title, src.body), 0)
+	resp, err := f.llm.ChatWithSystem(ctx, systemPrompt, factsUserPrompt(src), 0)
 	if err != nil {
 		return 0, fmt.Errorf("llm: %w", err)
 	}
 
-	facts := parseFactsJSON(resp)
+	facts, err := parseFactsJSON(resp)
+	if err != nil {
+		if src.retryExpired(time.Now()) {
+			f.markFactsExtracted(ctx, itemID)
+		}
+		return 0, err
+	}
 	valid := filterValidFacts(facts)
 	if len(valid) == 0 {
+		f.markFactsExtracted(ctx, itemID)
 		return 0, nil
 	}
 
@@ -295,27 +331,47 @@ func (f *FactExtractor) extractOne(ctx context.Context, itemID uuid.UUID) (int, 
 	if err != nil {
 		return 0, fmt.Errorf("embed facts: %w", err)
 	}
+	if len(vecs) != len(texts) {
+		return 0, fmt.Errorf("embed facts: %w: got %d, want %d", errVectorCount, len(vecs), len(texts))
+	}
 
-	return f.insertFacts(ctx, itemID, valid, vecs, src.publishedAt, src.createdAt), nil
+	inserted, err := f.insertFacts(ctx, itemID, valid, vecs, src.publishedAt, src.createdAt)
+	if inserted == 0 && err != nil {
+		return 0, err // nothing was stored: leave the item queued
+	}
+	f.markFactsExtracted(ctx, itemID)
+	return inserted, nil
 }
 
 // factsUserPrompt lays out the untrusted article fields for the facts prompt.
 // Neither may contain the quotes that mark where the text starts and ends.
-func factsUserPrompt(title, body string) string {
+func factsUserPrompt(src *factSource) string {
+	published := "unknown"
+	if src.publishedAt != nil {
+		published = src.publishedAt.UTC().Format(time.RFC3339)
+	}
 	unquote := strings.NewReplacer(`"""`, `'''`)
-	return "Title: " + unquote.Replace(llm.SanitizeInline(title, 300)) + "\nText:\n" + `"""` + unquote.Replace(body) + `"""`
+	return "Title: " + unquote.Replace(llm.SanitizeInline(src.title, 300)) +
+		"\nPublished at: " + published +
+		"\nText:\n" + `"""` + unquote.Replace(src.body) + `"""`
 }
 
-func parseFactsJSON(content string) []llmFact {
+// parseFactsJSON decodes the JSON array in the LLM's answer. Prose without any
+// JSON means that the model found no facts. JSON that is cut off or has the
+// wrong shape is an error, so that callers can tell it from an empty array.
+func parseFactsJSON(content string) ([]llmFact, error) {
+	if !strings.ContainsAny(content, "[{") {
+		return nil, nil
+	}
 	start := strings.Index(content, "[")
 	end := strings.LastIndex(content, "]")
-	if start == -1 || end == -1 || end <= start {
-		return nil
+	if start == -1 || end <= start {
+		return nil, errMalformedFacts
 	}
 
 	var facts []llmFact
 	if err := json.Unmarshal([]byte(content[start:end+1]), &facts); err != nil {
-		return nil
+		return nil, fmt.Errorf("%w: %w", errMalformedFacts, err)
 	}
 
 	filtered := make([]llmFact, 0, len(facts))
@@ -325,5 +381,5 @@ func parseFactsJSON(content string) []llmFact {
 		}
 	}
 
-	return filtered
+	return filtered, nil
 }

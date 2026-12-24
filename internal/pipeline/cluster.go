@@ -24,7 +24,10 @@ func NewClusterer(pool *db.Pool) *Clusterer {
 	return &Clusterer{pool: pool}
 }
 
-const clusterCosineThreshold = 0.78
+const (
+	clusterCosineThreshold = 0.78
+	clusterWindowDays      = 7
+)
 
 const (
 	statusCreated     = "created"
@@ -49,21 +52,38 @@ func (c *Clusterer) AssignBatch(ctx context.Context, limit int) (*ClusterResult,
 	if limit <= 0 {
 		limit = defaultClusterBatch
 	}
-	rows, err := c.pool.Query(ctx,
-		"SELECT id FROM news_item WHERE cluster_id IS NULL ORDER BY created_at DESC LIMIT $1", limit)
+	rows, err := c.pool.Query(ctx, `
+		SELECT ni.id
+		FROM news_item ni
+		WHERE ni.cluster_id IS NULL
+		  AND COALESCE(ni.is_news, true)
+		  AND ni.is_relevant = true
+		  AND COALESCE(ni.quality_score, 0) >= 0
+		  AND EXISTS (
+		    SELECT 1 FROM news_chunk nc
+		    WHERE nc.news_item_id = ni.id AND nc.embedding IS NOT NULL
+		  )
+		ORDER BY ni.created_at DESC
+		LIMIT $1
+	`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query unclustered items: %w", err)
 	}
-	defer rows.Close()
 
 	var itemIDs []uuid.UUID
 	for rows.Next() {
 		var id uuid.UUID
 		if err := rows.Scan(&id); err != nil {
+			rows.Close()
 			return nil, fmt.Errorf("scan news item id: %w", err)
 		}
 		itemIDs = append(itemIDs, id)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("iterate unclustered items: %w", err)
+	}
+	rows.Close()
 
 	result := &ClusterResult{Status: "ok"}
 	for _, id := range itemIDs {
@@ -136,13 +156,17 @@ func (c *Clusterer) fetchItemChunkVectors(ctx context.Context, itemID uuid.UUID)
 			vecs = append(vecs, *v)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate item chunk vectors: %w", err)
+	}
 	return vecs, nil
 }
 
-// tryReuseCluster searches already-clustered news_chunk embeddings for the
-// nearest match to any of the item's chunk vectors. Uses the HNSW index on
-// news_chunk.embedding (one lookup per chunk vector). The best (smallest
-// distance) cluster is assigned when cosine similarity meets the threshold.
+// tryReuseCluster searches already-clustered news_chunk embeddings from the
+// recent cluster window for the nearest match to any of the item's chunk
+// vectors. Uses the HNSW index on news_chunk.embedding (one lookup per chunk
+// vector). The best (smallest distance) cluster is assigned when cosine
+// similarity meets the threshold.
 func (c *Clusterer) tryReuseCluster(ctx context.Context, itemID uuid.UUID, chunkVecs []string) (bool, error) {
 	var bestClusterID uuid.UUID
 	bestDistance := math.MaxFloat64
@@ -155,9 +179,10 @@ func (c *Clusterer) tryReuseCluster(ctx context.Context, itemID uuid.UUID, chunk
 			JOIN news_item ni ON ni.id = nc.news_item_id
 			JOIN story_cluster sc ON sc.id = ni.cluster_id
 			WHERE nc.embedding IS NOT NULL
+			  AND sc.last_seen_at >= now() - make_interval(days => $2)
 			ORDER BY nc.embedding <=> $1::vector
 			LIMIT 1
-		`, vec).Scan(&clusterID, &distance)
+		`, vec, clusterWindowDays).Scan(&clusterID, &distance)
 		if err != nil {
 			continue // no rows / scan error — try next chunk
 		}
@@ -213,7 +238,8 @@ func (c *Clusterer) createCluster(ctx context.Context, itemID uuid.UUID, title s
 		INSERT INTO story_cluster (cluster_key, representative_title, item_ids)
 		VALUES ($1, $2, ARRAY[$3]::uuid[])
 		ON CONFLICT (cluster_key) DO UPDATE
-			SET item_ids = array_append(story_cluster.item_ids, EXCLUDED.item_ids[1])
+			SET last_seen_at = now(),
+				item_ids = array_append(story_cluster.item_ids, EXCLUDED.item_ids[1])
 		RETURNING id
 	`, clusterKey, title, itemID).Scan(&clusterID)
 	if err != nil {
