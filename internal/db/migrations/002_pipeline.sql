@@ -32,9 +32,8 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql VOLATILE;
 
--- Switch all table ID defaults from gen_random_uuid() to uuid_v7()
+-- Switch existing table ID defaults from gen_random_uuid() to uuid_v7()
 ALTER TABLE source ALTER COLUMN id SET DEFAULT uuid_v7();
-ALTER TABLE raw_document ALTER COLUMN id SET DEFAULT uuid_v7();
 ALTER TABLE news_item ALTER COLUMN id SET DEFAULT uuid_v7();
 ALTER TABLE story_cluster ALTER COLUMN id SET DEFAULT uuid_v7();
 ALTER TABLE fact ALTER COLUMN id SET DEFAULT uuid_v7();
@@ -63,6 +62,7 @@ CREATE TABLE IF NOT EXISTS raw_document (
     fetched_at      timestamptz NOT NULL DEFAULT now(),
     created_at      timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE raw_document ALTER COLUMN id SET DEFAULT uuid_v7();
 
 CREATE INDEX IF NOT EXISTS raw_document_source_id_idx ON raw_document (source_id);
 CREATE INDEX IF NOT EXISTS raw_document_fetched_at_idx ON raw_document (fetched_at DESC);
@@ -282,23 +282,12 @@ CREATE TRIGGER player_ranking_updated_at BEFORE UPDATE ON player_ranking
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 -- ---------------------------------------------------------------------------
--- SimHash Hamming distance function (used by the dedup check)
+-- SimHash Hamming distance function (the dedup check has its own in Go)
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION hamming_distance(a bigint, b bigint)
 RETURNS integer AS $$
-DECLARE
-    x bigint;
-    c integer;
-BEGIN
-    x := a # b;
-    c := 0;
-    WHILE x > 0 LOOP
-        c := c + 1;
-        x := x & (x - 1);
-    END LOOP;
-    RETURN c;
-END;
-$$ LANGUAGE plpgsql IMMUTABLE;
+    SELECT bit_count((a # b)::bit(64))::integer;
+$$ LANGUAGE sql IMMUTABLE STRICT;
 -- ---------------------------------------------------------------------------
 -- Redraft value column (single-season trade value, from FantasyCalc redraftValue)
 -- Lets the agent value the redraft league (Poor Life Choices) properly and
@@ -339,19 +328,7 @@ ALTER TABLE fact ALTER COLUMN occurred_at TYPE timestamptz USING occurred_at::ti
 
 -- fact.occurred_at is non-nullable: every fact is rooted in time (article
 -- published_at, else item created_at). A fact true 2 years ago may not be true today.
+UPDATE fact f SET occurred_at = COALESCE(n.published_at, n.created_at)
+  FROM news_item n
+ WHERE n.id = f.news_item_id AND f.occurred_at IS NULL;
 ALTER TABLE fact ALTER COLUMN occurred_at SET NOT NULL;
-
--- ---------------------------------------------------------------------------
--- fp_note_check — track when each FantasyPros player was last checked for an
--- Expert Note, so the scraper can cycle through all ~668 players politely
--- (a bounded batch per run, skipping recently-checked) and stay under the cron
--- timeout without triggering FantasyPros bot protection.
--- ---------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS fp_note_check (
-    slug            text PRIMARY KEY,
-    player_name     text,
-    ecr             integer,
-    last_checked_at timestamptz NOT NULL DEFAULT now(),
-    has_note        boolean NOT NULL DEFAULT false
-);
-CREATE INDEX IF NOT EXISTS idx_fp_note_check_due ON fp_note_check(last_checked_at);

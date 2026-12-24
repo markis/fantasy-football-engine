@@ -1,16 +1,21 @@
 package db
 
 import (
+	"cmp"
 	"context"
 	"embed"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/exaring/otelpgx"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	pgxvec "github.com/pgvector/pgvector-go/pgx"
 )
@@ -41,7 +46,7 @@ func newWithRetryWindow(ctx context.Context, dsn string, retryWindow time.Durati
 	if err != nil {
 		return nil, fmt.Errorf("parse dsn: %w", err)
 	}
-	cfg.AfterConnect = pgxvec.RegisterTypes
+	cfg.AfterConnect = registerVectorTypes
 	cfg.MaxConns = 20
 	instrumentPool(cfg)
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
@@ -54,6 +59,23 @@ func newWithRetryWindow(ctx context.Context, dsn string, retryWindow time.Durati
 	}
 	slog.Info("database connected", "dsn", redactDSN(dsn))
 	return &Pool{pool}, nil
+}
+
+// registerVectorTypes registers the pgvector types on a new connection. On a
+// brand-new database they do not exist until 001_schema creates the extension,
+// so a connection without them is let through for RunMigrations to use.
+func registerVectorTypes(ctx context.Context, conn *pgx.Conn) error {
+	var installed bool
+	if err := conn.QueryRow(ctx, `SELECT to_regtype('vector') IS NOT NULL`).Scan(&installed); err != nil {
+		return fmt.Errorf("check vector type: %w", err)
+	}
+	if !installed {
+		return nil
+	}
+	if err := pgxvec.RegisterTypes(ctx, conn); err != nil {
+		return fmt.Errorf("register vector types: %w", err)
+	}
+	return nil
 }
 
 // waitForPostgres pings the pool until Postgres answers or retryWindow elapses.
@@ -93,103 +115,334 @@ func instrumentPool(cfg *pgxpool.Config) {
 	cfg.ConnConfig.Tracer = otelpgx.NewTracer()
 }
 
-// RunMigrations applies any pending SQL migrations. It uses a simple
-// schema_migrations table to track applied migrations. For an existing DB
-// (in-place upgrade), it detects existing tables and marks all current
-// migrations as already applied without re-running them.
+const (
+	// migrationLockID is a fixed Postgres advisory lock key for serializing
+	// schema migrations across concurrent startups (e.g. rolling deploys or
+	// backfill-trades running while the daemon boots).
+	migrationLockID int64 = 0x66665f6d69677261 // "ff_migra"
+
+	// lockCleanupTimeout bounds how long advisory-lock release and transaction
+	// rollbacks wait when cleaning up after a migration or canceled context.
+	lockCleanupTimeout = 5 * time.Second
+)
+
+type migrationFile struct {
+	version string
+	sql     string
+}
+
+type migrationTx interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+	Commit(ctx context.Context) error
+	Rollback(ctx context.Context) error
+}
+
+type migrationConn interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Begin(ctx context.Context) (migrationTx, error)
+}
+
+type pgxMigrationConn struct {
+	*pgxpool.Conn
+}
+
+func (c pgxMigrationConn) Begin(ctx context.Context) (migrationTx, error) {
+	tx, err := c.Conn.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin migration tx: %w", err)
+	}
+	return tx, nil
+}
+
+// legacyMigrationProbes maps pre-tracking migration versions to a read-only
+// Postgres boolean query that detects whether that migration's schema changes
+// are already present on a database predating schema_migrations tracking. It
+// looks in the schemas on the search path, as the daemon's own queries do.
+// 007_rechunk_oversized changes only data, so it counts as applied once 008 is.
+// Migrations without an entry here are never marked applied by legacy backfill.
+var legacyMigrationProbes = map[string]string{
+	"001_schema": `SELECT EXISTS (
+		SELECT 1 FROM information_schema.tables
+		WHERE table_schema = ANY (current_schemas(false)) AND table_name = 'source'
+	)`,
+	// raw_document alone is not enough: later migrations also need uuid_v7().
+	"002_pipeline": `SELECT to_regprocedure('uuid_v7()') IS NOT NULL AND EXISTS (
+		SELECT 1 FROM information_schema.tables
+		WHERE table_schema = ANY (current_schemas(false)) AND table_name = 'raw_document'
+	)`,
+	"003_leaguemates": `SELECT EXISTS (
+		SELECT 1 FROM information_schema.tables
+		WHERE table_schema = ANY (current_schemas(false)) AND table_name = 'league_manager'
+	)`,
+	"004_leaguemates_tier2": `SELECT EXISTS (
+		SELECT 1 FROM information_schema.tables
+		WHERE table_schema = ANY (current_schemas(false)) AND table_name = 'leaguemate_transaction'
+	)`,
+	"005_leaguemates_tier3": `SELECT EXISTS (
+		SELECT 1 FROM information_schema.tables
+		WHERE table_schema = ANY (current_schemas(false)) AND table_name = 'leaguemate_signal'
+	)`,
+	"006_news_chunks": `SELECT EXISTS (
+		SELECT 1 FROM information_schema.tables
+		WHERE table_schema = ANY (current_schemas(false)) AND table_name = 'news_chunk'
+	) AND EXISTS (
+		SELECT 1 FROM information_schema.columns
+		WHERE table_schema = ANY (current_schemas(false)) AND table_name = 'news_item' AND column_name = 'chunked_content_hash'
+	)`,
+	"007_rechunk_oversized": `SELECT EXISTS (
+		SELECT 1 FROM information_schema.tables
+		WHERE table_schema = ANY (current_schemas(false)) AND table_name = 'news_chunk'
+	) AND NOT EXISTS (
+		SELECT 1 FROM information_schema.columns
+		WHERE table_schema = ANY (current_schemas(false)) AND table_name = 'news_item' AND column_name = 'embedding'
+	)`,
+	"008_drop_news_item_embedding": `SELECT EXISTS (
+		SELECT 1 FROM information_schema.tables
+		WHERE table_schema = ANY (current_schemas(false)) AND table_name = 'news_item'
+	) AND NOT EXISTS (
+		SELECT 1 FROM information_schema.columns
+		WHERE table_schema = ANY (current_schemas(false)) AND table_name = 'news_item' AND column_name = 'embedding'
+	)`,
+}
+
+// RunMigrations applies any pending embedded SQL migrations. It acquires a
+// session-scoped Postgres advisory lock on a dedicated connection to serialize
+// concurrent startups, detects already-present pre-tracking migrations per
+// schema object on legacy databases, and executes each pending migration and
+// its schema_migrations insert inside a single transaction.
 func (p *Pool) RunMigrations(ctx context.Context) error {
-	// Create the migrations tracking table.
-	_, err := p.Exec(ctx, `
+	migrations, err := loadMigrations()
+	if err != nil {
+		return err
+	}
+
+	conn, err := p.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire migration connection: %w", err)
+	}
+	defer conn.Release()
+
+	if err := runMigrations(ctx, pgxMigrationConn{Conn: conn}, migrations); err != nil {
+		return err
+	}
+
+	if _, ok := conn.Conn().TypeMap().TypeForName("vector"); ok {
+		return nil
+	}
+	// The pool connected before the vector extension existed. It must exist by
+	// now; reconnect so that every connection has its types.
+	if err := pgxvec.RegisterTypes(ctx, conn.Conn()); err != nil {
+		return fmt.Errorf("register vector types: %w", err)
+	}
+	p.Reset()
+	return nil
+}
+
+func loadMigrations() ([]migrationFile, error) {
+	entries, err := migrationsFS.ReadDir("migrations")
+	if err != nil {
+		return nil, fmt.Errorf("read migrations dir: %w", err)
+	}
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int {
+		return cmp.Compare(a.Name(), b.Name())
+	})
+
+	migrations := make([]migrationFile, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {
+			continue
+		}
+		data, err := migrationsFS.ReadFile("migrations/" + e.Name())
+		if err != nil {
+			return nil, fmt.Errorf("read migration %s: %w", e.Name(), err)
+		}
+		migrations = append(migrations, migrationFile{
+			version: strings.TrimSuffix(e.Name(), ".sql"),
+			sql:     string(data),
+		})
+	}
+	return migrations, nil
+}
+
+// acquireMigrationLock takes the migration lock, however long another session
+// holds it. It polls rather than block in pg_advisory_lock, so that the wait
+// shows in the log and a process killed while waiting leaves no backend queued
+// for the lock.
+func acquireMigrationLock(ctx context.Context, conn migrationConn) error {
+	const maxBackoff = 10 * time.Second
+
+	backoff := 500 * time.Millisecond
+	for {
+		var acquired bool
+		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, migrationLockID).Scan(&acquired); err != nil {
+			return fmt.Errorf("acquire migration lock: %w", err)
+		}
+		if acquired {
+			return nil
+		}
+
+		slog.Warn("another session holds the migration lock — retrying", "backoff", backoff)
+
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("acquire migration lock: %w", ctx.Err())
+		case <-time.After(backoff):
+		}
+
+		backoff = min(backoff*2, maxBackoff)
+	}
+}
+
+func runMigrations(ctx context.Context, conn migrationConn, migrations []migrationFile) error {
+	if err := acquireMigrationLock(ctx, conn); err != nil {
+		return err
+	}
+	defer func() {
+		unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockCleanupTimeout)
+		defer cancel()
+		_, err := conn.Exec(unlockCtx, `SELECT pg_advisory_unlock($1)`, migrationLockID)
+		// Nothing can be sent on a closed connection. The server drops the lock
+		// when it ends the session.
+		if err != nil && !errors.Is(err, pgconn.ErrConnClosed) {
+			slog.Warn("release migration lock failed", "err", err)
+		}
+	}()
+
+	if _, err := conn.Exec(ctx, `
 		CREATE TABLE IF NOT EXISTS schema_migrations (
-			version  TEXT PRIMARY KEY,
+			version    TEXT PRIMARY KEY,
 			applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
 		)
-	`)
-	if err != nil {
+	`); err != nil {
 		return fmt.Errorf("create schema_migrations: %w", err)
 	}
 
-	// Check if this is an existing DB (has the `source` table from 001_schema).
-	var existingTable bool
-	err = p.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM information_schema.tables
-			WHERE table_schema = 'public' AND table_name = 'source'
-		)
-	`).Scan(&existingTable)
+	needsBackfill, err := shouldBackfillLegacy(ctx, conn)
 	if err != nil {
-		return fmt.Errorf("check existing schema: %w", err)
+		return err
 	}
-
-	// List embedded migration files.
-	entries, err := migrationsFS.ReadDir("migrations")
-	if err != nil {
-		return fmt.Errorf("read migrations dir: %w", err)
-	}
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].Name() < entries[j].Name()
-	})
-
-	// If the DB already has tables but no migration tracking history yet,
-	// this is the first run after tracking was introduced on a pre-existing
-	// database: backfill all currently-shipped migrations as already applied
-	// (they predate tracking) without running them, so we don't re-run
-	// CREATE TABLE IF NOT EXISTS / ALTER TABLE ADD COLUMN IF NOT EXISTS
-	// statements that are idempotent but noisy. Any migration added after
-	// this backfill will have no row in schema_migrations and will be
-	// applied normally by the loop below on a later run.
-	if existingTable {
-		var trackedCount int
-		if err := p.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&trackedCount); err != nil {
-			return fmt.Errorf("count tracked migrations: %w", err)
-		}
-		if trackedCount == 0 {
-			for _, e := range entries {
-				version := strings.TrimSuffix(e.Name(), ".sql")
-				_, err := p.Exec(ctx, `
-					INSERT INTO schema_migrations (version) VALUES ($1)
-					ON CONFLICT (version) DO NOTHING
-				`, version)
-				if err != nil {
-					return fmt.Errorf("mark migration %s: %w", version, err)
-				}
-			}
-			slog.Info("existing database detected — backfilling pre-tracking migrations as applied")
-			return nil
+	if needsBackfill {
+		if err := backfillLegacyMigrations(ctx, conn, migrations); err != nil {
+			return err
 		}
 	}
 
-	// Fresh DB, or existing DB with tracking already bootstrapped: apply any
-	// pending migrations in order.
-	for _, e := range entries {
-		version := strings.TrimSuffix(e.Name(), ".sql")
+	for _, m := range migrations {
 		var already bool
-		err := p.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)`, version).Scan(&already)
-		if err != nil {
-			return fmt.Errorf("check migration %s: %w", version, err)
+		if err := conn.QueryRow(
+			ctx,
+			`SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)`,
+			m.version,
+		).Scan(&already); err != nil {
+			return fmt.Errorf("check migration %s: %w", m.version, err)
 		}
 		if already {
 			continue
 		}
 
-		data, err := migrationsFS.ReadFile("migrations/" + e.Name())
-		if err != nil {
-			return fmt.Errorf("read migration %s: %w", version, err)
-		}
-
-		slog.Info("applying migration", "version", version)
-		_, err = p.Exec(ctx, string(data))
-		if err != nil {
-			return fmt.Errorf("apply migration %s: %w", version, err)
-		}
-
-		_, err = p.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT DO NOTHING`, version)
-		if err != nil {
-			return fmt.Errorf("record migration %s: %w", version, err)
+		slog.Info("applying migration", "version", m.version)
+		if err := applyMigration(ctx, conn, m); err != nil {
+			return err
 		}
 	}
+
 	slog.Info("migrations complete")
 	return nil
+}
+
+func shouldBackfillLegacy(ctx context.Context, conn migrationConn) (bool, error) {
+	var existingSource bool
+	if err := conn.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM information_schema.tables
+			WHERE table_schema = ANY (current_schemas(false)) AND table_name = 'source'
+		)
+	`).Scan(&existingSource); err != nil {
+		return false, fmt.Errorf("check existing schema: %w", err)
+	}
+	if !existingSource {
+		return false, nil
+	}
+
+	var trackedCount int
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&trackedCount); err != nil {
+		return false, fmt.Errorf("count tracked migrations: %w", err)
+	}
+	return trackedCount == 0, nil
+}
+
+func backfillLegacyMigrations(ctx context.Context, conn migrationConn, migrations []migrationFile) error {
+	var detected []string
+	for _, m := range migrations {
+		probe, ok := legacyMigrationProbes[m.version]
+		if !ok {
+			continue
+		}
+		var present bool
+		if err := conn.QueryRow(ctx, probe).Scan(&present); err != nil {
+			return fmt.Errorf("probe legacy migration %s: %w", m.version, err)
+		}
+		if present {
+			detected = append(detected, m.version)
+		}
+	}
+	if len(detected) == 0 {
+		return nil
+	}
+
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin legacy backfill: %w", err)
+	}
+	defer rollbackTx(ctx, tx, "legacy-backfill")
+
+	for _, version := range detected {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO schema_migrations (version) VALUES ($1)
+			ON CONFLICT (version) DO NOTHING
+		`, version); err != nil {
+			return fmt.Errorf("mark legacy migration %s: %w", version, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit legacy backfill: %w", err)
+	}
+
+	slog.Info("existing database detected — backfilled pre-tracking migrations",
+		"count", len(detected),
+		"versions", detected,
+	)
+	return nil
+}
+
+func applyMigration(ctx context.Context, conn migrationConn, m migrationFile) error {
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin migration %s: %w", m.version, err)
+	}
+	defer rollbackTx(ctx, tx, m.version)
+
+	if _, err := tx.Exec(ctx, m.sql); err != nil {
+		return fmt.Errorf("apply migration %s: %w", m.version, err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT DO NOTHING`, m.version); err != nil {
+		return fmt.Errorf("record migration %s: %w", m.version, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit migration %s: %w", m.version, err)
+	}
+	return nil
+}
+
+func rollbackTx(ctx context.Context, tx migrationTx, label string) {
+	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockCleanupTimeout)
+	defer cancel()
+	err := tx.Rollback(rollbackCtx)
+	// On a closed connection the server rolls back when it ends the session.
+	if err != nil && !errors.Is(err, pgx.ErrTxClosed) && !errors.Is(err, pgconn.ErrConnClosed) {
+		slog.Warn("rollback transaction failed", "migration", label, "err", err)
+	}
 }
 
 // dsnKeyValueRedactor matches libpq key=value style credentials, e.g.

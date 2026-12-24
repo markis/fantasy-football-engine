@@ -23,9 +23,9 @@ Checks are defined in `.config/hk.pkl` and run by [hk](https://hk.jdx.dev); the 
 - Formatter is gofumpt + goimports with local prefix `ff-engine` (own imports grouped last).
 - Line limit 140; cyclomatic complexity max 15.
 
-## Migrations — location gotcha
+## Migrations
 
-Authoritative migrations are embedded in **`internal/db/migrations/`** (via `go:embed`, run by `db.Pool.RunMigrations`). The root `migrations/` directory is a stale copy — do not add new migrations there. New migration = new `NNN_name.sql` in `internal/db/migrations/`; the runner detects pre-existing databases and marks migrations applied without rerunning (in-place upgrade path).
+Migrations are embedded in **`internal/db/migrations/`** (via `go:embed`, run by `db.Pool.RunMigrations`). New migration = new `NNN_name.sql` in `internal/db/migrations/`; the runner acquires a Postgres advisory lock, wraps each migration and its `schema_migrations` insert in a transaction, and detects already-present pre-tracking migrations per schema object on in-place upgrades.
 
 ## Architecture
 
