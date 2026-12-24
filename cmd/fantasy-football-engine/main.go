@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -52,14 +53,32 @@ func main() {
 		os.Exit(runTradesBackfill(os.Args[2:]))
 	}
 
-	os.Exit(run())
+	os.Exit(run(os.Args[1:]))
+}
+
+// signalContext returns a context that the first SIGINT or SIGTERM cancels.
+// That signal also restores the default handling, so a second one ends the
+// process at once instead of being swallowed while a slow shutdown drains.
+func signalContext() (context.Context, context.CancelFunc) {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	context.AfterFunc(ctx, stop)
+	return ctx, stop
 }
 
 // run loads config, wires all subsystems, and blocks until a shutdown signal
-// is received. It returns the process exit code.
-func run() int {
-	configPath := flag.String("config", "config.yaml", "Path to config file")
-	flag.Parse()
+// is received or the MCP server fails. It returns the process exit code.
+func run(args []string) int {
+	fs := flag.NewFlagSet("fantasy-football-engine", flag.ContinueOnError)
+	configPath := fs.String("config", "config.yaml", "Path to config file")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 1
+	}
+
+	ctx, stop := signalContext()
+	defer stop()
 
 	// Load config
 	cfg, err := config.Load(*configPath)
@@ -89,21 +108,17 @@ func run() int {
 
 	slog.Info("starting fantasy-football-engine", "mcp_addr", cfg.Server.MCPAddr)
 
-	// Connect to database
-	ctx := context.Background()
+	// Connect to database (cancellable on SIGINT/SIGTERM during startup retries)
 	pool, err := db.New(ctx, cfg.Database.DSN)
 	if err != nil {
-		slog.Error("database connection", "err", err)
-		return 1
+		return startupFailed(ctx, "database connection", err)
 	}
+	defer pool.Close()
 
 	// Run migrations (in-place upgrade: marks existing migrations as applied)
 	if migrErr := pool.RunMigrations(ctx); migrErr != nil {
-		slog.Error("migrations", "err", migrErr)
-		pool.Close()
-		return 1
+		return startupFailed(ctx, "migrations", migrErr)
 	}
-	defer pool.Close()
 
 	// Readiness checker: pings the daemon's own Postgres pool. Exposed at
 	// GET /readyz and consumed by Kubernetes HTTP probes and the `health`
@@ -176,17 +191,7 @@ func run() int {
 		}
 	}
 
-	// Start scheduler
-	sched.Start()
-
-	// Start MCP server in a goroutine
-	go func() {
-		if err := mcpServer.Start(); err != nil {
-			slog.Error("MCP server", "err", err)
-		}
-	}()
-
-	// Start Prometheus metrics server (if configured)
+	// Configure Prometheus metrics server (if configured)
 	var metricsServer *http.Server
 	if cfg.Telemetry.MetricsAddr != "" {
 		metricsMux := http.NewServeMux()
@@ -198,34 +203,103 @@ func run() int {
 			WriteTimeout:      10 * time.Second,
 			ReadHeaderTimeout: 2 * time.Second,
 		}
+	}
+
+	slog.Info("fantasy-football-engine running", "mcp_addr", cfg.Server.MCPAddr, "jobs", len(cfg.Scheduler.Jobs))
+
+	return serveAndWait(ctx, mcpServer, sched, metricsServer)
+}
+
+// startupFailed logs why startup ended at step and returns the exit code. A
+// signal that arrives this early is a requested stop like any later one, so it
+// is neither logged as an error nor turned into a failing exit code.
+func startupFailed(ctx context.Context, step string, err error) int {
+	if ctx.Err() != nil {
+		slog.Info("shutdown signal received during startup", "cause", context.Cause(ctx), "step", step, "err", err)
+		return 0
+	}
+	slog.Error(step, "err", err)
+	return 1
+}
+
+// serveAndWait starts the scheduler, MCP server, and optional metrics server,
+// blocks until ctx is canceled or the MCP server fails, and then drains all
+// subsystems cleanly before returning the exit code.
+func serveAndWait(
+	ctx context.Context,
+	mcpServer *mcp.Server,
+	sched *scheduler.Scheduler,
+	metricsServer *http.Server,
+) int {
+	sched.Start()
+
+	mcpErrCh := make(chan error, 1)
+	go func() {
+		if err := mcpServer.Start(); err != nil {
+			mcpErrCh <- err
+		}
+		close(mcpErrCh)
+	}()
+
+	var metricsDone chan struct{}
+	if metricsServer != nil {
+		metricsDone = make(chan struct{})
 		go func() {
-			slog.Info("metrics server starting", "addr", cfg.Telemetry.MetricsAddr)
+			defer close(metricsDone)
+			slog.Info("metrics server starting", "addr", metricsServer.Addr)
 			if err := metricsServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				slog.Error("metrics server", "err", err)
 			}
 		}()
 	}
 
-	slog.Info("fantasy-football-engine running", "mcp_addr", cfg.Server.MCPAddr, "jobs", len(cfg.Scheduler.Jobs))
+	exitCode := 0
+	select {
+	case <-ctx.Done():
+		slog.Info("shutdown signal received", "cause", context.Cause(ctx))
+	case err, ok := <-mcpErrCh:
+		if ok && err != nil {
+			slog.Error("MCP server failed", "err", err)
+			exitCode = 1
+		}
+	}
 
-	// Wait for shutdown signal
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	sig := <-sigChan
-	slog.Info("shutdown signal received", "signal", sig)
+	// Stop the scheduler while MCP drains, not after it: one slow request would
+	// otherwise keep cron starting new jobs, and leave running ones uncanceled,
+	// for the whole drain. TriggerStep refuses new steps once Stop has begun, so
+	// a request that is still draining can't start one. The caller closes the
+	// database pool after this, so wait for both.
+	var schedStop sync.WaitGroup
+	schedStop.Go(sched.Stop)
 
-	sched.Stop()
+	mcpShutdownCtx, mcpCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	if err := mcpServer.Shutdown(mcpShutdownCtx); err != nil {
+		slog.Warn("MCP server shutdown", "err", err)
+	}
+	mcpCancel()
+
+	// Stop has canceled the in-flight jobs; wait for the cron and TriggerStep
+	// goroutines to unwind.
+	schedStop.Wait()
 
 	if metricsServer != nil {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if err := metricsServer.Shutdown(shutdownCtx); err != nil {
+		metricsShutdownCtx, metricsCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		if err := metricsServer.Shutdown(metricsShutdownCtx); err != nil {
 			slog.Warn("metrics server shutdown", "err", err)
 		}
-		cancel()
+		metricsCancel()
+		<-metricsDone
+	}
+
+	// Wait for the MCP server goroutine to finish cleanly.
+	for err := range mcpErrCh {
+		if err != nil {
+			slog.Warn("MCP server exited with error during shutdown", "err", err)
+		}
 	}
 
 	slog.Info("fantasy-football-engine stopped")
-	return 0
+	return exitCode
 }
 
 func registerSteps(
@@ -452,13 +526,19 @@ func registerSteps(
 // its own Postgres pool, so this exercises the real serving path rather than
 // opening a fresh DB connection.
 func runHealthCheck(args []string) int {
-	fs := flag.NewFlagSet("health", flag.ExitOnError)
+	fs := flag.NewFlagSet("health", flag.ContinueOnError)
 	addr := fs.String("addr", "127.0.0.1:3100", "daemon address to probe")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 1
 	}
+	ctx, stop := signalContext()
+	defer stop()
+
 	client := &http.Client{Timeout: 5 * time.Second}
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+*addr+"/readyz", http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+*addr+"/readyz", http.NoBody)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "healthcheck: %v\n", err)
 		return 1
@@ -489,10 +569,13 @@ const backfillWeeksFallback = 18
 // the finished season is out of reach. Scanning a week again is safe: a trade
 // is stored once per transaction id. It returns the process exit code.
 func runTradesBackfill(args []string) int {
-	fs := flag.NewFlagSet("backfill-trades", flag.ExitOnError)
+	fs := flag.NewFlagSet("backfill-trades", flag.ContinueOnError)
 	configPath := fs.String("config", "config.yaml", "Path to config file")
 	weeks := fs.Int("weeks", 0, "Most recent weeks to scan, up to the current one; 0 scans every week so far")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 1
 	}
 
@@ -502,8 +585,10 @@ func runTradesBackfill(args []string) int {
 		return 1
 	}
 
+	ctx, stop := signalContext()
+	defer stop()
+
 	// Like the daemon: connect, make sure the schema is current, then sync.
-	ctx := context.Background()
 	pool, err := db.New(ctx, cfg.Database.DSN)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "database connection: %v\n", err)
@@ -527,6 +612,12 @@ func runTradesBackfill(args []string) int {
 	result, err := ffsync.NewLeaguemateTradesSyncer(pool, sleeperClient).Sync(ctx, scan)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "trades sync: %v\n", err)
+		return 1
+	}
+	// Sync only logs the requests that failed, so a run that a signal cut short
+	// looks complete to it.
+	if ctx.Err() != nil {
+		fmt.Fprintf(os.Stderr, "trades sync interrupted: %v\n", context.Cause(ctx))
 		return 1
 	}
 	fmt.Fprintf(os.Stdout, "leagues scanned: %d, trades stored: %d\n", result.LeaguesScanned, result.TradesStored)

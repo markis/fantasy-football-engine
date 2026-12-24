@@ -221,6 +221,15 @@ func normalizeConfidence(confidence string) *string {
 func (f *FactExtractor) insertFacts(
 	ctx context.Context, itemID uuid.UUID, valid []validFact, vecs [][]float32, publishedAt, createdAt *time.Time,
 ) int {
+	// An item that has one fact is never selected again, so stopping between two
+	// inserts would lose the remaining facts for good.
+	ctx, done, err := db.WriteGroup(ctx)
+	if err != nil {
+		slog.Warn("store facts", "id", itemID, "err", err)
+		return 0
+	}
+	defer done()
+
 	inserted := 0
 	for i, vf := range valid {
 		if i >= len(vecs) {

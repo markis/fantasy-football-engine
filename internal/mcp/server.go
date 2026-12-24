@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math"
 	"mime"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -119,6 +120,14 @@ type Server struct {
 	checker        *health.Checker
 	authToken      string
 	allowedOrigins []string
+	srvMu          sync.Mutex
+	httpServer     *http.Server
+	stopped        bool
+
+	// baseContext gives every request its parent context, and cancelRequests
+	// cancels it.
+	baseContext    func(net.Listener) context.Context
+	cancelRequests context.CancelFunc
 }
 
 // Tool is an MCP tool definition.
@@ -132,10 +141,13 @@ type Tool struct {
 
 // New creates a new MCP server.
 func New(addr string, queryService *query.Service) *Server {
+	baseCtx, cancelRequests := context.WithCancel(context.Background())
 	s := &Server{
-		query: queryService,
-		addr:  addr,
-		tools: make(map[string]Tool),
+		query:          queryService,
+		addr:           addr,
+		tools:          make(map[string]Tool),
+		baseContext:    func(net.Listener) context.Context { return baseCtx },
+		cancelRequests: cancelRequests,
 	}
 	s.registerTools()
 	return s
@@ -914,8 +926,7 @@ func (s *Server) registerTool(tool Tool) {
 	s.mu.Unlock()
 }
 
-// Start starts the MCP HTTP server.
-func (s *Server) Start() error {
+func (s *Server) newHTTPServer() *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.handleHTTP)
 	mux.HandleFunc("/health", s.handleHTTP)
@@ -930,18 +941,85 @@ func (s *Server) Start() error {
 		}),
 	)
 
-	server := &http.Server{
+	return &http.Server{
 		Addr:              s.addr,
 		Handler:           handler,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      120 * time.Second,
 		IdleTimeout:       30 * time.Second,
 		ReadHeaderTimeout: 2 * time.Second,
+		BaseContext:       s.baseContext,
 	}
+}
+
+// serverLocked returns the one HTTP server behind every Start and Serve call,
+// so that Shutdown reaches all of their listeners. Callers must hold s.srvMu.
+func (s *Server) serverLocked() *http.Server {
+	if s.httpServer == nil {
+		s.httpServer = s.newHTTPServer()
+	}
+	return s.httpServer
+}
+
+// Start binds the configured address and serves MCP HTTP requests until
+// Shutdown is called or a listener/serve error occurs. Normal shutdown via
+// Shutdown returns nil.
+func (s *Server) Start() error {
+	s.srvMu.Lock()
+	if s.stopped {
+		s.srvMu.Unlock()
+		return nil
+	}
+	server := s.serverLocked()
+	s.srvMu.Unlock()
 
 	slog.Info("MCP server starting", "addr", s.addr)
-	if err := server.ListenAndServe(); err != nil {
+	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("mcp server: %w", err)
+	}
+	return nil
+}
+
+// Serve serves MCP HTTP requests on an existing listener until Shutdown is
+// called or an error occurs. Normal shutdown via Shutdown returns nil.
+func (s *Server) Serve(ln net.Listener) error {
+	s.srvMu.Lock()
+	if s.stopped {
+		s.srvMu.Unlock()
+		if closeErr := ln.Close(); closeErr != nil {
+			slog.Warn("close MCP listener", "err", closeErr)
+		}
+		return nil
+	}
+	server := s.serverLocked()
+	s.srvMu.Unlock()
+
+	slog.Info("MCP server starting", "addr", ln.Addr().String())
+	if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("mcp server: %w", err)
+	}
+	return nil
+}
+
+// Shutdown gracefully shuts down the MCP HTTP server, waiting for in-flight
+// requests to finish until ctx expires. Requests that are still running then
+// are canceled and their connections closed: http.Server.Shutdown leaves them
+// alone, and they would keep the database connections that the caller's
+// pool.Close waits for.
+func (s *Server) Shutdown(ctx context.Context) error {
+	// Deferred, so that it follows srv.Close below: a query that is canceled
+	// halfway can pass for an empty result, and no client should receive that.
+	defer s.cancelRequests()
+
+	s.srvMu.Lock()
+	s.stopped = true
+	srv := s.httpServer
+	s.srvMu.Unlock()
+	if srv == nil {
+		return nil
+	}
+	if err := srv.Shutdown(ctx); err != nil {
+		return fmt.Errorf("mcp server shutdown: %w", errors.Join(err, srv.Close()))
 	}
 	return nil
 }
