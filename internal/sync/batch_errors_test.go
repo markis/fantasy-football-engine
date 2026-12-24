@@ -139,11 +139,11 @@ func TestPlayerSync_CountsStoredPlayersOnly(t *testing.T) {
 	}
 }
 
-// ownRosters serves a roster of Markis with player 1 in every league.
+// ownRosters serves a roster of the test owner with player 1 in every league.
 func ownRosters() map[string]string {
 	routes := map[string]string{}
-	for id := range models.LeagueFormats {
-		routes["/league/"+id+"/rosters"] = `[{"owner_id":"` + models.MarkisUserID + `","players":["1"]}]`
+	for id := range testLeagueFormats {
+		routes["/league/"+id+"/rosters"] = `[{"owner_id":"` + testOwnerID + `","players":["1"]}]`
 	}
 	return routes
 }
@@ -155,7 +155,7 @@ func TestTeamAssess_FailedValuationIsNotAnAssessment(t *testing.T) {
 	for name, rows := range map[string][][]any{"query fails": nil, "query is cut off": healthy(wireCall{}).rows} {
 		t.Run(name, func(t *testing.T) {
 			stmt.reply = func(wireCall) wireReply { return wireReply{rows: rows, fails: true} }
-			got, err := NewTeamAssessor(newWireDB(t, stmt).pool, newWireSleeper(t, ownRosters()).client).Assess(t.Context())
+			got, err := newTestTeamAssessor(newWireDB(t, stmt).pool, newWireSleeper(t, ownRosters()).client).Assess(t.Context())
 			wantWireError(t, err)
 			if got == nil || got.LeaguesAssessed != 0 {
 				t.Errorf("got %+v, want no league assessed", got)
@@ -173,7 +173,7 @@ func TestTeamAssess_StopsWhenContextEnds(t *testing.T) {
 		return wireReply{fails: true}
 	}
 	database := newWireDB(t, stmt)
-	if _, err := NewTeamAssessor(database.pool, newWireSleeper(t, ownRosters()).client).Assess(ctx); !errors.Is(err, context.Canceled) {
+	if _, err := newTestTeamAssessor(database.pool, newWireSleeper(t, ownRosters()).client).Assess(ctx); !errors.Is(err, context.Canceled) {
 		t.Errorf("error = %v, want context.Canceled", err)
 	}
 	if n := len(database.calls(valuePlayersSQL)); n != 1 {
@@ -208,7 +208,7 @@ func TestLeaguemateSync_ReportsWhenNoLeagueIsStored(t *testing.T) {
 	fakeDB := newFakeLeaguemateDB()
 	fakeDB.failOnSQL = "COMMIT"
 	server := newMockSleeperServer(t, leaguemateOutcomeRoutes("2026"))
-	got, err := newLeaguemateSyncerWithDB(fakeDB, sleeper.New(server.URL)).Sync(t.Context(), 15, "2026")
+	got, err := newTestLeaguemateSyncer(fakeDB, sleeper.New(server.URL)).Sync(t.Context(), 15, "2026")
 	if !errors.Is(err, errNothingStored) || got == nil || got.Status != statusPartial {
 		t.Errorf("got %+v, %v; want errNothingStored", got, err)
 	}

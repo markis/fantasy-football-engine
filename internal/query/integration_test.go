@@ -200,3 +200,61 @@ func TestIntegration_SearchPlayers(t *testing.T) {
 		}
 	}
 }
+
+func TestIntegration_LeaguemateTools(t *testing.T) {
+	pool := dbtest.Migrated(t)
+	for _, sql := range []string{
+		`INSERT INTO player (sleeper_player_id, first_name, last_name, full_name, search_full_name, position, active)
+			VALUES ('p1', 'Josh', 'Allen', 'Josh Allen', 'joshallen', 'QB', true)`,
+		`INSERT INTO league (league_id, name, is_owner_league)
+			VALUES ('mine', 'Home', true), ('other', 'Away', false)`,
+		`INSERT INTO sleeper_user (user_id, username, display_name, is_owner)
+			VALUES ('u_me', 'owner', 'Owner', true), ('u_rival', 'rival', 'Rival', false)`,
+		`INSERT INTO league_manager (league_id, user_id, roster_id, is_owner, wins, losses)
+			VALUES ('mine', 'u_me', 1, true, 7, 3), ('mine', 'u_rival', 2, false, 6, 4), ('other', 'u_rival', 1, false, 8, 2)`,
+		`INSERT INTO leaguemate_roster_player (league_id, roster_id, sleeper_player_id, slot)
+			VALUES ('mine', 1, 'p1', 'starter'), ('mine', 2, 'p1', 'starter'), ('other', 1, 'p1', 'bench')`,
+		`INSERT INTO leaguemate_transaction (transaction_id, league_id, type, status, roster_ids, is_owner_league)
+			VALUES ('tx1', 'mine', 'trade', 'complete', '{1,2}', true)`,
+		`INSERT INTO leaguemate_trade_asset (transaction_id, league_id, asset_type, sleeper_player_id, from_roster_id, to_roster_id)
+			VALUES ('tx1', 'mine', 'player', 'p1', 2, 1)`,
+		`INSERT INTO leaguemate_trade_asset (transaction_id, league_id, asset_type, pick_season, pick_round, from_roster_id, to_roster_id)
+			VALUES ('tx1', 'mine', 'pick', '2027', 1, 1, 2)`,
+	} {
+		dbtest.Exec(t, pool, sql)
+	}
+
+	s := New(pool, nil, nil)
+	overlap, err := s.LeaguemateOverlap(t.Context(), "p1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owners, _ := overlap["owners"].([]map[string]any)
+	if overlap["owner_owns"] != true || len(owners) != 1 || owners[0]["user_id"] != "u_rival" {
+		t.Errorf("LeaguemateOverlap(includeOwner=false) = %v", overlap)
+	}
+	withOwner, err := s.LeaguemateOverlap(t.Context(), "p1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all, _ := withOwner["owners"].([]map[string]any); len(all) != 2 {
+		t.Errorf("LeaguemateOverlap(includeOwner=true) owners = %v, want 2", all)
+	}
+
+	profile, err := s.ManagerProfile(t.Context(), "rival")
+	if err != nil {
+		t.Fatal(err)
+	}
+	leagues, _ := profile["leagues"].([]map[string]any)
+	if len(leagues) != 2 || leagues[0]["league_id"] != "mine" || leagues[0]["is_owner_league"] != true {
+		t.Errorf("ManagerProfile leagues = %v, want owner league first with is_owner_league=true", leagues)
+	}
+
+	trades, err := s.PlayerTradeValue(t.Context(), "p1", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(trades) != 1 || trades[0]["is_owner_league"] != true {
+		t.Errorf("PlayerTradeValue = %v, want 1 trade with is_owner_league=true", trades)
+	}
+}

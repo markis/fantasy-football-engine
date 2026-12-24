@@ -128,8 +128,8 @@ func TestToolDispatch_Database(t *testing.T) {
 		{"get_free_agents", `{"league_id":"L1","position":"TE","superflex":true}`, []string{"p.position = TE", "r.sf_trade_value"}, nil},
 		{"player_trade_value", `{"player_id":"4046"}`, []string{"4046", "LIMIT 12 "}, nil},
 		{"player_trade_value", `{"player_id":"4046","limit":2}`, []string{"4046", "LIMIT 2 "}, nil},
-		{"leaguemate_overlap", `{"player_id":"4046"}`, []string{"4046", "NOT m.is_markis"}, nil},
-		{"leaguemate_overlap", `{"player_id":"4046","include_markis":true}`, []string{"4046"}, []string{"NOT m.is_markis"}},
+		{"leaguemate_overlap", `{"player_id":"4046"}`, []string{"4046", "NOT m.is_owner"}, nil},
+		{"leaguemate_overlap", `{"player_id":"4046","include_owner":true}`, []string{"4046"}, []string{"NOT m.is_owner"}},
 	} {
 		if text, failed := backends.callTool(t, tc.tool, tc.arguments); failed {
 			t.Errorf("%s %s failed: %s", tc.tool, tc.arguments, text)

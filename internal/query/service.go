@@ -84,7 +84,7 @@ type Service struct {
 
 // New creates a new query service.
 func New(pool *db.Pool, embedClient *embed.Client, sleeperClient *sleeper.Client) *Service {
-	return &Service{pool: pool, embed: embedClient, sleeper: sleeperClient, leagueFormats: models.LeagueFormats}
+	return &Service{pool: pool, embed: embedClient, sleeper: sleeperClient}
 }
 
 // SetLeagueFormats replaces the leagues whose market selects the trade values.

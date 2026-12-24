@@ -16,8 +16,7 @@ func TestSetLeagueFormats_SelectsTradeValueSource(t *testing.T) {
 	svc := New(pool, nil, nil)
 	svc.SetLeagueFormats(map[string]models.LeagueFormat{"7": {Market: new(3)}})
 
-	builtIn := "1312051514470055936"
-	for leagueID, wantSource := range map[string]string{"7": srcFantasyCalc, builtIn: srcDynastyDaddy} {
+	for leagueID, wantSource := range map[string]string{"7": srcFantasyCalc, "8": srcDynastyDaddy} {
 		statements = nil
 		if _, err := svc.EvaluateTrade(t.Context(), []string{"Josh Allen"}, nil, leagueID, new(false)); err != nil {
 			t.Fatal(err)

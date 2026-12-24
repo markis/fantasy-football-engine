@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"ff-engine/internal/db"
-	"ff-engine/internal/models"
 	"ff-engine/internal/sleeper"
 )
 
@@ -147,16 +146,18 @@ func TestNewLeaguemateSyncerStoresSnapshotInOneTransaction(t *testing.T) {
 	server := &leaguemateWireServer{}
 	pool := server.start(t)
 	routes := map[string]any{
-		"/user/" + models.MarkisUserID + "/leagues/nfl/2026": []map[string]any{{"league_id": "m1", "name": "Dynasty"}},
+		"/user/" + testOwnerID + "/leagues/nfl/2026": []map[string]any{{"league_id": "m1", "name": "Dynasty"}},
 		"/league/m1/rosters": []map[string]any{{
-			"roster_id": 7, "owner_id": models.MarkisUserID, "players": []string{"p1"}, "taxi": []string{"p1"},
+			"roster_id": 7, "owner_id": testOwnerID, "players": []string{"p1"}, "taxi": []string{"p1"},
 			"settings": map[string]any{"wins": 9, "losses": 4, "fpts": 1812, "fpts_decimal": 50},
 		}},
 		"/league/m1/users": []map[string]any{
-			{"user_id": models.MarkisUserID, "metadata": map[string]any{"team_name": "Markis's Squad"}},
+			{"user_id": testOwnerID, "metadata": map[string]any{"team_name": "Owner's Squad"}},
 		},
 	}
-	res, err := NewLeaguemateSyncer(pool, sleeper.New(newMockSleeperServer(t, routes).URL)).Sync(t.Context(), 15, "2026")
+	syncer := NewLeaguemateSyncer(pool, sleeper.New(newMockSleeperServer(t, routes).URL))
+	syncer.SetUserID(testOwnerID)
+	res, err := syncer.Sync(t.Context(), 15, "2026")
 	if err != nil {
 		t.Fatalf("Sync error: %v", err)
 	}
@@ -179,8 +180,8 @@ func TestNewLeaguemateSyncerStoresSnapshotInOneTransaction(t *testing.T) {
 	}
 	for i, wantValues := range map[int]string{
 		3: "league_id = 'm1'",
-		4: "VALUES ( 'm1' , '" + models.MarkisUserID + "' , '7' ," +
-			" NULLIF( 'Markis''s Squad' , ''), 'f' , 't' , '9' , '4' , null , '1812.5' , now())",
+		4: "VALUES ( 'm1' , '" + testOwnerID + "' , '7' ," +
+			" NULLIF( 'Owner''s Squad' , ''), 'f' , 't' , '9' , '4' , null , '1812.5' , now())",
 		5: "league_id = 'm1'",
 		6: "VALUES ( 'm1' , '7' , 'p1' , 'taxi' , now())",
 	} {
@@ -245,6 +246,7 @@ func TestNewLeaguemateSyncerSkipsLeagueWithoutRow(t *testing.T) {
 	server := &leaguemateWireServer{failOn: []string{"INSERT INTO league "}}
 	syncer := NewLeaguemateSyncer(server.start(t),
 		sleeper.New(newMockSleeperServer(t, leaguemateOutcomeRoutes("2026")).URL))
+	syncer.SetUserID(testOwnerID)
 	res, err := syncer.Sync(t.Context(), 15, "2026")
 	if !errors.Is(err, errNothingStored) {
 		t.Fatalf("Sync error = %v, want errNothingStored", err)

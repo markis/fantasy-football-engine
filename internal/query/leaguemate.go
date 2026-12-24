@@ -26,7 +26,7 @@ var (
 )
 
 // LeaguemateOverlap shows which leaguemates own a player across all their leagues.
-func (s *Service) LeaguemateOverlap(ctx context.Context, playerID string, includeMarkis bool) (map[string]any, error) {
+func (s *Service) LeaguemateOverlap(ctx context.Context, playerID string, includeOwner bool) (map[string]any, error) {
 	player := map[string]any{colPlayerID: playerID, colName: nil, colPosition: nil, colTeam: nil}
 	var name, pos, team *string
 	err := s.pool.QueryRow(ctx,
@@ -38,25 +38,25 @@ func (s *Service) LeaguemateOverlap(ctx context.Context, playerID string, includ
 		player[colTeam] = util.StrOrEmpty(team)
 	}
 
-	var markisOwns bool
+	var ownerOwns bool
 	if mErr := s.pool.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM leaguemate_roster_player r
 		JOIN league_manager m ON m.league_id=r.league_id AND m.roster_id=r.roster_id
-		WHERE r.sleeper_player_id=$1 AND m.is_markis
+		WHERE r.sleeper_player_id=$1 AND m.is_owner
 		AND NOT EXISTS (SELECT 1 FROM league renewed WHERE renewed.previous_league_id = m.league_id))
-	`, playerID).Scan(&markisOwns); mErr != nil {
-		markisOwns = false // best-effort lookup; miss leaves false
+	`, playerID).Scan(&ownerOwns); mErr != nil {
+		ownerOwns = false // best-effort lookup; miss leaves false
 	}
 
-	excludeMarkis := ""
-	if !includeMarkis {
-		excludeMarkis = "AND NOT m.is_markis "
+	excludeOwner := ""
+	if !includeOwner {
+		excludeOwner = "AND NOT m.is_owner "
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT m.user_id, su.username, su.display_name,
-		  bool_or(l.is_markis_league) AS in_my_leagues,
-		  count(*) FILTER (WHERE l.is_markis_league) AS in_my_leagues_count,
-		  count(*) FILTER (WHERE NOT l.is_markis_league) AS in_other_leagues_count,
+		  bool_or(l.is_owner_league) AS in_my_leagues,
+		  count(*) FILTER (WHERE l.is_owner_league) AS in_my_leagues_count,
+		  count(*) FILTER (WHERE NOT l.is_owner_league) AS in_other_leagues_count,
 		  count(*) AS total_leagues,
 		  string_agg(DISTINCT l.name, ', ' ORDER BY l.name) AS leagues
 		FROM leaguemate_roster_player r
@@ -64,7 +64,7 @@ func (s *Service) LeaguemateOverlap(ctx context.Context, playerID string, includ
 		JOIN league l ON l.league_id=r.league_id
 		JOIN sleeper_user su ON su.user_id=m.user_id
 		WHERE r.sleeper_player_id = $1
-		AND NOT EXISTS (SELECT 1 FROM league renewed WHERE renewed.previous_league_id = l.league_id) `+excludeMarkis+`
+		AND NOT EXISTS (SELECT 1 FROM league renewed WHERE renewed.previous_league_id = l.league_id) `+excludeOwner+`
 		GROUP BY m.user_id, su.username, su.display_name
 		ORDER BY total_leagues DESC, in_my_leagues_count DESC
 	`, playerID)
@@ -101,9 +101,9 @@ func (s *Service) LeaguemateOverlap(ctx context.Context, playerID string, includ
 		owners = []map[string]any{}
 	}
 	return map[string]any{
-		colPlayer:     player,
-		"markis_owns": markisOwns,
-		"owners":      owners,
+		colPlayer:    player,
+		"owner_owns": ownerOwns,
+		"owners":     owners,
 	}, nil
 }
 
@@ -173,16 +173,16 @@ func (s *Service) ManagerProfile(ctx context.Context, username string) (map[stri
 	}, nil
 }
 
-// fetchManagerLeagues lists the leagues a user manages, those of Markis first.
+// fetchManagerLeagues lists the leagues a user manages, the owner's leagues first.
 func (s *Service) fetchManagerLeagues(ctx context.Context, uid string) ([]map[string]any, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT l.name, l.league_id, l.is_markis_league, l.status,
+		SELECT l.name, l.league_id, l.is_owner_league, l.status,
 		  l.has_superflex, l.is_best_ball, lm.team_name,
 		  lm.wins, lm.losses, lm.ties, lm.roster_id
 		FROM league_manager lm JOIN league l ON l.league_id=lm.league_id
 		WHERE lm.user_id = $1 AND NOT lm.co_owner
 		AND NOT EXISTS (SELECT 1 FROM league renewed WHERE renewed.previous_league_id = l.league_id)
-		ORDER BY l.is_markis_league DESC, l.name
+		ORDER BY l.is_owner_league DESC, l.name
 	`, uid)
 	if err != nil {
 		return nil, fmt.Errorf("query manager leagues: %w", err)
@@ -192,24 +192,24 @@ func (s *Service) fetchManagerLeagues(ctx context.Context, uid string) ([]map[st
 	for rows.Next() {
 		var lName, status, teamName *string
 		var leagueID string
-		var isMarkis, hasSF, isBB *bool
+		var isOwner, hasSF, isBB *bool
 		var wins, losses, ties, rosterID *int
-		if scanErr := rows.Scan(&lName, &leagueID, &isMarkis, &status, &hasSF, &isBB,
+		if scanErr := rows.Scan(&lName, &leagueID, &isOwner, &status, &hasSF, &isBB,
 			&teamName, &wins, &losses, &ties, &rosterID); scanErr != nil {
 			continue
 		}
 		leagues = append(leagues, map[string]any{
-			colName:            util.StrOrEmpty(lName),
-			colLeagueID:        leagueID,
-			"is_markis_league": boolPtrVal(isMarkis),
-			"status":           util.StrOrEmpty(status),
-			"has_superflex":    boolPtrVal(hasSF),
-			"is_best_ball":     boolPtrVal(isBB),
-			"team_name":        util.StrOrEmpty(teamName),
-			"wins":             intPtrVal(wins),
-			"losses":           intPtrVal(losses),
-			"ties":             intPtrVal(ties),
-			"roster_id":        intPtrVal(rosterID),
+			colName:           util.StrOrEmpty(lName),
+			colLeagueID:       leagueID,
+			"is_owner_league": boolPtrVal(isOwner),
+			"status":          util.StrOrEmpty(status),
+			"has_superflex":   boolPtrVal(hasSF),
+			"is_best_ball":    boolPtrVal(isBB),
+			"team_name":       util.StrOrEmpty(teamName),
+			"wins":            intPtrVal(wins),
+			"losses":          intPtrVal(losses),
+			"ties":            intPtrVal(ties),
+			"roster_id":       intPtrVal(rosterID),
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -223,7 +223,7 @@ func (s *Service) fetchMostHeldPlayers(ctx context.Context, uid string) ([]map[s
 	rows, err := s.pool.Query(ctx, `
 		SELECT r.sleeper_player_id, p.full_name, p.position, p.team, p.injury_status,
 		  count(*) AS leagues_owned,
-		  count(*) FILTER (WHERE l.is_markis_league) AS in_my_leagues,
+		  count(*) FILTER (WHERE l.is_owner_league) AS in_my_leagues,
 		  bool_or(r.slot='starter') AS starting_somewhere
 		FROM leaguemate_roster_player r
 		JOIN league_manager lm ON lm.league_id=r.league_id AND lm.roster_id=r.roster_id
@@ -268,7 +268,7 @@ func (s *Service) fetchMostHeldPlayers(ctx context.Context, uid string) ([]map[s
 // tradeRow holds one completed trade involving the target player.
 type tradeRow struct {
 	txnID, lName, leagueID string
-	isMarkis               bool
+	isOwner                bool
 	createdAt              *time.Time
 	fromR, toR             *int
 	teams                  int // rosters taking part in the trade
@@ -311,7 +311,7 @@ func (s *Service) PlayerTradeValue(ctx context.Context, playerID string, limit i
 // player who was only cut to make room in a trade has no receiving roster and
 // no price, so that trade is left out before LIMIT applies.
 const playerTradesQuery = `
-	SELECT tx.transaction_id, COALESCE(l.name, ''), l.league_id, l.is_markis_league,
+	SELECT tx.transaction_id, COALESCE(l.name, ''), l.league_id, l.is_owner_league,
 	  tx.created_at, a.from_roster_id, a.to_roster_id, cardinality(tx.roster_ids)
 	FROM leaguemate_trade_asset a
 	JOIN leaguemate_transaction tx ON tx.transaction_id=a.transaction_id
@@ -330,7 +330,7 @@ func (s *Service) fetchPlayerTrades(ctx context.Context, playerID string, limit 
 	var trades []tradeRow
 	for rows.Next() {
 		var t tradeRow
-		if scanErr := rows.Scan(&t.txnID, &t.lName, &t.leagueID, &t.isMarkis, &t.createdAt, &t.fromR, &t.toR, &t.teams); scanErr != nil {
+		if scanErr := rows.Scan(&t.txnID, &t.lName, &t.leagueID, &t.isOwner, &t.createdAt, &t.fromR, &t.toR, &t.teams); scanErr != nil {
 			continue
 		}
 		trades = append(trades, t)
@@ -509,12 +509,12 @@ func buildTradeValueOut(trades []tradeRow, byTxn map[string][]tradeAsset, mgr ma
 			tradedAt = t.createdAt.UTC().Format(time.RFC3339)
 		}
 		entry := map[string]any{
-			"league":           t.lName,
-			"is_markis_league": t.isMarkis,
-			"traded_at":        tradedAt,
-			"from_manager":     fromMgr,
-			"to_manager":       toMgr,
-			"traded_for":       tradedFor,
+			"league":          t.lName,
+			"is_owner_league": t.isOwner,
+			"traded_at":       tradedAt,
+			"from_manager":    fromMgr,
+			"to_manager":      toMgr,
+			"traded_for":      tradedFor,
 		}
 		if len(packagedWith) > 0 {
 			entry["packaged_with"] = packagedWith

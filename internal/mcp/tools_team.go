@@ -4,6 +4,13 @@ import "context"
 
 // registerTeamTools registers the roster and trade assessment tools.
 func (s *Server) registerTeamTools() {
+	userIDProp := map[string]any{schemaType: schemaTypeString}
+	required := []string{paramLeagueID}
+	if s.defaultUserID != "" {
+		userIDProp[schemaDefault] = s.defaultUserID
+	} else {
+		required = append(required, paramUserID)
+	}
 	s.registerTool(Tool{
 		Name:        "evaluate_roster",
 		Description: "Get structured roster data with trade values for a user in a league. Returns data only — the agent does the reasoning.",
@@ -11,10 +18,10 @@ func (s *Server) registerTeamTools() {
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
 				paramLeagueID:  map[string]any{schemaType: schemaTypeString},
-				paramUserID:    map[string]any{schemaType: schemaTypeString, schemaDefault: s.defaultUserID},
+				paramUserID:    userIDProp,
 				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDescription: descTradeSuperflex},
 			},
-			schemaRequired: []string{paramLeagueID},
+			schemaRequired: required,
 		},
 		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {

@@ -13,6 +13,7 @@ func TestLoad_LLMAPIKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("FF_SECRETS_DIR", secretsDir)
+	t.Setenv("SLEEPER_USER_ID", "42")
 	t.Setenv("TEST_LLM_KEY", "expanded")
 
 	tests := []struct {

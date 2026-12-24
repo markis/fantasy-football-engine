@@ -2,28 +2,16 @@ package models
 
 import "testing"
 
-// A league is valued with the FantasyCalc market it maps to, so that market
-// has to be synced with the league's own format. Half-PPR as 0 or 1 would
-// fetch the values of another format.
-func TestLeagueFormatsMatchTheirSyncedMarket(t *testing.T) {
+// Half-PPR as 0 or 1 would fetch the values of another format.
+func TestFormatCombosAreDistinctAndLabeled(t *testing.T) {
 	combos := map[int]FormatCombo{}
 	for _, combo := range FormatCombos {
 		if _, dup := combos[combo.Market]; dup {
 			t.Errorf("market %d is synced twice", combo.Market)
 		}
 		combos[combo.Market] = combo
-	}
-	for id, league := range LeagueFormats {
-		if league.Market == nil {
-			continue
-		}
-		combo, ok := combos[*league.Market]
-		if !ok {
-			t.Errorf("league %s: market %d is never synced", id, *league.Market)
-			continue
-		}
-		if league.Teams != combo.Teams || league.NumQbs != combo.NumQbs || league.PPR != combo.PPR || league.TEP != combo.TEP {
-			t.Errorf("league %s is %+v but its market is %+v", id, league, combo)
+		if MarketLabel[combo.Market] != combo.Label {
+			t.Errorf("market %d label = %q, want %q", combo.Market, MarketLabel[combo.Market], combo.Label)
 		}
 	}
 	if ppr := combos[3].PPR; ppr != 0.5 {

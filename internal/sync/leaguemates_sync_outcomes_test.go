@@ -11,20 +11,19 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"ff-engine/internal/models"
 	"ff-engine/internal/sleeper"
 )
 
-// leaguemateOutcomeRoutes serves season with Markis's league m1, which Markis
-// shares with u_rival, and u_rival's other league d1, which u_far also plays in.
+// leaguemateOutcomeRoutes serves season with the owner's league m1, which the
+// owner shares with u_rival, and u_rival's other league d1, which u_far also plays in.
 func leaguemateOutcomeRoutes(season string) map[string]any {
 	return map[string]any{
-		"/user/" + models.MarkisUserID + "/leagues/nfl/" + season: []map[string]any{{"league_id": "m1"}},
+		"/user/" + testOwnerID + "/leagues/nfl/" + season: []map[string]any{{"league_id": "m1"}},
 		"/league/m1/rosters": []map[string]any{
-			{"roster_id": 1, "owner_id": models.MarkisUserID, "players": []string{"p1", "p2"}},
+			{"roster_id": 1, "owner_id": testOwnerID, "players": []string{"p1", "p2"}},
 			{"roster_id": 2, "owner_id": "u_rival", "players": []string{"p3"}},
 		},
-		"/league/m1/users": []map[string]any{{"user_id": models.MarkisUserID}, {"user_id": "u_rival"}},
+		"/league/m1/users": []map[string]any{{"user_id": testOwnerID}, {"user_id": "u_rival"}},
 		"/user/u_rival/leagues/nfl/" + season: []map[string]any{
 			{"league_id": "m1"}, {"league_id": "d1"},
 		},
@@ -38,7 +37,7 @@ func leaguemateOutcomeRoutes(season string) map[string]any {
 
 func runLeaguemateOutcomeSync(t *testing.T, store leaguemateDB, routes map[string]any, maxLeagues int, season string) LeaguemateSyncResult {
 	t.Helper()
-	syncer := newLeaguemateSyncerWithDB(store, sleeper.New(newMockSleeperServer(t, routes).URL))
+	syncer := newTestLeaguemateSyncer(store, sleeper.New(newMockSleeperServer(t, routes).URL))
 	res, err := syncer.Sync(t.Context(), maxLeagues, season)
 	if err != nil {
 		t.Fatalf("Sync error: %v", err)
@@ -62,19 +61,19 @@ func TestLeaguemateSyncDefaultsDiscoveryCap(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			got := runLeaguemateOutcomeSync(t, newFakeLeaguemateDB(), buildMultiLeagueTestRoutes(), maxLeagues, "2026")
 			if got.LeaguesSeen != 5+defaultMaxDiscoveredLeagues {
-				t.Fatalf("got %d leagues, want 5 of Markis and %d discovered", got.LeaguesSeen, defaultMaxDiscoveredLeagues)
+				t.Fatalf("got %d leagues, want 5 of owner and %d discovered", got.LeaguesSeen, defaultMaxDiscoveredLeagues)
 			}
 		})
 	}
 }
 
-func TestLeaguemateSyncFailsWithoutMarkisLeagues(t *testing.T) {
+func TestLeaguemateSyncFailsWithoutOwnerLeagues(t *testing.T) {
 	routes := leaguemateOutcomeRoutes("2026")
-	routes["/user/"+models.MarkisUserID+"/leagues/nfl/2026"] = "{invalid-json"
+	routes["/user/"+testOwnerID+"/leagues/nfl/2026"] = "{invalid-json"
 	fakeDB := newFakeLeaguemateDB()
-	syncer := newLeaguemateSyncerWithDB(fakeDB, sleeper.New(newMockSleeperServer(t, routes).URL))
+	syncer := newTestLeaguemateSyncer(fakeDB, sleeper.New(newMockSleeperServer(t, routes).URL))
 	res, err := syncer.Sync(t.Context(), 15, "2026")
-	if err == nil || !strings.Contains(err.Error(), "get leagues of user "+models.MarkisUserID) {
+	if err == nil || !strings.Contains(err.Error(), "get leagues of user "+testOwnerID) {
 		t.Fatalf("got error %v, want the failed league list", err)
 	}
 	if res != nil || len(fakeDB.leagues) != 0 {
@@ -85,7 +84,7 @@ func TestLeaguemateSyncFailsWithoutMarkisLeagues(t *testing.T) {
 // Blank ids cannot be fetched and repeated ones must not use up discovery slots.
 func TestLeaguemateSyncSkipsBlankAndRepeatedLeagues(t *testing.T) {
 	routes := leaguemateOutcomeRoutes("2026")
-	routes["/user/"+models.MarkisUserID+"/leagues/nfl/2026"] = []map[string]any{
+	routes["/user/"+testOwnerID+"/leagues/nfl/2026"] = []map[string]any{
 		{"league_id": ""}, {"league_id": "m1"}, {"league_id": "m1"}, {"league_id": nil},
 	}
 	routes["/user/u_rival/leagues/nfl/2026"] = []map[string]any{
@@ -118,7 +117,7 @@ func TestLeaguemateSyncReportsFailedWrites(t *testing.T) {
 			fakeDB := newFakeLeaguemateDB()
 			fakeDB.failOnSQL = tc.failOnSQL
 			server := newMockSleeperServer(t, leaguemateOutcomeRoutes("2026"))
-			got, err := newLeaguemateSyncerWithDB(fakeDB, sleeper.New(server.URL)).Sync(t.Context(), 15, "2026")
+			got, err := newTestLeaguemateSyncer(fakeDB, sleeper.New(server.URL)).Sync(t.Context(), 15, "2026")
 			if !errors.Is(err, errNothingStored) {
 				t.Fatalf("error = %v, want errNothingStored", err)
 			}
@@ -172,7 +171,7 @@ func (r *leagueArgsRecorder) Exec(_ context.Context, _ string, args ...any) (pgc
 func TestLeaguemateUpsertLeagueArguments(t *testing.T) {
 	for _, tc := range []struct {
 		name, league  string
-		isMarkis      bool
+		isOwner       bool
 		discoveredVia string
 		want          string // arguments as JSON; the two documents are strings
 	}{
@@ -211,7 +210,7 @@ func TestLeaguemateUpsertLeagueArguments(t *testing.T) {
 			}
 			recorder := &leagueArgsRecorder{}
 			syncer := newLeaguemateSyncerWithDB(recorder, nil)
-			if err := syncer.upsertLeague(t.Context(), &league, tc.isMarkis, tc.discoveredVia); err != nil {
+			if err := syncer.upsertLeague(t.Context(), &league, tc.isOwner, tc.discoveredVia); err != nil {
 				t.Fatalf("upsertLeague: %v", err)
 			}
 			for i, arg := range recorder.args {

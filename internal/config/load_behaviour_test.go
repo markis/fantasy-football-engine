@@ -15,6 +15,7 @@ import (
 func loadConfigYAML(t *testing.T, secretsDir, body string) (*Config, error) {
 	t.Helper()
 	t.Setenv("FF_SECRETS_DIR", secretsDir)
+	t.Setenv("SLEEPER_USER_ID", "42")
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)

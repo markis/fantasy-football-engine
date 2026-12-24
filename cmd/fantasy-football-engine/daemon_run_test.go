@@ -106,6 +106,7 @@ func TestRun_StartupFailures(t *testing.T) {
 	})
 	for name, path := range map[string]string{
 		"no config file":    filepath.Join(t.TempDir(), "missing.yaml"),
+		"bad user id":       writeDaemonConfig(t, `sleeper: {userId: "not-a-number"}`),
 		"bad dsn":           writeDaemonConfig(t, `database: {dsn: "postgres://host:notaport/db"}`),
 		"migrations denied": writeDaemonConfig(t, `database: {dsn: "`+denied.dsn+`"}`),
 	} {

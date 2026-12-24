@@ -15,6 +15,7 @@ import (
 
 	"ff-engine/internal/db"
 	"ff-engine/internal/embed"
+	"ff-engine/internal/models"
 	"ff-engine/internal/query"
 	"ff-engine/internal/sleeper"
 )
@@ -87,7 +88,9 @@ func newToolBackends(t *testing.T, restBody string) *toolBackends {
 
 	svc := query.New(newRowlessPool(t, b.record), embed.New(embedServer.URL, "test"), sleeper.New(restServer.URL))
 	svc.SetSleeperGraphQL(sleeper.NewGraphQL(gqlServer.URL, "tok"))
+	svc.SetLeagueFormats(map[string]models.LeagueFormat{"lg-fc": {Market: new(2), NumQbs: 2}})
 	b.server = New(":0", svc)
+	b.server.SetDefaultUserID("u2")
 	return b
 }
 

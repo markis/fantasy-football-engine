@@ -47,7 +47,7 @@ func runToolCallCases(t *testing.T, restBody string, cases []toolCallCase) {
 // Each tool has to pass its arguments on, and the defaults its schema promises.
 func TestDatabaseToolArguments(t *testing.T) {
 	const superflexColumn = "r.sf_trade_value"
-	runToolCallCases(t, `[{"roster_id":1,"owner_id":"u1","players":["11"]},{"roster_id":2,"owner_id":"558115100726579200","players":["22"]}]`,
+	runToolCallCases(t, `[{"roster_id":1,"owner_id":"u1","players":["11"]},{"roster_id":2,"owner_id":"u2","players":["22"]}]`,
 		[]toolCallCase{
 			{
 				tool: "search_news", args: `{"query":"allen","limit":3,"days":2,"relevant_only":true}`,
@@ -83,19 +83,19 @@ func TestDatabaseToolArguments(t *testing.T) {
 				want: []string{"'{11}'", superflexColumn},
 			},
 			{tool: "evaluate_roster", args: `{"league_id":"1"}`, want: []string{"'{22}'"}, unwanted: []string{superflexColumn}},
-			// League 1312183009700499456 has its own FantasyCalc market.
+			// League lg-fc has its own FantasyCalc market.
 			{
-				tool: "evaluate_trade", args: `{"give":["allen"],"get":["kelce"],"league_id":"1312183009700499456"}`,
+				tool: "evaluate_trade", args: `{"give":["allen"],"get":["kelce"],"league_id":"lg-fc"}`,
 				want: []string{"'%kelce%'", "r.source = 'FantasyCalc' AND r.market = '2'"},
 			},
 			{
 				tool: "evaluate_trade", args: `{"give":["allen"],"get":[],"superflex":true}`,
 				want: []string{"'%allen%'", "r.source = 'Dynasty Daddy'", superflexColumn},
 			},
-			{tool: "leaguemate_overlap", args: `{"player_id":"4984"}`, want: []string{"= '4984'", "AND NOT m.is_markis"}},
+			{tool: "leaguemate_overlap", args: `{"player_id":"4984"}`, want: []string{"= '4984'", "AND NOT m.is_owner"}},
 			{
-				tool: "leaguemate_overlap", args: `{"player_id":"4984","include_markis":true}`,
-				want: []string{"= '4984'"}, unwanted: []string{"AND NOT m.is_markis"},
+				tool: "leaguemate_overlap", args: `{"player_id":"4984","include_owner":true}`,
+				want: []string{"= '4984'"}, unwanted: []string{"AND NOT m.is_owner"},
 			},
 			{tool: "manager_profile", args: `{"username":"@bob"}`, want: []string{"'bob'"}, wantError: "no leaguemate found"},
 			{tool: "player_trade_value", args: `{"player_id":"4984","limit":4}`, want: []string{"= '4984'", "LIMIT '4'"}},

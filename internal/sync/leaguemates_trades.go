@@ -39,9 +39,9 @@ type TradesSyncResult struct {
 
 // leagueInfo is a mapped league fetched for the trades sync.
 type leagueInfo struct {
-	id             string
-	status         string
-	isMarkisLeague bool
+	id            string
+	status        string
+	isOwnerLeague bool
 }
 
 // tradeTx is the subset of pgx.Tx used by storeTradeInTx so transactional
@@ -67,7 +67,7 @@ func (s *LeaguemateTradesSyncer) Sync(ctx context.Context, maxWeeks int) (*Trade
 	}
 	result := &TradesSyncResult{Status: "ok"}
 
-	// Get watch set (players on Markis's rosters).
+	// Get watch set (players on the owner's rosters).
 	watchSet, err := s.loadWatchSet(ctx)
 	if err != nil {
 		return nil, err
@@ -109,7 +109,7 @@ func (s *LeaguemateTradesSyncer) Sync(ctx context.Context, maxWeeks int) (*Trade
 // for trade scanning.
 func (s *LeaguemateTradesSyncer) fetchLeagues(ctx context.Context, season string) ([]leagueInfo, error) {
 	rows, err := s.pool.Query(ctx,
-		"SELECT league_id, status, is_markis_league FROM league WHERE season = $1",
+		"SELECT league_id, status, is_owner_league FROM league WHERE season = $1",
 		season)
 	if err != nil {
 		return nil, fmt.Errorf("query leagues for season %s: %w", season, err)
@@ -120,7 +120,7 @@ func (s *LeaguemateTradesSyncer) fetchLeagues(ctx context.Context, season string
 	for rows.Next() {
 		var li leagueInfo
 		var status *string
-		if err := rows.Scan(&li.id, &status, &li.isMarkisLeague); err != nil {
+		if err := rows.Scan(&li.id, &status, &li.isOwnerLeague); err != nil {
 			continue
 		}
 		if status != nil {
@@ -184,7 +184,7 @@ func (s *LeaguemateTradesSyncer) processLeagueTrades(
 			if t.Type != "trade" || t.Status != "complete" || t.TxnID == "" {
 				continue
 			}
-			err := s.storeTrade(ctx, t, lg.id, lg.isMarkisLeague, watchSet)
+			err := s.storeTrade(ctx, t, lg.id, lg.isOwnerLeague, watchSet)
 			outcomes.writes.Record(err)
 			if err != nil {
 				slog.Warn("store trade", "id", t.TxnID, "err", err)
@@ -200,14 +200,14 @@ func (s *LeaguemateTradesSyncer) storeTrade(
 	ctx context.Context,
 	t *sleeper.Transaction,
 	leagueID string,
-	isMarkisLeague bool,
+	isOwnerLeague bool,
 	watchSet map[string]bool,
 ) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin trade tx: %w", err)
 	}
-	return storeTradeInTx(ctx, tx, t, leagueID, isMarkisLeague, watchSet)
+	return storeTradeInTx(ctx, tx, t, leagueID, isOwnerLeague, watchSet)
 }
 
 // storeTradeInTx atomically upserts a completed trade and its assets within
@@ -221,7 +221,7 @@ func storeTradeInTx(
 	tx tradeTx,
 	t *sleeper.Transaction,
 	leagueID string,
-	isMarkisLeague bool,
+	isOwnerLeague bool,
 	watchSet map[string]bool,
 ) error {
 	defer func() {
@@ -248,7 +248,7 @@ func storeTradeInTx(
 	txnID := string(t.TxnID)
 	involvesWatchSet := tradeInvolvesWatchSet(adds, drops, watchSet)
 
-	if err := insertTradeTransaction(ctx, tx, txnID, leagueID, t, isMarkisLeague, involvesWatchSet, raw); err != nil {
+	if err := insertTradeTransaction(ctx, tx, txnID, leagueID, t, isOwnerLeague, involvesWatchSet, raw); err != nil {
 		return err
 	}
 
@@ -320,7 +320,7 @@ func watchedTradePlayers(adds, drops map[string]any, watchSet map[string]bool) [
 }
 
 // tradeInvolvesWatchSet reports whether any added or dropped player is in
-// the watch set (players on Markis's rosters).
+// the watch set (players on the owner's rosters).
 func tradeInvolvesWatchSet(adds, drops map[string]any, watchSet map[string]bool) bool {
 	for pid := range adds {
 		if watchSet[pid] {
@@ -343,13 +343,13 @@ func insertTradeTransaction(
 	tx tradeTx,
 	txnID, leagueID string,
 	t *sleeper.Transaction,
-	isMarkisLeague, involvesWatchSet bool,
+	isOwnerLeague, involvesWatchSet bool,
 	raw []byte,
 ) error {
 	_, err := tx.Exec(ctx, `
 		INSERT INTO leaguemate_transaction (transaction_id, league_id, type, status, creator,
 			week, roster_ids, consenter_ids, created_at, status_updated_at,
-			is_markis_league, involves_watch_set, raw, last_synced_at)
+			is_owner_league, involves_watch_set, raw, last_synced_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now())
 		ON CONFLICT (transaction_id) DO UPDATE SET
 			involves_watch_set = EXCLUDED.involves_watch_set,
@@ -358,7 +358,7 @@ func insertTradeTransaction(
 		nilIfEmpty(string(t.Creator)), int(t.Leg),
 		[]int(t.RosterIDs), []int(t.ConsenterIDs),
 		(*time.Time)(t.Created), (*time.Time)(t.StatusUpdated),
-		isMarkisLeague, involvesWatchSet, raw)
+		isOwnerLeague, involvesWatchSet, raw)
 	if err != nil {
 		return fmt.Errorf("upsert trade transaction %s: %w", txnID, err)
 	}
@@ -450,8 +450,8 @@ func insertPickTradeAssets(ctx context.Context, tx tradeTx, txnID, leagueID stri
 	return nil
 }
 
-// loadWatchSet returns the set of Sleeper player IDs currently on Markis's
-// own rosters across Markis's leagues. A league that was renewed for a new
+// loadWatchSet returns the set of Sleeper player IDs currently on the owner's
+// own rosters across the owner's leagues. A league that was renewed for a new
 // season keeps its old row and final rosters, so replaced leagues are left out.
 func (s *LeaguemateTradesSyncer) loadWatchSet(ctx context.Context) (map[string]bool, error) {
 	rows, err := s.pool.Query(ctx, `
@@ -459,7 +459,7 @@ func (s *LeaguemateTradesSyncer) loadWatchSet(ctx context.Context) (map[string]b
 		FROM leaguemate_roster_player lrp
 		JOIN league l ON l.league_id = lrp.league_id
 		JOIN league_manager m ON m.league_id = lrp.league_id AND m.roster_id = lrp.roster_id
-		WHERE l.is_markis_league AND m.is_markis AND lrp.sleeper_player_id IS NOT NULL
+		WHERE l.is_owner_league AND m.is_owner AND lrp.sleeper_player_id IS NOT NULL
 			AND NOT EXISTS (SELECT 1 FROM league renewed WHERE renewed.previous_league_id = l.league_id)
 	`)
 	if err != nil {

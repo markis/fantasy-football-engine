@@ -10,7 +10,6 @@ import (
 
 	"ff-engine/internal/db"
 	"ff-engine/internal/llm"
-	"ff-engine/internal/models"
 	"ff-engine/internal/util"
 )
 
@@ -30,10 +29,9 @@ type LeaguemateAssessor struct {
 // America/New_York for ISO week boundaries (matching the scheduler timezone).
 func NewLeaguemateAssessor(pool *db.Pool, llmClient *llm.Client) *LeaguemateAssessor {
 	return &LeaguemateAssessor{
-		pool:   pool,
-		llm:    llmClient,
-		loc:    defaultAssessorLocation(),
-		userID: models.MarkisUserID,
+		pool: pool,
+		llm:  llmClient,
+		loc:  defaultAssessorLocation(),
 	}
 }
 
@@ -109,7 +107,7 @@ func (a *LeaguemateAssessor) Assess(ctx context.Context, batch int) (*AssessResu
 		SELECT DISTINCT lm.user_id
 		FROM league_manager lm
 		JOIN league l ON l.league_id = lm.league_id
-		WHERE l.is_markis_league AND lm.user_id != $1
+		WHERE l.is_owner_league AND lm.user_id != $1
 		AND NOT EXISTS (SELECT 1 FROM league renewed WHERE renewed.previous_league_id = l.league_id)
 		AND NOT EXISTS (
 			SELECT 1 FROM leaguemate_signal ls

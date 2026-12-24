@@ -45,6 +45,7 @@ services:
           create_host_path: false
     environment:
       FF_PG_PASSWORD: ${FF_PG_PASSWORD:?set it in .env}
+      SLEEPER_USER_ID: ${SLEEPER_USER_ID:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
       FF_MCP_AUTH_TOKEN: ${FF_MCP_AUTH_TOKEN:-}
       FF_SECRETS_DIR: /run/secrets

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"ff-engine/internal/llm"
-	"ff-engine/internal/models"
 )
 
 // dossierModel answers every chat request with status and answer, and stores
@@ -62,7 +61,9 @@ func TestLeaguemateDossier_StoresSignalsAndDossier(t *testing.T) {
 	var prompt string
 	model := dossierModel(t, http.StatusOK, " Buys picks. Offer youth. ", &prompt)
 
-	result, err := NewLeaguemateAssessor(pool, model).Assess(t.Context(), 0)
+	assessor := NewLeaguemateAssessor(pool, model)
+	assessor.SetUserID(testOwnerID)
+	result, err := assessor.Assess(t.Context(), 0)
 	if err != nil || *result != (AssessResult{Assessed: 1, Status: "ok"}) {
 		t.Fatalf("Assess() = %+v, %v", result, err)
 	}
@@ -72,7 +73,7 @@ func TestLeaguemateDossier_StoresSignalsAndDossier(t *testing.T) {
 	if prompt != want {
 		t.Errorf("prompt = %q, want %q", prompt, want)
 	}
-	pg.wantOne(t, "SELECT DISTINCT lm.user_id", "lm.user_id != '"+models.MarkisUserID+"'", "LIMIT '12'")
+	pg.wantOne(t, "SELECT DISTINCT lm.user_id", "lm.user_id != '"+testOwnerID+"'", "LIMIT '12'")
 	pg.wantOne(t, "INSERT INTO leaguemate_signal", "'manager-1'", "'4' , '0.75' , '75'",
 		"'9' , '2' , '5' , '3' , '-1' , 'Buys picks. Offer youth.'")
 }

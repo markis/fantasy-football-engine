@@ -3,10 +3,10 @@ package mcp
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
-	"ff-engine/internal/models"
 	"ff-engine/internal/query"
 	"ff-engine/internal/sleeper"
 )
@@ -33,13 +33,21 @@ func TestSetDefaultUserID(t *testing.T) {
 	defer sleeperAPI.Close()
 
 	s := New(":0", query.New(nil, nil, sleeper.New(sleeperAPI.URL)))
-	if got := evaluateRosterDefaultUser(t, s); got != models.MarkisUserID {
-		t.Fatalf("default user_id = %v, want the built-in owner", got)
+	if got := evaluateRosterDefaultUser(t, s); got != nil {
+		t.Fatalf("default user_id = %v, want nil before SetDefaultUserID", got)
+	}
+	req, _ := s.tools["evaluate_roster"].InputSchema[schemaRequired].([]string)
+	if !slices.Contains(req, paramUserID) {
+		t.Fatalf("required = %v, want %s required when no default user is configured", req, paramUserID)
 	}
 
 	s.SetDefaultUserID("42")
 	if got := evaluateRosterDefaultUser(t, s); got != "42" {
 		t.Errorf("schema default user_id = %v, want 42", got)
+	}
+	req, _ = s.tools["evaluate_roster"].InputSchema[schemaRequired].([]string)
+	if slices.Contains(req, paramUserID) {
+		t.Errorf("required = %v, want %s optional once a default user is configured", req, paramUserID)
 	}
 	resp := postMCP(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call",`+
 		`"params":{"name":"evaluate_roster","arguments":{"league_id":"7"}}}`)

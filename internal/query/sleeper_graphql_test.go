@@ -170,16 +170,16 @@ func TestCreateLeagueTransactionUsesOwnRoster(t *testing.T) {
 	fake := newFakeGraphQL(t, "tok", func(query string) string {
 		switch {
 		case strings.Contains(query, "me { user_id }"):
-			return `{"data":{"me":{"user_id":"558115100726579200"}}}`
+			return `{"data":{"me":{"user_id":"100"}}}`
 		case strings.Contains(query, "league_rosters"):
-			return `{"data":{"rosters":[{"roster_id":1,"owner_id":"2"},{"roster_id":4,"owner_id":"558115100726579200"}]}}`
+			return `{"data":{"rosters":[{"roster_id":1,"owner_id":"2"},{"roster_id":4,"owner_id":"100"}]}}`
 		default:
 			return `{"data":{"transaction":{"transaction_id":"987","status":"complete","adds":{"12502":4}}}}`
 		}
 	})
 	svc := &Service{gql: fake.client}
 	txn, err := svc.CreateLeagueTransaction(context.Background(), &TransactionRequest{
-		LeagueID: "1312051514470055936",
+		LeagueID: "lg-1",
 		Adds:     []string{" 12502 ", "12502", ""},
 		Drops:    []string{"5022"},
 		Confirm:  true,
@@ -198,7 +198,7 @@ func TestCreateLeagueTransactionUsesOwnRoster(t *testing.T) {
 		t.Errorf("last request is not the mutation: %q", calls[2].query)
 	}
 	vars := calls[2].variables
-	if vars["type"] != "free_agent" || vars["league_id"] != "1312051514470055936" {
+	if vars["type"] != "free_agent" || vars["league_id"] != "lg-1" {
 		t.Errorf("variables: got %v", vars)
 	}
 	// Repeats and blanks are dropped; the roster is the account's own.
@@ -214,9 +214,9 @@ func TestCreateLeagueTransactionRejectsForeignRoster(t *testing.T) {
 	fake := newFakeGraphQL(t, "tok", func(query string) string {
 		switch {
 		case strings.Contains(query, "me { user_id }"):
-			return `{"data":{"me":{"user_id":"558115100726579200"}}}`
+			return `{"data":{"me":{"user_id":"100"}}}`
 		case strings.Contains(query, "league_rosters"):
-			return `{"data":{"rosters":[{"roster_id":4,"owner_id":"558115100726579200"},{"roster_id":7,"owner_id":"other"}]}}`
+			return `{"data":{"rosters":[{"roster_id":4,"owner_id":"100"},{"roster_id":7,"owner_id":"other"}]}}`
 		default:
 			t.Errorf("mutation must not be called for foreign roster: %s", query)
 			return `{}`
@@ -239,9 +239,9 @@ func TestCreateLeagueTransactionMatchingOwnRosterAllowed(t *testing.T) {
 	fake := newFakeGraphQL(t, "tok", func(query string) string {
 		switch {
 		case strings.Contains(query, "me { user_id }"):
-			return `{"data":{"me":{"user_id":"558115100726579200"}}}`
+			return `{"data":{"me":{"user_id":"100"}}}`
 		case strings.Contains(query, "league_rosters"):
-			return `{"data":{"rosters":[{"roster_id":4,"owner_id":"558115100726579200"}]}}`
+			return `{"data":{"rosters":[{"roster_id":4,"owner_id":"100"}]}}`
 		default:
 			return `{"data":{"transaction":{"transaction_id":"1","status":"complete"}}}`
 		}
@@ -272,9 +272,9 @@ func TestCreateLeagueTransactionNotConfirmed(t *testing.T) {
 		fake := newFakeGraphQL(t, "tok", func(query string) string {
 			switch {
 			case strings.Contains(query, "me { user_id }"):
-				return `{"data":{"me":{"user_id":"558115100726579200"}}}`
+				return `{"data":{"me":{"user_id":"100"}}}`
 			case strings.Contains(query, "league_rosters"):
-				return `{"data":{"rosters":[{"roster_id":4,"owner_id":"558115100726579200"}]}}`
+				return `{"data":{"rosters":[{"roster_id":4,"owner_id":"100"}]}}`
 			default:
 				return reply
 			}

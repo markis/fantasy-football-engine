@@ -5,7 +5,6 @@ import (
 	"slices"
 	"testing"
 
-	"ff-engine/internal/models"
 	"ff-engine/internal/sleeper"
 )
 
@@ -114,17 +113,17 @@ func TestLeaguemateSnapshotOfRosterWithCoOwnersOnly(t *testing.T) {
 	formattedNil := sleeper.FlexString(nilStr)
 	for name, owner := range map[string]*sleeper.FlexString{"null owner": nil, "formatted nil owner": &formattedNil} {
 		t.Run(name, func(t *testing.T) {
-			managers, _ := buildLeagueSnapshot("m1", models.MarkisUserID, []sleeper.Roster{{
+			managers, _ := buildLeagueSnapshot("m1", testOwnerID, []sleeper.Roster{{
 				RosterID: 4,
 				OwnerID:  owner,
-				CoOwners: sleeper.FlexStringSlice{"u_co", models.MarkisUserID},
+				CoOwners: sleeper.FlexStringSlice{"u_co", testOwnerID},
 				Metadata: map[string]any{"team_name": "Orphans"},
 			}}, nil)
 			want := []leagueManagerRow{
-				{leagueID: "m1", userID: "u_co", rosterID: 4, teamName: "Orphans", coOwner: true, markisRoster: true},
+				{leagueID: "m1", userID: "u_co", rosterID: 4, teamName: "Orphans", coOwner: true, ownerRoster: true},
 				{
-					leagueID: "m1", userID: models.MarkisUserID, rosterID: 4, teamName: "Orphans",
-					coOwner: true, isMarkis: true, markisRoster: true,
+					leagueID: "m1", userID: testOwnerID, rosterID: 4, teamName: "Orphans",
+					coOwner: true, isOwner: true, ownerRoster: true,
 				},
 			}
 			if !slices.Equal(managers, want) {

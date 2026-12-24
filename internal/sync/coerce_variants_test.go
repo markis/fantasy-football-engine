@@ -18,7 +18,7 @@ func TestFormatIDNumberTypes(t *testing.T) {
 		{int64(math.MaxInt64), "9223372036854775807"},
 		{uint(7), "7"},
 		{uint64(math.MaxUint64), "18446744073709551615"},
-		{json.Number("1312178509908545536"), "1312178509908545536"},
+		{json.Number("1000000000000000001"), "1000000000000000001"},
 		{float64(1e19), "10000000000000000000"}, // too large for int64, still no exponent
 		{0.25, "0.25"},
 		{math.NaN(), ""},

@@ -45,9 +45,9 @@ Migrations are embedded in **`internal/db/migrations/`** (via `go:embed`, run by
 
 ## Config & secrets
 
-`config.yaml` is gitignored (contains secrets); copy from `config.example.yaml`. Secrets are files under `FF_SECRETS_DIR` (see `compose.yml`), named by the `apiKeySecret`/`tokenSecret` options. The LLM key resolves in order: `llm.apiKey` → `LLM_API_KEY` env var → file; the Sleeper token: `sleeper.token` → file; the FantasyPros key only from its file. The database password comes from `${FF_PG_PASSWORD}` in `database.dsn`. Local compose needs `FF_PG_PASSWORD` in `.env`, and `./secrets/llm-api-key` and `./secrets/fantasypros-api` to exist (they can be empty).
+`config.yaml` is gitignored (contains secrets); copy from `config.example.yaml`. Secrets are files under `FF_SECRETS_DIR` (see `compose.yml`), named by the `apiKeySecret`/`tokenSecret` options. The LLM key resolves in order: `llm.apiKey` → `LLM_API_KEY` env var → file; the Sleeper token: `sleeper.token` → file; the FantasyPros key only from its file. The database password comes from `${FF_PG_PASSWORD}` in `database.dsn`. Local compose needs `FF_PG_PASSWORD` (and `SLEEPER_USER_ID` if `sleeper.userId` is not set in `config.yaml`) in `.env`, and `./secrets/llm-api-key` and `./secrets/fantasypros-api` to exist (they can be empty).
 
-The Sleeper account and leagues come from `sleeper.userId` and `sleeper.leagues`; the defaults are the constants in `internal/models`. Read them from the config instead of adding ids to the code.
+The Sleeper account and leagues come from `sleeper.userId` (required, or `SLEEPER_USER_ID` env var; supports `${VAR}` expansion) and `sleeper.leagues` (empty by default). Read them from the config instead of adding ids to the code.
 
 ## Conventions
 

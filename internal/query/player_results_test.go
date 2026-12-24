@@ -6,12 +6,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+
+	"ff-engine/internal/models"
 )
 
-// Leagues of models.LeagueFormats, which decides where their values come from.
 const (
-	playerTestLeague12TeamSF = "1312183009700499456" // FantasyCalc market 2
-	playerTestLeagueRedraft  = "1343410990741479425" // no FantasyCalc market
+	playerTestLeague12TeamSF = "lg-sf"      // FantasyCalc market 2
+	playerTestLeagueRedraft  = "lg-redraft" // no FantasyCalc market
 )
 
 func TestSearchPlayersResults(t *testing.T) {
@@ -170,6 +171,10 @@ func TestLeagueFormatSelectsValueSource(t *testing.T) {
 	const fantasyCalc, dynastyDaddy = "r.source = 'FantasyCalc' AND r.market = '2'", "r.source = 'Dynasty Daddy' AND r.market = '14'"
 	const superflexColumn = "r.sf_trade_value"
 	db := newStagedDB(t, `[{"roster_id":1,"owner_id":"me","players":["1"]}]`, stagedReply{"player_ranking r", fakeResult{}})
+	db.svc.SetLeagueFormats(map[string]models.LeagueFormat{
+		playerTestLeague12TeamSF: {Market: new(2), NumQbs: 2, Type: models.LeagueTypeDynasty},
+		playerTestLeagueRedraft:  {NumQbs: 2, Type: models.LeagueTypeRedraft},
+	})
 	for _, tt := range []struct {
 		name, leagueID string
 		superflex      bool

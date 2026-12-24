@@ -387,6 +387,7 @@ func insertParams(sql string, schema map[string]uint32) ([]uint32, []string, str
 var (
 	createTable = regexp.MustCompile(`(?s)CREATE TABLE IF NOT EXISTS (\w+) \((.*?)\n\);`)
 	columnDecl  = regexp.MustCompile(`(?m)^\s+(\w+)\s+(\w+(?:\[\])?)`)
+	renameCol   = regexp.MustCompile(`ALTER TABLE (\w+)\s+RENAME COLUMN (\w+)\s+TO (\w+);`)
 	wireOIDs    = map[string]uint32{
 		"uuid": pgtype.UUIDOID, "text": pgtype.TextOID, "text[]": pgtype.TextArrayOID,
 		"int": pgtype.Int4OID, "integer": pgtype.Int4OID, "int[]": pgtype.Int4ArrayOID,
@@ -414,6 +415,13 @@ func migrationColumnTypes(t *testing.T) map[string]uint32 {
 				if oid, known := wireOIDs[strings.ToLower(column[2])]; known {
 					types[table[1]+"."+column[1]] = oid
 				}
+			}
+		}
+		for _, rename := range renameCol.FindAllStringSubmatch(string(raw), -1) {
+			oldKey := rename[1] + "." + rename[2]
+			if oid, ok := types[oldKey]; ok {
+				types[rename[1]+"."+rename[3]] = oid
+				delete(types, oldKey)
 			}
 		}
 	}

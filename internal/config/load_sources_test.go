@@ -22,6 +22,7 @@ func loadSourcesConfig(t *testing.T, content string, secrets map[string]string) 
 	t.Setenv("FF_SECRETS_DIR", secretsRoot)
 	t.Setenv("FF_MCP_AUTH_TOKEN", "")
 	t.Setenv("LLM_API_KEY", "")
+	t.Setenv("SLEEPER_USER_ID", "42")
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)

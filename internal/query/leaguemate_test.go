@@ -26,7 +26,7 @@ func TestBuildTradeValueOutTwoTeamAndDrops(t *testing.T) {
 	// for Player P2 + 2026 R1. Both also drop players to waivers (toR == nil).
 	trades := []tradeRow{{
 		txnID: "tx1", lName: "Dynasty Alpha", leagueID: "lg1",
-		isMarkis: true, createdAt: &ts, fromR: new(1), toR: new(2),
+		isOwner: true, createdAt: &ts, fromR: new(1), toR: new(2),
 	}}
 	byTxn := map[string][]tradeAsset{
 		"tx1": {

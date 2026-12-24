@@ -164,6 +164,7 @@ func writeDaemonConfig(t *testing.T, yaml string) string {
 	t.Helper()
 	t.Setenv("FF_SECRETS_DIR", t.TempDir())
 	t.Setenv("LLM_API_KEY", "")
+	t.Setenv("SLEEPER_USER_ID", "42")
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)

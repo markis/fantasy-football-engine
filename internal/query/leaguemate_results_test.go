@@ -32,8 +32,8 @@ func TestLeaguemateOverlapResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertSameJSON(t, "LeaguemateOverlap", got, map[string]any{
-		"player":      map[string]any{"player_id": "4984", "name": "Josh Allen", "position": "QB", "team": "BUF"},
-		"markis_owns": true,
+		"player":     map[string]any{"player_id": "4984", "name": "Josh Allen", "position": "QB", "team": "BUF"},
+		"owner_owns": true,
 		"owners": []map[string]any{
 			{
 				"user_id": "u1", "username": "bob", "display_name": "Bob", "in_my_leagues": true,
@@ -45,11 +45,11 @@ func TestLeaguemateOverlapResults(t *testing.T) {
 			},
 		},
 	})
-	db.assertLastStatement(t, []string{"r.sleeper_player_id = '4984'", "AND NOT m.is_markis"}, nil)
+	db.assertLastStatement(t, []string{"r.sleeper_player_id = '4984'", "AND NOT m.is_owner"}, nil)
 	if _, err := db.svc.LeaguemateOverlap(t.Context(), "4984", true); err != nil {
 		t.Fatal(err)
 	}
-	db.assertLastStatement(t, nil, []string{"AND NOT m.is_markis"})
+	db.assertLastStatement(t, nil, []string{"AND NOT m.is_owner"})
 }
 
 // A player who is missing from the player table can still be on rosters.
@@ -64,9 +64,9 @@ func TestLeaguemateOverlapUnknownPlayerWithoutOwners(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertSameJSON(t, "LeaguemateOverlap", got, map[string]any{
-		"player":      map[string]any{"player_id": "0", "name": nil, "position": nil, "team": nil},
-		"markis_owns": false,
-		"owners":      []any{},
+		"player":     map[string]any{"player_id": "0", "name": nil, "position": nil, "team": nil},
+		"owner_owns": false,
+		"owners":     []any{},
 	})
 }
 
@@ -110,12 +110,12 @@ func TestManagerProfileResults(t *testing.T) {
 		"username": "bob", "display_name": "Bob", "user_id": "u1",
 		"leagues": []map[string]any{
 			{
-				"name": "Dynasty", "league_id": "lg1", "is_markis_league": true, "status": "in_season",
+				"name": "Dynasty", "league_id": "lg1", "is_owner_league": true, "status": "in_season",
 				"has_superflex": false, "is_best_ball": true, "team_name": "Bob's Team",
 				"wins": 8, "losses": 5, "ties": 1, "roster_id": 4,
 			},
 			{
-				"name": "", "league_id": "lg2", "is_markis_league": nil, "status": "",
+				"name": "", "league_id": "lg2", "is_owner_league": nil, "status": "",
 				"has_superflex": nil, "is_best_ball": nil, "team_name": "",
 				"wins": nil, "losses": nil, "ties": nil, "roster_id": nil,
 			},
@@ -228,13 +228,13 @@ func TestPlayerTradeValueResults(t *testing.T) {
 	}
 	assertSameJSON(t, "PlayerTradeValue", got, []map[string]any{
 		{
-			"league": "Dynasty", "is_markis_league": true, "traded_at": "2026-10-12T15:00:00Z",
+			"league": "Dynasty", "is_owner_league": true, "traded_at": "2026-10-12T15:00:00Z",
 			"from_manager": "Alice", "to_manager": "bob",
 			"traded_for":    []map[string]any{{"type": "player", "player_id": "P2", "name": "Return", "position": "RB", "team": "DET"}},
 			"packaged_with": []map[string]any{{"type": "pick", "desc": "2027 R2", "season": "2027", "round": 2}},
 		},
 		{
-			"league": "Other", "is_markis_league": false, "traded_at": "",
+			"league": "Other", "is_owner_league": false, "traded_at": "",
 			"from_manager": "dave", "to_manager": "Carol",
 			"traded_for": []map[string]any{{"type": "pick", "desc": "2028 R1", "season": "2028", "round": 1}},
 		},

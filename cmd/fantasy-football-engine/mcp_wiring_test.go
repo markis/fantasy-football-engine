@@ -114,6 +114,7 @@ func startWiringDaemon(t *testing.T, serverConfig string) string {
 	addr := unusedWiringAddr(t)
 	path := filepath.Join(dir, "config.yaml")
 	content := "server:\n  mcpAddr: \"" + addr + "\"" + serverConfig +
+		"sleeper:\n  userId: \"42\"\n" +
 		"database:\n  dsn: \"postgres://u:p@" + startWiringPostgres(t) +
 		"/db?sslmode=disable&default_query_exec_mode=simple_protocol\"\n"
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {

@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"ff-engine/internal/models"
+	"ff-engine/internal/db"
 	"ff-engine/internal/sleeper"
 )
 
@@ -46,19 +46,19 @@ const (
 	batchingGraphOwnLeague = "1001"
 )
 
-// batchingGraphRoutes is one league of Markis with an opponent who is in the leagues
-// 2001 to 2005 as well.
+// batchingGraphRoutes is one league of the owner with an opponent who is in the
+// leagues 2001 to 2005 as well.
 func batchingGraphRoutes() batchingSleeperRoutes {
 	routes := batchingSleeperRoutes{
-		"/user/" + models.MarkisUserID + "/leagues/nfl/" + batchingGraphSeason: `[{"league_id":"1001","name":"Home","season":"2026",
+		"/user/" + testOwnerID + "/leagues/nfl/" + batchingGraphSeason: `[{"league_id":"1001","name":"Home","season":"2026",
 			"total_rosters":12,"roster_positions":["QB","SUPER_FLEX"],"settings":{"type":2,"best_ball":1}}]`,
 		"/league/1001/rosters": `[
-			{"roster_id":1,"owner_id":"` + models.MarkisUserID + `","players":["11","12","13","14"],
+			{"roster_id":1,"owner_id":"` + testOwnerID + `","players":["11","12","13","14"],
 			 "starters":["11"],"taxi":["12"],"reserve":["13"]},
 			{"roster_id":2,"owner_id":"200","players":["21"]},
 			{"roster_id":3,"owner_id":null,"players":[]}]`,
 		"/league/1001/users": `[
-			{"user_id":"` + models.MarkisUserID + `","username":"markis","display_name":"Markis"},
+			{"user_id":"` + testOwnerID + `","username":"owner","display_name":"Owner"},
 			{"user_id":"200","display_name":"Opponent","metadata":{"team_name":"Rivals"}}]`,
 	}
 	leagues := []string{`{"league_id":"1001"}`}
@@ -71,11 +71,17 @@ func batchingGraphRoutes() batchingSleeperRoutes {
 	return routes
 }
 
+func newBatchingSyncer(pool *db.Pool, client *sleeper.Client) *LeaguemateSyncer {
+	s := NewLeaguemateSyncer(pool, client)
+	s.SetUserID(testOwnerID)
+	return s
+}
+
 func TestBatchingLeaguemateSyncStoresGraph(t *testing.T) {
 	client, _ := batchingGraphRoutes().start(t)
 	wire := newBatchingWireDB(t, func(batchingWireStmt) batchingWireReply { return batchingWireReply{} })
 
-	got, err := NewLeaguemateSyncer(wire.pool, client).Sync(context.Background(), 0, batchingGraphSeason)
+	got, err := newBatchingSyncer(wire.pool, client).Sync(context.Background(), 0, batchingGraphSeason)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,15 +106,15 @@ func TestBatchingLeaguemateSyncStoresGraph(t *testing.T) {
 			teams[s.args[1]] = s.args[3]
 		}
 	}
-	if len(teams) != 2 || teams[batchingGraphOpponent] != "Rivals" || teams[models.MarkisUserID] != "" {
-		t.Errorf("managers and team names = %q, want Markis without one and the opponent's Rivals", teams)
+	if len(teams) != 2 || teams[batchingGraphOpponent] != "Rivals" || teams[testOwnerID] != "" {
+		t.Errorf("managers and team names = %q, want owner without one and the opponent's Rivals", teams)
 	}
 }
 
 func TestBatchingLeaguemateSyncMarksOwnAndDiscoveredLeagues(t *testing.T) {
 	client, paths := batchingGraphRoutes().start(t)
 	wire := newBatchingWireDB(t, func(batchingWireStmt) batchingWireReply { return batchingWireReply{} })
-	if _, err := NewLeaguemateSyncer(wire.pool, client).Sync(context.Background(), 0, batchingGraphSeason); err != nil {
+	if _, err := newBatchingSyncer(wire.pool, client).Sync(context.Background(), 0, batchingGraphSeason); err != nil {
 		t.Fatal(err)
 	}
 
@@ -137,7 +143,7 @@ func TestBatchingLeaguemateSyncUsesCurrentSeason(t *testing.T) {
 	routes["/state/nfl"] = `{"season":"2026","week":3,"season_type":"regular"}`
 	client, _ := routes.start(t)
 	wire := newBatchingWireDB(t, func(batchingWireStmt) batchingWireReply { return batchingWireReply{} })
-	if _, err := NewLeaguemateSyncer(wire.pool, client).Sync(context.Background(), 0, ""); err != nil {
+	if _, err := newBatchingSyncer(wire.pool, client).Sync(context.Background(), 0, ""); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(wire.applied("INSERT INTO league (")); n != 4 {
@@ -158,7 +164,7 @@ func TestBatchingLeaguemateSyncSurvivesBadLeagueResponses(t *testing.T) {
 			wire := newBatchingWireDB(t, func(batchingWireStmt) batchingWireReply { return batchingWireReply{} })
 			// Without the own league, there is no leaguemate to go on with.
 			nothingLeft := strings.HasPrefix(path, "/league/1001/")
-			_, err := NewLeaguemateSyncer(wire.pool, client).Sync(context.Background(), 0, batchingGraphSeason)
+			_, err := newBatchingSyncer(wire.pool, client).Sync(context.Background(), 0, batchingGraphSeason)
 			if errors.Is(err, errNothingStored) != nothingLeft || (err != nil) != nothingLeft {
 				t.Fatalf("error = %v, want errNothingStored: %v", err, nothingLeft)
 			}
@@ -181,10 +187,10 @@ func TestBatchingLeaguemateSyncSurvivesBadLeagueResponses(t *testing.T) {
 }
 
 func TestBatchingLeaguemateSyncReportsMissingLeagueList(t *testing.T) {
-	routes := batchingSleeperRoutes{"/user/" + models.MarkisUserID + "/leagues/nfl/" + batchingGraphSeason: `"unexpected"`}
+	routes := batchingSleeperRoutes{"/user/" + testOwnerID + "/leagues/nfl/" + batchingGraphSeason: `"unexpected"`}
 	client, _ := routes.start(t)
 	wire := newBatchingWireDB(t, func(batchingWireStmt) batchingWireReply { return batchingWireReply{} })
-	if got, err := NewLeaguemateSyncer(wire.pool, client).Sync(context.Background(), 0, batchingGraphSeason); err == nil {
+	if got, err := newBatchingSyncer(wire.pool, client).Sync(context.Background(), 0, batchingGraphSeason); err == nil {
 		t.Fatalf("result = %+v without an error although the leagues are unknown", got)
 	}
 }

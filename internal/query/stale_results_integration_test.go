@@ -52,12 +52,12 @@ func TestIntegration_LeaguemateToolsIgnoreRenewedLeagues(t *testing.T) {
 	pool := dbtest.Migrated(t)
 	s := New(pool, nil, nil)
 	dbtest.Exec(t, pool, `
-		INSERT INTO sleeper_user (user_id, username, is_markis) VALUES ('me', 'me', true), ('rival', 'rival', false)`)
+		INSERT INTO sleeper_user (user_id, username, is_owner) VALUES ('me', 'me', true), ('rival', 'rival', false)`)
 	dbtest.Exec(t, pool, `
-		INSERT INTO league (league_id, name, season, previous_league_id, is_markis_league)
+		INSERT INTO league (league_id, name, season, previous_league_id, is_owner_league)
 		VALUES ('old', 'Dynasty', '2025', NULL, true), ('new', 'Dynasty', '2026', 'old', true)`)
 	dbtest.Exec(t, pool, `
-		INSERT INTO league_manager (league_id, user_id, roster_id, is_markis, wins, losses, ties)
+		INSERT INTO league_manager (league_id, user_id, roster_id, is_owner, wins, losses, ties)
 		VALUES ('old', 'me', 1, true, 9, 5, 0), ('new', 'me', 1, true, 0, 1, 0),
 		       ('old', 'rival', 2, false, 2, 12, 0), ('new', 'rival', 2, false, 1, 0, 0)`)
 	// "traded" went from me to the rival after last season.
@@ -69,8 +69,8 @@ func TestIntegration_LeaguemateToolsIgnoreRenewedLeagues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if overlap["markis_owns"] != false {
-		t.Errorf("markis_owns = %v for a player traded away, want false", overlap["markis_owns"])
+	if overlap["owner_owns"] != false {
+		t.Errorf("owner_owns = %v for a player traded away, want false", overlap["owner_owns"])
 	}
 	owners, _ := overlap["owners"].([]map[string]any)
 	if got := values(owners, "username"); !slices.Equal(got, []string{"rival"}) {
