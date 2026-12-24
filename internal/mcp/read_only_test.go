@@ -33,7 +33,7 @@ func listedToolNames(t *testing.T, s *Server) []string {
 }
 
 func TestReadOnly_HidesOnlyTheToolsThatChangeSomething(t *testing.T) {
-	s := newTestServer(t)
+	s := New(":0", nil)
 	want := slices.DeleteFunc(listedToolNames(t, s), func(name string) bool {
 		return name == "sleeper_create_transaction"
 	})
@@ -97,6 +97,19 @@ func TestRegisteredToolsDeclareReadOnlyHint(t *testing.T) {
 		want := name != "sleeper_create_transaction"
 		if got, has := ann[readOnlyHint].(bool); !has || got != want {
 			t.Errorf("%s: annotations.%s = %v (present=%v), want %v", name, readOnlyHint, ann[readOnlyHint], has, want)
+		}
+	}
+}
+
+func TestReadOnly_HidesToolsThatDoNotSayWhatTheyAre(t *testing.T) {
+	s := New(":0", nil)
+	s.registerTool(Tool{Name: "before"})
+	s.SetReadOnly()
+	s.registerTool(Tool{Name: "after"})
+
+	for _, name := range listedToolNames(t, s) {
+		if name == "before" || name == "after" {
+			t.Errorf("tool %q has no readOnlyHint but is listed", name)
 		}
 	}
 }

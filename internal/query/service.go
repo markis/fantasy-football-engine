@@ -137,7 +137,7 @@ func buildSearchNewsQuery(v pgvector.Vector, limit int, days *int, relevantOnly,
 		FROM nearest_chunks nc
 		JOIN news_item ni ON ni.id = nc.news_item_id
 		JOIN source s ON s.id = ni.source_id
-		WHERE COALESCE(ni.quality_score, 0) >= 0`)
+		WHERE COALESCE(ni.is_news, true) AND COALESCE(ni.quality_score, 0) >= 0`)
 
 	if days != nil {
 		d := max(*days, 0)
@@ -350,16 +350,27 @@ func (s *Service) embedQuery(ctx context.Context, query string) (pgvector.Vector
 
 // GetRecentNews returns the latest N news items.
 func (s *Service) GetRecentNews(ctx context.Context, limit int, relevantOnly bool) ([]map[string]any, error) {
+	return s.recentNews(ctx, limit, 0, relevantOnly)
+}
+
+// recentNews is GetRecentNews for the last hours only, or for all time if hours
+// is 0.
+func (s *Service) recentNews(ctx context.Context, limit, hours int, relevantOnly bool) ([]map[string]any, error) {
 	limit = rowLimit(limit, 10)
 	sql := `SELECT ni.id, ni.title, ni.url, ni.published_at, ni.news_story,
 		       s.name AS source_name, COALESCE(ni.is_relevant, false)
 		FROM news_item ni JOIN source s ON s.id = ni.source_id`
 	sql += " WHERE ni.is_news = true AND COALESCE(ni.quality_score, 0) >= 0"
+	args := []any{limit}
+	if hours > 0 {
+		args = append(args, hours)
+		sql += " AND ni.published_at >= now() - make_interval(hours => $2)"
+	}
 	if relevantOnly {
 		sql += " AND ni.is_relevant = true"
 	}
 	sql += " ORDER BY ni.published_at DESC NULLS LAST LIMIT $1"
-	rows, err := s.pool.Query(ctx, sql, limit)
+	rows, err := s.pool.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query recent news: %w", err)
 	}
@@ -619,7 +630,7 @@ func (s *Service) GetStudyMaterial(ctx context.Context, hours int) (map[string]a
 	if err != nil {
 		return nil, err
 	}
-	recentNews, err := s.GetRecentNews(ctx, 20, true)
+	recentNews, err := s.recentNews(ctx, 20, hours, true)
 	if err != nil {
 		return nil, err
 	}

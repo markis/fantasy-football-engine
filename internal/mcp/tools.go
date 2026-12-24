@@ -68,4 +68,5 @@ const (
 
 	descPosition        = "Sleeper position code, e.g. QB, RB, WR, TE, K or DEF"
 	descLeagueSuperflex = "Whether the league can start two quarterbacks. Omit it to use the league's own format; without a league it is false"
+	descTradeSuperflex  = descLeagueSuperflex + ". Ignored for a league with a configured FantasyCalc market, which decides the format"
 )

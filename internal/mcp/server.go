@@ -52,10 +52,11 @@ type Tool struct {
 	Handler     func(ctx context.Context, args map[string]any) (any, error)
 }
 
-// changesState reports whether the tool is annotated as not read-only.
-func (t *Tool) changesState() bool {
+// readOnly reports whether the tool is annotated as read-only. One that does not
+// say is taken to change something.
+func (t *Tool) readOnly() bool {
 	readOnly, ok := t.Annotations[readOnlyHint].(bool)
-	return ok && !readOnly
+	return ok && readOnly
 }
 
 // New creates a new MCP server.
@@ -114,13 +115,13 @@ func (s *Server) SetAllowedOrigins(origins []string) {
 	s.mu.Unlock()
 }
 
-// SetReadOnly removes every tool that is annotated as changing something, so
-// that it is neither listed nor callable.
+// SetReadOnly removes every tool that is not annotated as read-only, so that it
+// is neither listed nor callable.
 func (s *Server) SetReadOnly() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.readOnly = true
-	maps.DeleteFunc(s.tools, func(_ string, tool Tool) bool { return tool.changesState() })
+	maps.DeleteFunc(s.tools, func(_ string, tool Tool) bool { return !tool.readOnly() })
 }
 
 // registerTools registers all MCP tools.
@@ -136,7 +137,7 @@ func (s *Server) registerTools() {
 func (s *Server) registerTool(tool Tool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.readOnly && tool.changesState() {
+	if s.readOnly && !tool.readOnly() {
 		return
 	}
 	s.tools[tool.Name] = tool
