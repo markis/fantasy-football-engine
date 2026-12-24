@@ -2,10 +2,8 @@ package pipeline
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -16,14 +14,11 @@ import (
 
 	"ff-engine/internal/config"
 	"ff-engine/internal/db"
+	"ff-engine/internal/fantasypros"
 	"ff-engine/internal/telemetry"
 )
 
 var errFPNewsHTTP = errors.New("FP news HTTP error")
-
-// maxErrorBodyBytes caps how much of a non-200 response body is read for
-// the error message — error paths must not become unbounded allocations.
-const maxErrorBodyBytes = 64 << 10 // 64 KiB
 
 // maxFPNewsResponseBytes caps how much of a 200 OK FantasyPros news JSON
 // response body is decoded into memory. It is a var so tests can lower it.
@@ -60,41 +55,17 @@ type FPNewsResult struct {
 func (f *FPNewsFetcher) Fetch(ctx context.Context) (*FPNewsResult, error) {
 	result := &FPNewsResult{Status: "ok"}
 
-	apiKey, err := config.ReadSecret(f.cfg.FantasyPros.APIKeySecret)
-	if err != nil {
-		return nil, fmt.Errorf("get FP API key: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fpNewsURL, http.NoBody)
-	if err != nil {
-		return nil, fmt.Errorf("build FP news request: %w", err)
-	}
-	req.Header.Set("X-Api-Key", apiKey)
-	req.Header.Set("Accept", "application/json")
-	q := req.URL.Query()
-	q.Add("limit", "500")
-	req.URL.RawQuery = q.Encode()
-
-	resp, err := f.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("FP news request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
-		if readErr != nil {
-			return nil, fmt.Errorf("%w (%d): read body failed: %w", errFPNewsHTTP, resp.StatusCode, readErr)
-		}
-		return nil, fmt.Errorf("%w (%d): %s", errFPNewsHTTP, resp.StatusCode, string(body))
-	}
-
 	var apiResp struct {
-		Injuries []map[string]any `json:"injuries"`
-		News     []map[string]any `json:"news"`
+		News []map[string]any `json:"news"`
 	}
-	if decodeErr := json.NewDecoder(io.LimitReader(resp.Body, maxFPNewsResponseBytes)).Decode(&apiResp); decodeErr != nil {
-		return nil, fmt.Errorf("decode FP news: %w", decodeErr)
+	if err := fantasypros.GetJSON(ctx, f.client, &fantasypros.Request{
+		URL:          fpNewsURL,
+		APIKeySecret: f.cfg.FantasyPros.APIKeySecret,
+		MaxBytes:     maxFPNewsResponseBytes,
+		HTTPErr:      errFPNewsHTTP,
+		Name:         "FP news",
+	}, &apiResp); err != nil {
+		return nil, err
 	}
 
 	// Ensure source exists

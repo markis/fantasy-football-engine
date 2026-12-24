@@ -13,6 +13,7 @@ import (
 
 	"ff-engine/internal/config"
 	"ff-engine/internal/db"
+	"ff-engine/internal/fantasypros"
 	"ff-engine/internal/telemetry"
 )
 
@@ -95,8 +96,13 @@ func (s *FPInjuriesSyncer) fetchFPInjuriesData(ctx context.Context) ([]map[strin
 	var apiResp struct {
 		Injuries []map[string]any `json:"injuries"`
 	}
-	if err := fetchFPJSON(ctx, s.client, s.cfg, fpInjuriesURL, errFPInjuriesHTTP,
-		"FP injuries request", "decode FP injuries", &apiResp); err != nil {
+	if err := fantasypros.GetJSON(ctx, s.client, &fantasypros.Request{
+		URL:          fpInjuriesURL,
+		APIKeySecret: s.cfg.FantasyPros.APIKeySecret,
+		MaxBytes:     maxSyncResponseBytes,
+		HTTPErr:      errFPInjuriesHTTP,
+		Name:         "FP injuries",
+	}, &apiResp); err != nil {
 		return nil, err
 	}
 	return apiResp.Injuries, nil

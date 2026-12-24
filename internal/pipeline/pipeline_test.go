@@ -26,6 +26,14 @@ import (
 
 // --- simhash ---
 
+// Fingerprints are stored and compared with new ones, so they must not change.
+func TestSimhashCompute_StableFingerprint(t *testing.T) {
+	const html = "<p>Josh Allen&nbsp;(knee)\u00a0is <b>OUT</b>\n for  Week 5.</p>"
+	if got := SimhashCompute(html); got != -4536811874811147088 {
+		t.Errorf("SimhashCompute() = %d, want the fingerprint stored so far", got)
+	}
+}
+
 func TestSimhashCompute(t *testing.T) {
 	if got := SimhashCompute(""); got != 0 {
 		t.Fatalf("empty text must hash to 0, got %d", got)
@@ -210,16 +218,6 @@ func TestNormalizeFeedItem_ContentHashFollowsText(t *testing.T) {
 	imageOnly := normalizeFeedItem(feedItem("https://example.com/x", "T", `<img src="a.png">`, "", nil))
 	if imageOnly.cHash == "" {
 		t.Fatal("an item without text must still get a content hash")
-	}
-}
-
-func TestStripHTML(t *testing.T) {
-	// Tags collapse to spaces, so punctuation separates from words.
-	if got := stripHTML("<p>Hello <b>world</b>!</p>"); got != "Hello world !" {
-		t.Fatalf("stripHTML: %q", got)
-	}
-	if got := stripHTML("  a\t\tb  "); got != "a b" {
-		t.Fatalf("whitespace collapse: %q", got)
 	}
 }
 

@@ -50,7 +50,7 @@ func TestLoad_MissingFileNamesPath(t *testing.T) {
 func TestLoad_RejectsMalformedConfig(t *testing.T) {
 	for name, body := range map[string]string{
 		"syntax error": "server: [unclosed\n",
-		"wrong type":   "embeddings:\n  dimensions: many\n",
+		"wrong type":   "embeddings:\n  batchSize: many\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg, err := loadConfigYAML(t, t.TempDir(), body)

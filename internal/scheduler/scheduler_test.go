@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -104,19 +105,45 @@ func TestRunJob_SkipsDuplicateRun(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var runs atomic.Int32
+	started := make(chan struct{}, 2)
 	block := make(chan struct{})
 	s.RegisterStep("slow.step", func(_ context.Context, _ config.JobConfig) error {
+		runs.Add(1)
+		started <- struct{}{}
 		<-block
 		return nil
 	})
 
 	job := &config.JobConfig{Name: "dupe-job", Step: "slow.step"}
+	run := func() { s.runJob(context.Background(), job, s.steps["slow.step"]) }
 	var first sync.WaitGroup
-	first.Go(func() { s.runJob(context.Background(), job, s.steps["slow.step"]) })
-	time.Sleep(50 * time.Millisecond)
-	s.runJob(context.Background(), job, s.steps["slow.step"])
+	first.Go(run)
+	<-started
+
+	// Skipping returns at once; a second run would block until the test times out.
+	skipped := make(chan struct{})
+	go func() {
+		defer close(skipped)
+		run()
+	}()
+	select {
+	case <-skipped:
+	case <-started:
+		t.Error("the job ran a second time while the first run was in progress")
+	}
 	close(block)
 	first.Wait()
+	<-skipped
+	if t.Failed() {
+		return
+	}
+
+	// The job can run again once the first run is over.
+	run()
+	if got := runs.Load(); got != 2 {
+		t.Errorf("step ran %d times, want 2: one run, one skipped, one after it", got)
+	}
 }
 
 func TestStop_CancelsInFlightTriggerStepAndWaits(t *testing.T) {
@@ -288,6 +315,29 @@ func TestTriggerStep_ConcurrentWithStop(t *testing.T) {
 
 var errTestStep = errors.New("step failed")
 
+// recordedStatuses returns the status of each job run counted in ff.jobs.total.
+func recordedStatuses(t *testing.T, reader *metric.ManualReader) []string {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &rm); err != nil {
+		t.Fatal(err)
+	}
+	var statuses []string
+	for _, scope := range rm.ScopeMetrics {
+		for _, m := range scope.Metrics {
+			sum, ok := m.Data.(metricdata.Sum[int64])
+			if m.Name != "ff.jobs.total" || !ok {
+				continue
+			}
+			for _, point := range sum.DataPoints {
+				status, _ := point.Attributes.Value("status")
+				statuses = append(statuses, status.AsString())
+			}
+		}
+	}
+	return statuses
+}
+
 // TestRunJob_RecordsStatus checks that a job cut short by Stop is told apart
 // from one that finished and from one that failed by itself, whether or not
 // its step reports the cancellation.
@@ -318,6 +368,11 @@ func TestRunJob_RecordsStatus(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			reader := metric.NewManualReader()
+			mp := metric.NewMeterProvider(metric.WithReader(reader))
+			otel.SetMeterProvider(mp)
+			once = sync.Once{} // bind the package's instruments to this test's provider
+			defer mp.Shutdown(context.Background())
 			started := make(chan struct{})
 			finished := make(chan struct{})
 			job := &config.JobConfig{Name: "job", Step: "step"}
@@ -333,8 +388,8 @@ func TestRunJob_RecordsStatus(t *testing.T) {
 				s.Stop()
 			}
 			<-finished
-			if got := s.status["job"].LastStatus; got != tc.want {
-				t.Errorf("status = %q, want %q", got, tc.want)
+			if got := recordedStatuses(t, reader); !slices.Equal(got, []string{tc.want}) {
+				t.Errorf("recorded statuses = %q, want only %q", got, tc.want)
 			}
 		})
 	}

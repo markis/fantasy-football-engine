@@ -6,17 +6,22 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/creasty/defaults"
 	"gopkg.in/yaml.v3"
+
+	"ff-engine/internal/models"
 )
 
 var (
 	errEmptySecretName = errors.New("empty secret name")
 	errEmptySecret     = errors.New("secret file is empty")
 	errSecretEscape    = errors.New("secret name escapes secrets directory")
+	errInvalidUserID   = errors.New("invalid user id")
+	errInvalidLeague   = errors.New("invalid league")
 	errBlankAuthToken  = errors.New("server.mcpAuthToken or FF_MCP_AUTH_TOKEN is set but resolves to a blank token")
 )
 
@@ -48,10 +53,8 @@ type DatabaseConfig struct {
 }
 
 type EmbeddingsConfig struct {
-	Provider       string `default:"llama-server"             yaml:"provider"`
 	URL            string `default:"http://llama-server:8080" yaml:"url"`
 	Model          string `default:"nomic-embed-text-v1.5"    yaml:"model"`
-	Dimensions     int    `default:"768"                      yaml:"dimensions"`
 	BatchSize      int    `default:"32"                       yaml:"batchSize"`
 	MaxConcurrency int    `default:"8"                        yaml:"maxConcurrency"`
 }
@@ -72,7 +75,12 @@ type LLMConfig struct {
 type SleeperConfig struct {
 	BaseURL         string `default:"https://api.sleeper.app/v1" yaml:"baseUrl"`
 	RateLimitPerMin int    `default:"1000"                       yaml:"rateLimitPerMin"`
-	Seasons         []int  `default:"[2026]"                     yaml:"seasons"`
+
+	// UserID is the Sleeper account this daemon works for (default
+	// models.MarkisUserID, set by Load), and Leagues are that account's leagues
+	// whose format matters, see LeagueFormats.
+	UserID  string         `yaml:"userId"`
+	Leagues []LeagueConfig `yaml:"leagues"`
 
 	// GraphqlURL is the GraphQL endpoint behind the Sleeper apps. It serves
 	// player stats and scores without a token.
@@ -83,6 +91,70 @@ type SleeperConfig struct {
 	// tools (my leagues, transactions, roster moves) are unavailable.
 	Token       string `yaml:"token"`
 	TokenSecret string `default:"sleeper-token" yaml:"tokenSecret"`
+}
+
+// LeagueConfig describes the format of one of the owner's Sleeper leagues.
+type LeagueConfig struct {
+	ID     string `yaml:"id"`
+	Name   string `yaml:"name"`
+	NumQbs int    `yaml:"numQbs"` // 2 for superflex; only the team assessment uses it, without a market
+	Market *int   `yaml:"market"` // FantasyCalc market; without one, Dynasty Daddy values apply
+	Type   string `yaml:"type"`   // "dynasty" (default) or "redraft", which gets no team assessment
+}
+
+// LeagueFormats returns the formats of the configured leagues by league id. A
+// config without a leagues option gets the built-in leagues, but only for the
+// built-in owner: nobody else has a team in them.
+func (c *SleeperConfig) LeagueFormats() map[string]models.LeagueFormat {
+	if c.Leagues == nil && c.UserID == models.MarkisUserID {
+		return models.LeagueFormats
+	}
+	formats := make(map[string]models.LeagueFormat, len(c.Leagues))
+	for i := range c.Leagues {
+		lg := &c.Leagues[i]
+		formats[lg.ID] = models.LeagueFormat{Name: lg.Name, NumQbs: lg.NumQbs, Market: lg.Market, Type: lg.Type}
+	}
+	return formats
+}
+
+// validateOwner refuses a user id that is blank or cannot be one, such as a
+// username. The daemon would follow the wrong account, or none, without a sign.
+func (c *SleeperConfig) validateOwner() error {
+	if !isSleeperID(c.UserID) {
+		return fmt.Errorf("sleeper.userId: %w: %q is not a number", errInvalidUserID, c.UserID)
+	}
+	return c.validateLeagues()
+}
+
+// isSleeperID reports whether s is a number, as the ids of Sleeper's users and
+// leagues are.
+func isSleeperID(s string) bool {
+	return s != "" && strings.Trim(s, "0123456789") == ""
+}
+
+// validateLeagues refuses a league that would silently get no trade values, or
+// those of another entry.
+func (c *SleeperConfig) validateLeagues() error {
+	for i := range c.Leagues {
+		lg := &c.Leagues[i]
+		if lg.ID == "" {
+			return fmt.Errorf("sleeper.leagues[%d]: %w: no id", i, errInvalidLeague)
+		}
+		if !isSleeperID(lg.ID) {
+			return fmt.Errorf("sleeper.leagues[%d]: %w: id %q is not a number", i, errInvalidLeague, lg.ID)
+		}
+		if first := slices.IndexFunc(c.Leagues[:i], func(prev LeagueConfig) bool { return prev.ID == lg.ID }); first >= 0 {
+			return fmt.Errorf("sleeper.leagues[%d]: %w: same id as sleeper.leagues[%d]", i, errInvalidLeague, first)
+		}
+		if lg.Market != nil && !slices.ContainsFunc(models.FormatCombos, func(f models.FormatCombo) bool { return f.Market == *lg.Market }) {
+			return fmt.Errorf("sleeper.leagues[%d]: %w: FantasyCalc market %d is not synced", i, errInvalidLeague, *lg.Market)
+		}
+		if lg.Type != "" && lg.Type != models.LeagueTypeDynasty && lg.Type != models.LeagueTypeRedraft {
+			return fmt.Errorf("sleeper.leagues[%d]: %w: type %q is neither %s nor %s",
+				i, errInvalidLeague, lg.Type, models.LeagueTypeDynasty, models.LeagueTypeRedraft)
+		}
+	}
+	return nil
 }
 
 type SourceConfig struct {
@@ -125,7 +197,6 @@ type JobConfig struct {
 	Limit    int    `yaml:"limit"`
 	Market   int    `yaml:"market"`
 	Source   string `yaml:"source"`
-	Mode     string `yaml:"mode"`
 }
 
 // Load reads the YAML config file and resolves secrets from env vars / docker secrets.
@@ -137,11 +208,17 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("read config %s: %w", path, err)
 	}
 	var cfg Config
+	// Set before decoding, the default only stays if the file has no value. The
+	// defaults package would also put it in place of an id that is blank by mistake.
+	cfg.Sleeper.UserID = models.MarkisUserID
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
 	if err := defaults.Set(&cfg); err != nil {
 		return nil, fmt.Errorf("set config defaults: %w", err)
+	}
+	if err := cfg.Sleeper.validateOwner(); err != nil {
+		return nil, err
 	}
 	cfg.resolveSecrets()
 	if err := cfg.resolveMCPAuthToken(); err != nil {

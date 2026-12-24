@@ -1,0 +1,107 @@
+package mcp
+
+import "context"
+
+// newsSearchFunc is the signature shared by SearchNews.
+type newsSearchFunc func(ctx context.Context, query string, limit int, days *int, relevantOnly bool) ([]map[string]any, error)
+
+// registerNewsTools registers the news, story and fact tools.
+func (s *Server) registerNewsTools() {
+	s.registerNewsSearchTool("search_news",
+		"Semantic search over fantasy football news items using chunked embeddings, returning unique news items.",
+		s.query.SearchNews)
+
+	s.registerTool(Tool{
+		Name:        "get_stories",
+		Description: "Get top story clusters from a time window.",
+		InputSchema: map[string]any{
+			schemaType: schemaTypeObject,
+			schemaProperties: map[string]any{
+				"hours":    map[string]any{schemaType: schemaTypeInteger, schemaDefault: 24},
+				paramLimit: map[string]any{schemaType: schemaTypeInteger, schemaDefault: 5},
+			},
+		},
+		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			hours := getInt(args, "hours", 24)
+			limit := getInt(args, paramLimit, 5)
+			return s.query.GetStories(ctx, hours, limit)
+		},
+	})
+
+	s.registerTool(Tool{
+		Name:        "search_facts",
+		Description: "Semantic search over extracted fantasy football facts.",
+		InputSchema: map[string]any{
+			schemaType: schemaTypeObject,
+			schemaProperties: map[string]any{
+				paramQuery: map[string]any{schemaType: schemaTypeString},
+				paramLimit: map[string]any{schemaType: schemaTypeInteger, schemaDefault: 10},
+			},
+			schemaRequired: []string{paramQuery},
+		},
+		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			q := getStr(args, paramQuery)
+			limit := getInt(args, paramLimit, 10)
+			return s.query.SearchFacts(ctx, q, limit)
+		},
+	})
+
+	s.registerTool(Tool{
+		Name:        "get_recent_news",
+		Description: "Get the latest N news items, optionally filtered to fantasy-relevant only.",
+		InputSchema: map[string]any{
+			schemaType: schemaTypeObject,
+			schemaProperties: map[string]any{
+				paramLimit:      map[string]any{schemaType: schemaTypeInteger, schemaDefault: 10},
+				"relevant_only": map[string]any{schemaType: schemaTypeBoolean, schemaDefault: false},
+			},
+		},
+		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			limit := getInt(args, "limit", 10)
+			relevant := getBool(args, "relevant_only")
+			return s.query.GetRecentNews(ctx, limit, relevant)
+		},
+	})
+	// Self-study
+	s.registerTool(Tool{
+		Name:        "get_study_material",
+		Description: "Get a digest of recent stories + news for agent self-study. Returns markdown + structured data.",
+		InputSchema: map[string]any{
+			schemaType: schemaTypeObject,
+			schemaProperties: map[string]any{
+				"hours": map[string]any{"type": "integer", "default": 24},
+			},
+		},
+		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			hours := getInt(args, "hours", 24)
+			return s.query.GetStudyMaterial(ctx, hours)
+		},
+	})
+}
+
+func (s *Server) registerNewsSearchTool(name, description string, search newsSearchFunc) {
+	s.registerTool(Tool{
+		Name:        name,
+		Description: description,
+		InputSchema: map[string]any{
+			schemaType: schemaTypeObject,
+			schemaProperties: map[string]any{
+				paramQuery:        map[string]any{schemaType: schemaTypeString, schemaDescription: "Search query"},
+				paramLimit:        map[string]any{schemaType: schemaTypeInteger, schemaDefault: 10},
+				paramDays:         map[string]any{schemaType: schemaTypeInteger, schemaDescription: "Only items from last N days"},
+				paramRelevantOnly: map[string]any{schemaType: schemaTypeBoolean, schemaDefault: false},
+			},
+			schemaRequired: []string{paramQuery},
+		},
+		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			q := getStr(args, paramQuery)
+			limit := getInt(args, paramLimit, 10)
+			var days *int // nil: any age. Like limit, 0 counts as omitted.
+			if n := getInt(args, paramDays, 0); n > 0 {
+				days = &n
+			}
+			relevant := getBool(args, paramRelevantOnly)
+			return search(ctx, q, limit, days, relevant)
+		},
+	})
+}

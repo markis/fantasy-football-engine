@@ -6,15 +6,16 @@ and exposes it as an MCP server.
 ## Overview
 
 - **Standalone daemon** — no dependency on zeroclaw's scheduler or skill system
-- **Internal cron scheduler** — runs 17 pipeline and sync jobs autonomously
-- **MCP server** — exposes ~15 query/interaction tools over Streamable HTTP
+- **Internal cron scheduler** — runs the pipeline and sync jobs listed in
+  `config.yaml`
+- **MCP server** — exposes 33 query and interaction tools over Streamable HTTP
 - **Single binary** — no self-heal scripts
 
 ## Architecture
 
 ```
 fantasy-football-engine (Go daemon)
- ├── internal cron scheduler (17 jobs)
+ ├── internal cron scheduler (16 jobs in the example config)
  ├── pipeline workers (RSS, enrich, embed, dedup, cluster, facts, stories)
  ├── sync workers (players, rankings, fantasycalc, leaguemates, FP)
  ├── MCP server (Streamable HTTP, :3100)
@@ -24,10 +25,12 @@ fantasy-football-engine (Go daemon)
 
 ## Quick start
 
-1. Copy `config.example.yaml` to `config.yaml` and adjust. `compose.yml` starts
-   only Postgres and the daemon, so point `llm.url` and `embeddings.url` at
-   servers the container can reach. Containers on an existing `homelab-shared`
-   network resolve by name once you uncomment `external: true` in `compose.yml`
+1. Copy `config.example.yaml` to `config.yaml` and adjust. Uncomment
+   `sleeper.userId` and set your own id, or the daemon stores the author's
+   leagues as yours. `compose.yml` starts only Postgres and the daemon, so point
+   `llm.url` and `embeddings.url` at servers the container can reach. Containers
+   on an existing `homelab-shared` network resolve by name once you uncomment
+   `external: true` in `compose.yml`
 2. Put `FF_PG_PASSWORD=<password>` in `.env`, and create `./secrets/llm-api-key`
    and `./secrets/fantasypros-api`
 3. `docker compose up -d`
@@ -56,7 +59,7 @@ About step 2:
 
 ### Players & valuations
 
-- `search_players` — by name, position, team
+- `search_players` — by name, with an optional position filter
 - `get_player` — full player profile
 - `get_rankings` — dynasty trade values (1QB / SF)
 - `get_trending_players` — Sleeper trending (add/drop)
@@ -65,6 +68,24 @@ About step 2:
 ### Leagues
 
 - `get_nfl_state` — current week, season
+- `get_user_info` — a Sleeper user by username or id
+- `get_user_leagues` — a user's leagues for a season
+- `get_league_info` — a league's settings, roster positions and scoring
+- `get_league_rosters` — every roster in a league
+- `get_league_users` — the managers of a league
+- `get_league_matchups` — a week's matchups
+- `get_league_transactions` — a week's trades, waiver claims and free agent moves
+- `get_league_drafts` — a league's drafts
+- `get_league_traded_picks` — a league's traded picks
+
+### Leaguemates
+
+These read the stored leagues: all of yours, and some of the others that your
+leaguemates play in.
+
+- `leaguemate_overlap` — which managers own a player, and in how many leagues
+- `manager_profile` — one leaguemate's leagues, standings and repeated players
+- `player_trade_value` — what a player was actually traded for
 
 ### Team & assessment
 
@@ -96,6 +117,26 @@ are files in `/run/secrets` (or the directory set in `FF_SECRETS_DIR`), named by
 `llm.apiKeySecret`, `fantasyPros.apiKeySecret` and `sleeper.tokenSecret`. If
 `LLM_API_KEY` is set, it is used instead of the LLM key file.
 
+The daemon syncs all current leagues of the Sleeper account in `sleeper.userId`.
+The default is the author's account, so set your own before the first start: your
+id is the `user_id` in `https://api.sleeper.app/v1/user/<username>`.
+
+`sleeper.leagues` does not change what is synced. It lists the leagues that the
+`assess_teams` job assesses, and the FantasyCalc market that `evaluate_roster`
+and `evaluate_trade` use for them. With your own `userId` and no list, the job
+assesses nothing and both tools use Dynasty Daddy values.
+
+Changing `userId` later does not clear the old owner's marks in the database.
+Restart the daemon with the new id, then correct them, here for the id `42`:
+
+```sql
+UPDATE sleeper_user SET is_markis = (user_id = '42');
+UPDATE league_manager SET is_markis = (user_id = '42');
+UPDATE league SET is_markis_league = EXISTS (
+  SELECT 1 FROM league_manager m
+  WHERE m.league_id = league.league_id AND m.user_id = '42');
+```
+
 The Sleeper GraphQL token is optional. Stats and scores work without it;
 the league, transaction and roster tools need a session token for your
 account. Copy the `authorization` header value from a logged-in Sleeper
@@ -114,6 +155,7 @@ make setup-dev   # install pinned tools, modules and the pre-commit hook
 make build       # build the binary
 make run         # run with config.yaml
 make check-all   # format, then lint and test
+make test-integration  # the tests, with those that need Postgres (uses Docker)
 make             # list all targets
 ```
 

@@ -19,19 +19,26 @@ var errNilSignals = errors.New("nil leaguemate signals")
 
 // LeaguemateAssessor computes tendency signals and LLM dossiers.
 type LeaguemateAssessor struct {
-	pool *db.Pool
-	llm  *llm.Client
-	loc  *time.Location
+	pool   *db.Pool
+	llm    *llm.Client
+	loc    *time.Location
+	userID string
 }
 
 // NewLeaguemateAssessor creates a new leaguemate assessor defaulting to
 // America/New_York for ISO week boundaries (matching the scheduler timezone).
 func NewLeaguemateAssessor(pool *db.Pool, llmClient *llm.Client) *LeaguemateAssessor {
 	return &LeaguemateAssessor{
-		pool: pool,
-		llm:  llmClient,
-		loc:  defaultAssessorLocation(),
+		pool:   pool,
+		llm:    llmClient,
+		loc:    defaultAssessorLocation(),
+		userID: models.MarkisUserID,
 	}
+}
+
+// SetUserID sets the Sleeper user whose leaguemates are assessed.
+func (a *LeaguemateAssessor) SetUserID(userID string) {
+	a.userID = userID
 }
 
 // SetLocation overrides the timezone used for ISO week snapshot dates.
@@ -109,7 +116,7 @@ func (a *LeaguemateAssessor) Assess(ctx context.Context, batch int) (*AssessResu
 		)
 		ORDER BY lm.user_id
 		LIMIT $3
-	`, models.MarkisUserID, snapshotDate, batch)
+	`, a.userID, snapshotDate, batch)
 	if err != nil {
 		return nil, fmt.Errorf("query leaguemates for assessment: %w", err)
 	}

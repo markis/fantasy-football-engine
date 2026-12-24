@@ -114,7 +114,7 @@ func TestLeaguemateSnapshotOfRosterWithCoOwnersOnly(t *testing.T) {
 	formattedNil := sleeper.FlexString(nilStr)
 	for name, owner := range map[string]*sleeper.FlexString{"null owner": nil, "formatted nil owner": &formattedNil} {
 		t.Run(name, func(t *testing.T) {
-			managers, _ := buildLeagueSnapshot("m1", []sleeper.Roster{{
+			managers, _ := buildLeagueSnapshot("m1", models.MarkisUserID, []sleeper.Roster{{
 				RosterID: 4,
 				OwnerID:  owner,
 				CoOwners: sleeper.FlexStringSlice{"u_co", models.MarkisUserID},

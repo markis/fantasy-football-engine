@@ -106,7 +106,7 @@ func (d *DedupChecker) CheckBatch(ctx context.Context, limit int) (*DedupResult,
 
 	// Load chunk embedding vectors per item for semantic dedup.
 	for i := range items {
-		vecs, err := d.fetchChunkVectors(ctx, items[i].id)
+		vecs, err := fetchChunkVectors(ctx, d.pool, items[i].id)
 		if err != nil {
 			slog.Warn("fetch chunk vectors", "id", items[i].id, "err", err)
 			continue
@@ -186,31 +186,6 @@ func (d *DedupChecker) checkNearDup(ctx context.Context, it *dedupItem, result *
 	}
 	result.NearDups++
 	return true
-}
-
-// fetchChunkVectors loads the embedding vectors for an item's chunks as text.
-func (d *DedupChecker) fetchChunkVectors(ctx context.Context, itemID uuid.UUID) ([]string, error) {
-	rows, err := d.pool.Query(ctx,
-		"SELECT embedding::text FROM news_chunk WHERE news_item_id = $1 AND embedding IS NOT NULL",
-		itemID)
-	if err != nil {
-		return nil, fmt.Errorf("query item chunk vectors: %w", err)
-	}
-	defer rows.Close()
-	var vecs []string
-	for rows.Next() {
-		var v *string
-		if err := rows.Scan(&v); err != nil {
-			continue
-		}
-		if v != nil && *v != "" {
-			vecs = append(vecs, *v)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate chunk vectors: %w", err)
-	}
-	return vecs, nil
 }
 
 // checkSemanticDup checks if an item is a semantic duplicate using chunk
