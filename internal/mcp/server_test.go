@@ -47,8 +47,12 @@ func newTestServer(t *testing.T) *Server {
 func postMCP(t *testing.T, s *Server, body string) map[string]any {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+	req.Header.Set("Content-Type", contentTypeJSON)
 	rec := httptest.NewRecorder()
 	s.handleMCP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /mcp status = %d, body = %q", rec.Code, rec.Body.String())
+	}
 	var resp map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("response not JSON: %q", rec.Body.String())
@@ -142,12 +146,17 @@ func TestHandleMCPToolsCall(t *testing.T) {
 func TestHandleMCPErrors(t *testing.T) {
 	s := newTestServer(t)
 
-	// GET is rejected.
-	req := httptest.NewRequest(http.MethodGet, "/mcp", http.NoBody)
-	rec := httptest.NewRecorder()
-	s.handleMCP(rec, req)
-	if rec.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("GET must 405, got %d", rec.Code)
+	// GET and OPTIONS are rejected (no CORS preflight allowed).
+	for _, method := range []string{http.MethodGet, http.MethodOptions} {
+		req := httptest.NewRequest(method, "/mcp", http.NoBody)
+		rec := httptest.NewRecorder()
+		s.handleMCP(rec, req)
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("%s must 405, got %d", method, rec.Code)
+		}
+		if acao := rec.Header().Get("Access-Control-Allow-Origin"); acao != "" {
+			t.Fatalf("%s must not set Access-Control-Allow-Origin, got %q", method, acao)
+		}
 	}
 
 	// Malformed body yields a parse error with null id.
@@ -165,6 +174,193 @@ func TestHandleMCPErrors(t *testing.T) {
 	rpcErr, _ = resp["error"].(map[string]any)
 	if rpcErr["code"] != any(float64(-32601)) || !strings.Contains(rpcErr["message"].(string), "bogus/method") {
 		t.Fatalf("unknown method error wrong: %v", rpcErr)
+	}
+}
+
+func TestHandleMCPContentTypeValidation(t *testing.T) {
+	s := newTestServer(t)
+	const body = `{"jsonrpc":"2.0","id":1,"method":"initialize"}`
+
+	cases := []struct {
+		name        string
+		contentType string
+		wantCode    int
+	}{
+		{"missing", "", http.StatusUnsupportedMediaType},
+		{"text plain", "text/plain", http.StatusUnsupportedMediaType},
+		{"text plain with charset", "text/plain; charset=utf-8", http.StatusUnsupportedMediaType},
+		{"form urlencoded", "application/x-www-form-urlencoded", http.StatusUnsupportedMediaType},
+		{"malformed", "application/json; bad==", http.StatusUnsupportedMediaType},
+		{"json", "application/json", http.StatusOK},
+		{"json with charset", "application/json; charset=utf-8", http.StatusOK},
+		{"json uppercase", "APPLICATION/JSON; charset=UTF-8", http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+			if tc.contentType != "" {
+				req.Header.Set("Content-Type", tc.contentType)
+			}
+			rec := httptest.NewRecorder()
+			s.handleMCP(rec, req)
+			if rec.Code != tc.wantCode {
+				t.Fatalf("Content-Type %q: got %d, want %d (body: %q)", tc.contentType, rec.Code, tc.wantCode, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestHandleMCPOriginValidation(t *testing.T) {
+	s := newTestServer(t)
+	const body = `{"jsonrpc":"2.0","id":1,"method":"initialize"}`
+
+	cases := []struct {
+		name     string
+		origin   string
+		wantCode int
+	}{
+		{"no origin (CLI/service client)", "", http.StatusOK},
+		{"localhost http", "http://localhost", http.StatusOK},
+		{"localhost https", "https://localhost", http.StatusOK},
+		{"localhost with port", "http://localhost:3000", http.StatusOK},
+		{"ipv4 loopback", "http://127.0.0.1", http.StatusOK},
+		{"ipv4 loopback with port", "https://127.0.0.1:8080", http.StatusOK},
+		{"ipv6 loopback", "http://[::1]", http.StatusOK},
+		{"ipv6 loopback with port", "https://[::1]:3102", http.StatusOK},
+		{"external https", "https://evil.example", http.StatusForbidden},
+		{"external http with port", "http://evil.example:3102", http.StatusForbidden},
+		{"localhost prefix spoof", "http://localhost.evil.example", http.StatusForbidden},
+		{"ip prefix spoof", "http://127.0.0.1.evil.example", http.StatusForbidden},
+		{"null origin", "null", http.StatusForbidden},
+		{"origin with path", "http://localhost/evil", http.StatusForbidden},
+		{"origin with userinfo", "http://localhost@evil.example", http.StatusForbidden},
+		{"loopback origin with userinfo", "http://evil.example@localhost", http.StatusForbidden},
+		{"unspecified addr", "http://0.0.0.0:3102", http.StatusForbidden},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+			req.Header.Set("Content-Type", contentTypeJSON)
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			rec := httptest.NewRecorder()
+			s.handleMCP(rec, req)
+			if rec.Code != tc.wantCode {
+				t.Fatalf("Origin %q: got %d, want %d (body: %q)", tc.origin, rec.Code, tc.wantCode, rec.Body.String())
+			}
+		})
+	}
+
+	// Explicitly allowed non-loopback origin is permitted while other external
+	// origins remain forbidden.
+	s.SetAllowedOrigins([]string{"https://webui.homelab.local"})
+	for _, tc := range []struct {
+		origin   string
+		wantCode int
+	}{
+		{"https://webui.homelab.local", http.StatusOK},
+		{"https://evil.example", http.StatusForbidden},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+		req.Header.Set("Content-Type", contentTypeJSON)
+		req.Header.Set("Origin", tc.origin)
+		rec := httptest.NewRecorder()
+		s.handleMCP(rec, req)
+		if rec.Code != tc.wantCode {
+			t.Fatalf("allowlist Origin %q: got %d, want %d", tc.origin, rec.Code, tc.wantCode)
+		}
+	}
+}
+
+func TestHandleMCPRefusesPreflightFromAllowedOrigins(t *testing.T) {
+	// The refused preflight is what keeps a page on another local port from
+	// calling the tools, so it must hold for origins that may POST.
+	s := newTestServer(t)
+	s.SetAllowedOrigins([]string{"https://webui.homelab.local"})
+	for _, origin := range []string{"http://localhost:3000", "https://webui.homelab.local"} {
+		req := httptest.NewRequest(http.MethodOptions, "/mcp", http.NoBody)
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Access-Control-Request-Method", http.MethodPost)
+		req.Header.Set("Access-Control-Request-Headers", "content-type")
+		rec := httptest.NewRecorder()
+		s.handleMCP(rec, req)
+		if acao := rec.Header().Get("Access-Control-Allow-Origin"); rec.Code != http.StatusMethodNotAllowed || acao != "" {
+			t.Errorf("Origin %q: got %d with Access-Control-Allow-Origin %q, want 405 without it", origin, rec.Code, acao)
+		}
+	}
+}
+
+func TestSetAllowedOriginsAcceptsCommonSpellings(t *testing.T) {
+	cases := []struct {
+		entry    string
+		origin   string // as a browser sends it
+		wantCode int
+	}{
+		{"https://webui.homelab.local/", "https://webui.homelab.local", http.StatusOK},
+		{"https://webui.homelab.local:443", "https://webui.homelab.local", http.StatusOK},
+		{"HTTP://WebUI.homelab.local:80/", "http://webui.homelab.local", http.StatusOK},
+		{" https://webui.homelab.local:8443 ", "https://webui.homelab.local:8443", http.StatusOK},
+		{"chrome-extension://abcdefghijklmnop", "chrome-extension://abcdefghijklmnop", http.StatusOK},
+		{"https://webui.homelab.local:8443", "https://webui.homelab.local", http.StatusForbidden},
+		{"http://webui.homelab.local", "https://webui.homelab.local", http.StatusForbidden},
+		{"https://webui.homelab.local", "https://webui.homelab.local.evil.example", http.StatusForbidden},
+		// Not an origin, so these must not match anything.
+		{"https://webui.homelab.local/app", "https://webui.homelab.local", http.StatusForbidden},
+		{"https://user@webui.homelab.local", "https://webui.homelab.local", http.StatusForbidden},
+		{"webui.homelab.local", "https://webui.homelab.local", http.StatusForbidden},
+		{"webui.homelab.local:443", "https://webui.homelab.local", http.StatusForbidden},
+		{"", "https://webui.homelab.local", http.StatusForbidden},
+		{"null", "null", http.StatusForbidden},
+		{"*", "https://evil.example", http.StatusForbidden},
+	}
+	for _, tc := range cases {
+		s := newTestServer(t)
+		s.SetAllowedOrigins([]string{tc.entry})
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`))
+		req.Header.Set("Content-Type", contentTypeJSON)
+		req.Header.Set("Origin", tc.origin)
+		rec := httptest.NewRecorder()
+		s.handleMCP(rec, req)
+		if rec.Code != tc.wantCode {
+			t.Errorf("entry %q, Origin %q: got %d, want %d", tc.entry, tc.origin, rec.Code, tc.wantCode)
+		}
+	}
+}
+
+func TestHandleMCPAuthToken(t *testing.T) {
+	s := newTestServer(t)
+	s.SetAuthToken("super-secret-token")
+	const body = `{"jsonrpc":"2.0","id":1,"method":"initialize"}`
+
+	cases := []struct {
+		name     string
+		auth     string
+		wantCode int
+	}{
+		{"missing header", "", http.StatusUnauthorized},
+		{"wrong token", "Bearer wrong-token", http.StatusUnauthorized},
+		{"empty bearer", "Bearer ", http.StatusUnauthorized},
+		{"wrong scheme", "Basic dXNlcjpwYXNz", http.StatusUnauthorized},
+		{"valid token", "Bearer super-secret-token", http.StatusOK},
+		{"valid token lowercase scheme", "bearer super-secret-token", http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+			req.Header.Set("Content-Type", contentTypeJSON)
+			if tc.auth != "" {
+				req.Header.Set("Authorization", tc.auth)
+			}
+			rec := httptest.NewRecorder()
+			s.handleMCP(rec, req)
+			if rec.Code != tc.wantCode {
+				t.Fatalf("Authorization %q: got %d, want %d", tc.auth, rec.Code, tc.wantCode)
+			}
+			if tc.wantCode == http.StatusUnauthorized && rec.Header().Get("WWW-Authenticate") == "" {
+				t.Fatal("401 response must include WWW-Authenticate header")
+			}
+		})
 	}
 }
 
