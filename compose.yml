@@ -9,7 +9,7 @@ services:
     volumes:
       - ff-pg-data:/var/lib/postgresql/data
       # In-place upgrade: mount the existing data directory here at cutover
-      # - ~/src/zc-fantasy-football/ff-pg/pg-data:/var/lib/postgresql/data
+      # - /path/to/existing/pg-data:/var/lib/postgresql/data
     networks:
       - homelab-shared
     restart: unless-stopped
