@@ -223,6 +223,18 @@ func TestTradesSync_ReportsOutages(t *testing.T) {
 		_, err := NewLeaguemateTradesSyncer(database.pool, newWireSleeper(t, oneTrade).client).Sync(t.Context(), 1)
 		wantWireError(t, err)
 	})
+	t.Run("some failures are counted", func(t *testing.T) {
+		routes := map[string]string{
+			"/state/nfl": week5State, "/league/a/transactions/5": "not json",
+			"/league/b/transactions/5": `[` + tradeJSON("t1", "p1") + `]`, "/league/b/transactions/4": `[]`, "/league/a/transactions/4": `[]`,
+		}
+		database := newWireDB(t, tradeScript(leagues, wireStmt{match: tradeUpsertSQL, reply: alwaysFails})...)
+		got, err := NewLeaguemateTradesSyncer(database.pool, newWireSleeper(t, routes).client).Sync(t.Context(), 2)
+		wantWireError(t, err)
+		if got == nil || got.WeeksFailed != 1 || got.TradesFailed != 1 {
+			t.Errorf("got %+v, want 1 failed week and 1 failed trade", got)
+		}
+	})
 	t.Run("no week can be read", func(t *testing.T) {
 		routes := map[string]string{
 			"/state/nfl": week5State, "/league/a/transactions/5": "not json", "/league/b/transactions/5": "not json",

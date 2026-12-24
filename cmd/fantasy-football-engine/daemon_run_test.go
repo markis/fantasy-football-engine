@@ -228,9 +228,9 @@ func captureBackfillOutput(t *testing.T, fn func()) string {
 		t.Fatalf("create: %v", err)
 	}
 	defer file.Close()
-	stdout := os.Stdout
-	os.Stdout = file
-	defer func() { os.Stdout = stdout }()
+	stdout, stderr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = file, file
+	defer func() { os.Stdout, os.Stderr = stdout, stderr }()
 	fn()
 	printed, err := os.ReadFile(file.Name())
 	if err != nil {

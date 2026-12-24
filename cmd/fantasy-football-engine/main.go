@@ -442,7 +442,7 @@ func registerSteps(
 
 	// Sync: players
 	sched.RegisterStep("sync.players", func(ctx context.Context, _ config.JobConfig) error {
-		_, err := playerSyncer.Sync(ctx)
+		_, err := playerSyncer.Sync(telemetry.WithPatience(ctx))
 		return err
 	})
 
@@ -473,13 +473,13 @@ func registerSteps(
 
 	// Sync: leaguemates
 	sched.RegisterStep("sync.leaguemates", func(ctx context.Context, _ config.JobConfig) error {
-		_, err := leaguemateSyncer.Sync(ctx, 15, "")
+		_, err := leaguemateSyncer.Sync(telemetry.WithPatience(ctx), 15, "")
 		return err
 	})
 
 	// Sync: leaguemate trades
 	sched.RegisterStep("sync.leaguemates_trades", func(ctx context.Context, _ config.JobConfig) error {
-		_, err := tradesSyncer.Sync(ctx, 3)
+		_, err := tradesSyncer.Sync(telemetry.WithPatience(ctx), 3)
 		return err
 	})
 
@@ -495,7 +495,7 @@ func registerSteps(
 
 	// Sync: assess teams
 	sched.RegisterStep("sync.assess_teams", func(ctx context.Context, _ config.JobConfig) error {
-		_, err := teamAssessor.Assess(ctx)
+		_, err := teamAssessor.Assess(telemetry.WithPatience(ctx))
 		return err
 	})
 
@@ -615,6 +615,12 @@ func runTradesBackfill(args []string) int {
 
 	sleeperClient := sleeper.New(cfg.Sleeper.BaseURL)
 	sleeperClient.SetRateLimiter(sleeper.NewRateLimiter(cfg.Sleeper.RateLimitPerMin))
+	ctx = telemetry.WithPatience(ctx)
+	// Without the current week, CurrentWeek returns a guess that can miss weeks.
+	if _, stateErr := sleeperClient.GetNFLState(ctx); stateErr != nil {
+		fmt.Fprintf(os.Stderr, "get the current week: %v\n", stateErr)
+		return 1
+	}
 	currentWeek := sleeperClient.CurrentWeek(ctx)
 	scan := *weeks
 	if scan <= 0 {
@@ -633,6 +639,11 @@ func runTradesBackfill(args []string) int {
 		return 1
 	}
 	fmt.Fprintf(os.Stdout, "leagues scanned: %d, trades stored: %d\n", result.LeaguesScanned, result.TradesStored)
+	if result.WeeksFailed > 0 || result.TradesFailed > 0 {
+		fmt.Fprintf(os.Stderr, "incomplete, run it again: %d league weeks could not be read, %d trades could not be stored\n",
+			result.WeeksFailed, result.TradesFailed)
+		return 1
+	}
 	return 0
 }
 

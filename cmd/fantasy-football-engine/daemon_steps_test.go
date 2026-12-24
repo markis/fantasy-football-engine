@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,6 +30,11 @@ var stepBatchLimit = regexp.MustCompile(`LIMIT\s+'?(\d+)`)
 // triggered in these tests may use a client that points at a real service.
 func newStepScheduler(t *testing.T, database *daemonDB) *scheduler.Scheduler {
 	t.Helper()
+	return newStepSchedulerWithSleeper(t, database, "http://127.0.0.1:1")
+}
+
+func newStepSchedulerWithSleeper(t *testing.T, database *daemonDB, sleeperURL string) *scheduler.Scheduler {
+	t.Helper()
 	pool, err := db.New(t.Context(), database.dsn)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -44,7 +50,7 @@ func newStepScheduler(t *testing.T, database *daemonDB) *scheduler.Scheduler {
 	cfg := &config.Config{}
 	embedClient := embed.New(nowhere, "test")
 	llmClient := llm.New(llm.ProviderOpenAI, nowhere, "test", "", time.Second)
-	sleeperClient := sleeper.New(nowhere)
+	sleeperClient := sleeper.New(sleeperURL)
 	registerSteps(sched, cfg, pipeline.NewRSSFetcher(pool, nil), pipeline.NewBodyFetcher(pool), pipeline.NewChunker(pool),
 		pipeline.NewEnricher(pool, llmClient, 1), pipeline.NewEmbedder(pool, embedClient, 1, 1), pipeline.NewDedupChecker(pool),
 		pipeline.NewClusterer(pool), pipeline.NewFactExtractor(pool, llmClient, embedClient),
@@ -234,6 +240,78 @@ func TestRunTradesBackfill_ScansWeeks(t *testing.T) {
 				t.Errorf("stored the wrong transaction: %s", sql)
 			}
 		})
+	}
+}
+
+// Whoever runs a backfill has to know that trades are missing.
+func TestRunTradesBackfill_ReportsMissedTrades(t *testing.T) {
+	storeFails := func(sql string) (daemonReply, bool) {
+		if strings.Contains(sql, "INSERT INTO leaguemate_transaction") && strings.Contains(sql, "'T1'") {
+			return daemonReply{fails: true}, true
+		}
+		return oneTrackedLeague(sql)
+	}
+	for _, tc := range []struct {
+		name     string
+		database func(string) (daemonReply, bool)
+		missing  string // the Sleeper path that answers 404
+		want     string
+	}{
+		{"a week that cannot be read", oneTrackedLeague, "/league/L1/transactions/3", "1 league weeks could not be read"},
+		{"a trade that cannot be stored", storeFails, "", ""},
+		{"an unknown current week", oneTrackedLeague, "/state/nfl", "current week"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newBackfillSleeper(t, nil)
+			front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == tc.missing {
+					http.NotFound(w, r)
+					return
+				}
+				http.Redirect(w, r, api.url+r.URL.Path, http.StatusFound)
+			}))
+			defer front.Close()
+			args := []string{"-config", backfillConfig(t, newDaemonDB(t, tc.database), front.URL)}
+			var code int
+			printed := captureBackfillOutput(t, func() { code = runTradesBackfill(args) })
+			if code != 1 || !strings.Contains(printed, tc.want) {
+				t.Errorf("exit code = %d, printed %q; want 1 and %q", code, printed, tc.want)
+			}
+		})
+	}
+}
+
+// The jobs that read from Sleeper have no user waiting for them, so they go on
+// trying when an MCP tool would have given up after three attempts.
+func TestRegisterSteps_SleeperJobsArePatient(t *testing.T) {
+	const attempts = 4
+	reached := make(chan string, 100)
+	steps := []string{"sync.players", "sync.leaguemates", "sync.leaguemates_trades", "sync.assess_teams"}
+	for _, step := range steps {
+		var requests atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if requests.Add(1) == attempts {
+				reached <- step
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		t.Cleanup(server.Close)
+		sched := newStepSchedulerWithSleeper(t, newDaemonDB(t, nil), server.URL)
+		if err := sched.TriggerStep(t.Context(), step, &config.JobConfig{Name: step}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now()
+	for range steps {
+		select {
+		case step := <-reached:
+			// Two requests with three attempts each would be there after 4 s.
+			if elapsed := time.Since(start); elapsed < 6*time.Second {
+				t.Errorf("%s gave up on its first request within %v", step, elapsed)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatal("a job gave up on its first request")
+		}
 	}
 }
 
