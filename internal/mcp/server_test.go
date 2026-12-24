@@ -7,6 +7,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -118,10 +120,10 @@ func TestHandleMCPToolsCall(t *testing.T) {
 		t.Fatalf("missing-arg error wrong: %v", rpcErr)
 	}
 
-	// Unknown tool is rejected with -32601.
+	// Unknown tool is rejected with -32602 (Invalid params per MCP spec).
 	resp = postMCP(t, s, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"nope","arguments":{}}}`)
 	rpcErr, _ = resp["error"].(map[string]any)
-	if rpcErr["code"] != any(float64(-32601)) {
+	if rpcErr["code"] != any(float64(-32602)) {
 		t.Fatalf("unknown tool error wrong: %v", rpcErr)
 	}
 
@@ -157,6 +159,27 @@ func TestHandleMCPErrors(t *testing.T) {
 		if acao := rec.Header().Get("Access-Control-Allow-Origin"); acao != "" {
 			t.Fatalf("%s must not set Access-Control-Allow-Origin, got %q", method, acao)
 		}
+	}
+
+	// GET is rejected with 405 and Allow: POST header.
+	req := httptest.NewRequest(http.MethodGet, "/mcp", http.NoBody)
+	rec := httptest.NewRecorder()
+	s.handleMCP(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET must 405, got %d", rec.Code)
+	}
+	if allow := rec.Header().Get("Allow"); allow != http.MethodPost {
+		t.Fatalf("405 must set Allow: POST, got %q", allow)
+	}
+
+	// Request larger than maxRequestBodyBytes returns 413 Request Entity Too Large.
+	bigBody := `{"jsonrpc":"2.0","id":9,"method":"ping","params":"` + strings.Repeat("a", maxRequestBodyBytes+64) + `"}`
+	req = httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(bigBody))
+	req.Header.Set("Content-Type", contentTypeJSON)
+	rec = httptest.NewRecorder()
+	s.handleMCP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized body must 413, got %d", rec.Code)
 	}
 
 	// Malformed body yields a parse error with null id.
@@ -402,8 +425,9 @@ func TestMCPParamHelpers(t *testing.T) {
 		"i":    9,
 		"b":    true,
 		"nilv": nil,
+		"ws":   " ",
 	}
-	if getStr(m, "s") != "str" || getStr(m, "missing") != "" || getStr(m, "nilv") != "" {
+	if getStr(m, "s") != "str" || getStr(m, "missing") != "" || getStr(m, "nilv") != "" || getStr(m, "ws") != "" {
 		t.Fatal("getStr wrong")
 	}
 	if getInt(m, "n", 3) != 7 || getInt(m, "i", 3) != 9 || getInt(m, "missing", 3) != 3 {
@@ -417,8 +441,113 @@ func TestMCPParamHelpers(t *testing.T) {
 	}
 }
 
+func TestNumericIDsKeepTheirDigits(t *testing.T) {
+	if got := getStr(map[string]any{"id": float64(202610101)}, "id"); got != "202610101" {
+		t.Errorf("getStr: got %q", got)
+	}
+	if got := toStrSlice([]any{float64(202610101)}); len(got) != 1 || got[0] != "202610101" {
+		t.Errorf("toStrSlice: got %v", got)
+	}
+}
+
+func TestPositionArg(t *testing.T) {
+	for in, want := range map[string]string{"QB": "QB", "qb": "QB", "Wr\t": "WR"} {
+		if got := positionArg(map[string]any{paramPosition: in}); got == nil || *got != want {
+			t.Errorf("position %q: got %v, want %q", in, got, want)
+		}
+	}
+	for _, args := range []map[string]any{{}, {paramPosition: nil}, {paramPosition: ""}, {paramPosition: "  "}} {
+		if got := positionArg(args); got != nil {
+			t.Errorf("%v: got %q, want no filter", args, *got)
+		}
+	}
+}
+
+func TestToolsCallRejectsWronglyTypedArguments(t *testing.T) {
+	s := newTestServer(t)
+	called := false
+	s.registerTool(Tool{
+		Name: "typed",
+		InputSchema: map[string]any{
+			schemaType: schemaTypeObject,
+			schemaProperties: map[string]any{
+				"flag": map[string]any{schemaType: schemaTypeBoolean},
+				"list": map[string]any{schemaType: schemaTypeArray, schemaItems: map[string]any{schemaType: schemaTypeString}},
+				"num":  map[string]any{schemaType: schemaTypeInteger},
+				"str":  map[string]any{schemaType: schemaTypeString},
+			},
+		},
+		Handler: func(_ context.Context, _ map[string]any) (any, error) {
+			called = true
+			return map[string]any{}, nil
+		},
+	})
+
+	tests := []struct {
+		name, args string
+		want       string // expected complaint; empty when the call must reach the handler
+	}{
+		{"declared types", `{"flag":true,"list":["x"],"num":5,"str":"a"}`, ""},
+		{"integral float and short numeric ids", `{"list":[12502],"num":5.0,"str":4046}`, ""},
+		{"null means omitted", `{"flag":null,"list":null,"num":null,"str":null}`, ""},
+		{"blank means omitted", `{"flag":"","list":"","num":" ","str":""}`, ""},
+		{"empty values", `{"list":[],"str":""}`, ""},
+		{"undeclared argument", `{"other":{}}`, ""},
+		{"integer as string", `{"num":"5"}`, "num must be an integer"},
+		{"fractional integer", `{"num":1.5}`, "num must be an integer"},
+		{"huge integer", `{"num":1e30}`, "num must be an integer"},
+		{"boolean as string", `{"flag":"true"}`, "flag must be a boolean"},
+		{"string as list", `{"str":["a"]}`, "str must be a string"},
+		{"string as boolean", `{"str":true}`, "str must be a string"},
+		{"numeric id that lost digits", `{"str":1312183009700499456}`, "str must be a string"},
+		{"list as string", `{"list":"x"}`, "list must be an array of strings"},
+		{"null in list", `{"list":["x",null]}`, "list must be an array of strings"},
+		{"nested list", `{"list":[["x"]]}`, "list must be an array of strings"},
+		{"several, sorted", `{"num":"5","flag":1}`, "flag must be a boolean, num must be an integer"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			called = false
+			resp := postMCP(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"typed","arguments":`+tt.args+`}}`)
+			rpcErr, _ := resp["error"].(map[string]any)
+			if tt.want == "" {
+				if rpcErr != nil || !called {
+					t.Fatalf("call must reach the handler, got %v", resp)
+				}
+				return
+			}
+			if called {
+				t.Fatal("handler must not run")
+			}
+			if rpcErr["code"] != any(float64(-32602)) || rpcErr["message"] != "invalid argument(s): "+tt.want {
+				t.Fatalf("got %v, want -32602 with %q", rpcErr, tt.want)
+			}
+		})
+	}
+}
+
+// invalidArgs only knows the types below, so a tool that declares another one
+// would skip the check.
+func TestAllRegisteredToolsDeclareCheckedTypes(t *testing.T) {
+	checked := []string{schemaTypeString, schemaTypeInteger, schemaTypeBoolean, schemaTypeArray}
+	for name, tl := range New(":0", nil).tools {
+		props, _ := tl.InputSchema[schemaProperties].(map[string]any)
+		for arg, raw := range props {
+			prop, _ := raw.(map[string]any)
+			typ, _ := prop[schemaType].(string)
+			if !slices.Contains(checked, typ) {
+				t.Errorf("tool %q: argument %q has unchecked type %q", name, arg, typ)
+			}
+			items, _ := prop[schemaItems].(map[string]any)
+			if typ == schemaTypeArray && items[schemaType] != schemaTypeString {
+				t.Errorf("tool %q: argument %q has unchecked item type %v", name, arg, items[schemaType])
+			}
+		}
+	}
+}
+
 func TestToStrSlice(t *testing.T) {
-	got := toStrSlice([]any{"x", float64(1)})
+	got := toStrSlice([]any{"x", nil, float64(1), nil})
 	if len(got) != 2 || got[0] != "x" || got[1] != "1" {
 		t.Fatalf("toStrSlice wrong: %v", got)
 	}
@@ -432,12 +561,280 @@ func TestMissingRequired(t *testing.T) {
 	if got := missingRequired(schema, map[string]any{"a": 1, "b": 2}); len(got) != 0 {
 		t.Fatalf("complete args: %v", got)
 	}
+	// Boolean false and integer 0 are valid present values.
+	if got := missingRequired(schema, map[string]any{"a": false, "b": 0}); len(got) != 0 {
+		t.Fatalf("zero non-string values must be accepted: %v", got)
+	}
 	got := missingRequired(schema, map[string]any{"a": 1})
 	if len(got) != 1 || got[0] != "b" {
 		t.Fatalf("missing b: %v", got)
 	}
+	// nil and whitespace-only string values are rejected.
+	got = missingRequired(schema, map[string]any{"a": nil, "b": "   "})
+	if len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Fatalf("nil and blank string must be rejected: %v", got)
+	}
+	// []any schemas are also handled defensively.
+	anySchema := map[string]any{schemaRequired: []any{"x", "y"}}
+	got = missingRequired(anySchema, map[string]any{"x": ""})
+	if len(got) != 2 || got[0] != "x" || got[1] != "y" {
+		t.Fatalf("[]any schema must be enforced: %v", got)
+	}
 	if missingRequired(map[string]any{}, nil) != nil {
 		t.Fatal("no required list must yield nil")
+	}
+}
+
+func TestHandleMCPNotifications(t *testing.T) {
+	s := newTestServer(t)
+	cases := []string{
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}`, //nolint:misspell // MCP spec method name
+		`{"jsonrpc":"2.0","id":null,"method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","method":"ping"}`,
+	}
+	for _, body := range cases {
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+		req.Header.Set("Content-Type", contentTypeJSON)
+		rec := httptest.NewRecorder()
+		s.handleMCP(rec, req)
+		if rec.Code != http.StatusAccepted {
+			t.Errorf("body %s: got status %d, want %d", body, rec.Code, http.StatusAccepted)
+		}
+		if rec.Body.Len() != 0 {
+			t.Errorf("body %s: notification must return empty body, got %q", body, rec.Body.String())
+		}
+	}
+}
+
+// Only a message without an id is a notification. Anything else that cannot be
+// carried out needs an error: a 202 would tell the client that it was accepted.
+func TestHandleMCPInvalidRequests(t *testing.T) {
+	s := newTestServer(t)
+	for _, tt := range []struct {
+		name, body string
+		wantStatus int
+		wantCode   float64
+		wantID     any
+	}{
+		{"empty object", `{}`, http.StatusBadRequest, -32600, nil},
+		{"null", `null`, http.StatusBadRequest, -32600, nil},
+		{"no method", `{"jsonrpc":"2.0","foo":"bar"}`, http.StatusBadRequest, -32600, nil},
+		{"response object", `{"jsonrpc":"2.0","id":7,"result":{}}`, http.StatusBadRequest, -32600, nil},
+		{"method of the wrong type", `{"jsonrpc":"2.0","id":7,"method":123}`, http.StatusBadRequest, -32600, nil},
+		{"batch", `[{"jsonrpc":"2.0","id":7,"method":"ping"}]`, http.StatusBadRequest, -32600, nil},
+		{"notification method with an id", `{"jsonrpc":"2.0","id":7,"method":"notifications/initialized"}`, http.StatusOK, -32601, float64(7)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(tt.body))
+			req.Header.Set("Content-Type", contentTypeJSON)
+			rec := httptest.NewRecorder()
+			s.handleMCP(rec, req)
+			var resp map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("response not JSON: %q", rec.Body.String())
+			}
+			rpcErr, _ := resp["error"].(map[string]any)
+			if rec.Code != tt.wantStatus || rpcErr["code"] != any(tt.wantCode) || resp["id"] != tt.wantID {
+				t.Errorf("got status %d and %v, want %d, code %v and id %v", rec.Code, resp, tt.wantStatus, tt.wantCode, tt.wantID)
+			}
+		})
+	}
+}
+
+func TestHandleMCPPing(t *testing.T) {
+	s := newTestServer(t)
+	resp := postMCP(t, s, `{"jsonrpc":"2.0","id":99,"method":"ping"}`)
+	if resp["error"] != nil {
+		t.Fatalf("ping error: %v", resp["error"])
+	}
+	if resp["id"] != any(float64(99)) {
+		t.Fatalf("ping id: %v", resp["id"])
+	}
+	result, ok := resp["result"].(map[string]any)
+	if !ok || len(result) != 0 {
+		t.Fatalf("ping result must be empty object, got %v", resp["result"])
+	}
+}
+
+func TestHandleMCPToolsListSorted(t *testing.T) {
+	s := newTestServer(t)
+	names := registeredToolNames(t, s)
+	if !slices.IsSorted(names) {
+		t.Fatalf("tools/list must be sorted alphabetically, got: %v", names)
+	}
+	// Deterministic across repeated calls.
+	if second := registeredToolNames(t, s); !slices.Equal(names, second) {
+		t.Fatalf("tools/list order changed between calls: %v vs %v", names, second)
+	}
+}
+
+func TestHandleMCPMarshalFailureReturnsIsError(t *testing.T) {
+	s := newTestServer(t)
+	s.registerTool(Tool{
+		Name:        "bad_json",
+		Description: "returns an unmarshalable value",
+		InputSchema: map[string]any{schemaType: schemaTypeObject},
+		Handler: func(_ context.Context, _ map[string]any) (any, error) {
+			return make(chan int), nil
+		},
+	})
+	resp := postMCP(t, s, `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"bad_json","arguments":{}}}`)
+	if resp["error"] != nil {
+		t.Fatalf("marshal error must be returned as tool error, got RPC error: %v", resp["error"])
+	}
+	result, _ := resp["result"].(map[string]any)
+	if result[isErrorKey] != true {
+		t.Fatalf("marshal failure must set isError: true, got %v", result)
+	}
+}
+
+func TestAllRegisteredToolsRequiredValidation(t *testing.T) {
+	s := New(":0", nil)
+	s.mu.RLock()
+	tools := make([]Tool, 0, len(s.tools))
+	for _, tl := range s.tools {
+		tools = append(tools, tl)
+	}
+	s.mu.RUnlock()
+
+	for _, tl := range tools {
+		rawReq, hasReq := tl.InputSchema[schemaRequired]
+		if !hasReq {
+			continue
+		}
+		reqNames, ok := rawReq.([]string)
+		if !ok {
+			t.Errorf("tool %q: InputSchema[%q] has type %T, want []string", tl.Name, schemaRequired, rawReq)
+			continue
+		}
+		if len(reqNames) == 0 {
+			continue
+		}
+
+		// Calling with empty arguments must fail with -32602.
+		body, err := json.Marshal(map[string]any{
+			"jsonrpc": jsonrpcVersion,
+			"id":      1,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name":      tl.Name,
+				"arguments": map[string]any{},
+			},
+		})
+		if err != nil {
+			t.Fatalf("marshal empty args request: %v", err)
+		}
+		resp := postMCP(t, s, string(body))
+		rpcErr, _ := resp["error"].(map[string]any)
+		if rpcErr == nil || rpcErr["code"] != any(float64(-32602)) {
+			t.Errorf("tool %q with empty args: want -32602, got %v", tl.Name, resp)
+		}
+
+		// Calling with null or blank required arguments must also fail with -32602.
+		nullArgs := make(map[string]any, len(reqNames))
+		blankArgs := make(map[string]any, len(reqNames))
+		for _, rn := range reqNames {
+			nullArgs[rn] = nil
+			blankArgs[rn] = "   "
+		}
+		for label, args := range map[string]map[string]any{"null": nullArgs, "blank": blankArgs} {
+			b, err := json.Marshal(map[string]any{
+				"jsonrpc": jsonrpcVersion,
+				"id":      2,
+				"method":  "tools/call",
+				"params": map[string]any{
+					"name":      tl.Name,
+					"arguments": args,
+				},
+			})
+			if err != nil {
+				t.Fatalf("marshal %s args request: %v", label, err)
+			}
+			r := postMCP(t, s, string(b))
+			e, _ := r["error"].(map[string]any)
+			if e == nil || e["code"] != any(float64(-32602)) {
+				t.Errorf("tool %q with %s required args: want -32602, got %v", tl.Name, label, r)
+			}
+		}
+	}
+}
+
+func TestSearchNewsDaysNull(t *testing.T) {
+	s := New(":0", nil)
+	var gotDays *int
+	called := false
+	s.registerNewsSearchTool("test_search_news", "test",
+		func(_ context.Context, _ string, _ int, days *int, _ bool) ([]map[string]any, error) {
+			called = true
+			gotDays = days
+			return []map[string]any{}, nil
+		})
+
+	// Explicit days: null must leave days == nil (no day filter), not &0.
+	resp := postMCP(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call",`+
+		`"params":{"name":"test_search_news","arguments":{"query":"mahomes","days":null}}}`)
+	if resp["error"] != nil || !called {
+		t.Fatalf("unexpected response: %v (called=%v)", resp, called)
+	}
+	if gotDays != nil {
+		t.Fatalf("days: null must pass nil, got %d", *gotDays)
+	}
+
+	// Explicit numeric days must pass pointer to that value.
+	called = false
+	resp = postMCP(t, s, `{"jsonrpc":"2.0","id":2,"method":"tools/call",`+
+		`"params":{"name":"test_search_news","arguments":{"query":"mahomes","days":7}}}`)
+	if resp["error"] != nil || !called {
+		t.Fatalf("unexpected response: %v (called=%v)", resp, called)
+	}
+	if gotDays == nil || *gotDays != 7 {
+		t.Fatalf("days: 7 must pass &7, got %v", gotDays)
+	}
+
+	// A blank value counts as omitted, as it does for required arguments, and so
+	// does 0, as it does for limit: "from the last 0 days" would match nothing.
+	for _, days := range []string{`""`, "0", "-3"} {
+		called = false
+		resp = postMCP(t, s, `{"jsonrpc":"2.0","id":3,"method":"tools/call",`+
+			`"params":{"name":"test_search_news","arguments":{"query":"mahomes","days":`+days+`}}}`)
+		if resp["error"] != nil || !called {
+			t.Fatalf("days: %s: unexpected response: %v (called=%v)", days, resp, called)
+		}
+		if gotDays != nil {
+			t.Fatalf("days: %s must pass nil, got %d", days, *gotDays)
+		}
+	}
+}
+
+func TestTriggerPipelineDescriptionUsesRealSteps(t *testing.T) {
+	s := New(":0", nil)
+	tl, ok := s.tools["trigger_pipeline"]
+	if !ok {
+		t.Fatal("trigger_pipeline not registered")
+	}
+	for _, bogus := range []string{"fetch_rss", "publish_daily"} {
+		if strings.Contains(tl.Description, bogus) {
+			t.Errorf("trigger_pipeline description must not mention non-existent step %q: %s", bogus, tl.Description)
+		}
+	}
+	// Enriching alone hides new duplicates from the dedup step for good.
+	if strings.Contains(tl.Description, "pipeline.enrich,") {
+		t.Errorf("trigger_pipeline description must name the combined step, not pipeline.enrich: %s", tl.Description)
+	}
+	for _, realStep := range []string{"pipeline.fetch", "pipeline.enrich_embed_dedup_cluster", "sync.players", "sync.fantasycalc"} {
+		if !strings.Contains(tl.Description, realStep) {
+			t.Errorf("trigger_pipeline description should mention real step %q: %s", realStep, tl.Description)
+		}
+	}
+	registrations, err := os.ReadFile("../../cmd/fantasy-football-engine/main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range regexp.MustCompile(`(?:pipeline|sync)\.\w+`).FindAllString(tl.Description, -1) {
+		if !strings.Contains(string(registrations), `RegisterStep("`+step+`"`) {
+			t.Errorf("trigger_pipeline description names %q, which main.go does not register", step)
+		}
 	}
 }
 

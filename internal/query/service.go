@@ -1,13 +1,18 @@
 package query
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/pgvector/pgvector-go"
 
 	"ff-engine/internal/db"
@@ -33,6 +38,8 @@ const (
 	colSource         = "source"
 	colRelevantFilter = " AND ni.is_relevant = true"
 	srcFantasyCalc    = "FantasyCalc"
+	srcFantasyPros    = "FantasyPros ECR"
+	srcDynastyDaddy   = "Dynasty Daddy"
 	statusFound       = "found"
 
 	// Ranking column qualifiers used in SQL fragments.
@@ -41,7 +48,10 @@ const (
 	rankColPosRank    = "r.position_rank"
 )
 
-var errRosterNotFound = errors.New("roster not found")
+var (
+	errRosterNotFound = errors.New("roster not found")
+	errEmptyEmbedding = errors.New("embed query: the embedding server returned an all-zero vector")
+)
 
 // Service provides query implementations backing the MCP tools.
 type Service struct {
@@ -64,11 +74,10 @@ func (s *Service) SearchNews(ctx context.Context, query string, limit int, days 
 		limit = 10
 	}
 	// Embed the query
-	vec, err := s.embed.Embed(ctx, query)
+	v, err := s.embedQuery(ctx, query)
 	if err != nil {
-		return nil, fmt.Errorf("embed query: %w", err)
+		return nil, err
 	}
-	v := pgvector.NewVector(vec)
 
 	// Build query — search chunk embeddings, dedupe by news_item.
 	sql := `SELECT * FROM (
@@ -89,8 +98,10 @@ func (s *Service) SearchNews(ctx context.Context, query string, limit int, days 
 	if relevantOnly {
 		sql += colRelevantFilter
 	}
-	sql += " ORDER BY ni.id, 1 - (nc.embedding <=> $1::vector) DESC"
-	sql += ") AS ranked ORDER BY similarity DESC"
+	// The distance to an all-zero embedding is NaN, which sorts last here and
+	// first below, and which JSON cannot hold.
+	sql += " ORDER BY ni.id, nc.embedding <=> $1::vector"
+	sql += ") AS ranked WHERE similarity <> 'NaN' ORDER BY similarity DESC"
 	params = append(params, limit)
 	sql += fmt.Sprintf(" LIMIT $%d", len(params))
 
@@ -100,7 +111,7 @@ func (s *Service) SearchNews(ctx context.Context, query string, limit int, days 
 	}
 	defer rows.Close()
 
-	var result []map[string]any
+	result := []map[string]any{}
 	for rows.Next() {
 		var id uuid.UUID
 		var title, url, sourceName, newsStory *string
@@ -123,6 +134,9 @@ func (s *Service) SearchNews(ctx context.Context, query string, limit int, days 
 			item["story"] = *newsStory
 		}
 		result = append(result, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read similar news items: %w", err)
 	}
 	return result, nil
 }
@@ -153,7 +167,7 @@ func (s *Service) GetStories(ctx context.Context, hours, limit int) ([]map[strin
 	}
 	defer rows.Close()
 
-	var result []map[string]any
+	result := []map[string]any{}
 	for rows.Next() {
 		var id uuid.UUID
 		var repTitle *string
@@ -175,6 +189,9 @@ func (s *Service) GetStories(ctx context.Context, hours, limit int) ([]map[strin
 		}
 		result = append(result, item)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read stories: %w", err)
+	}
 	return result, nil
 }
 
@@ -183,11 +200,10 @@ func (s *Service) SearchFacts(ctx context.Context, query string, limit int) ([]m
 	if limit <= 0 {
 		limit = 10
 	}
-	vec, err := s.embed.Embed(ctx, query)
+	v, err := s.embedQuery(ctx, query)
 	if err != nil {
-		return nil, fmt.Errorf("embed query: %w", err)
+		return nil, err
 	}
-	v := pgvector.NewVector(vec)
 
 	rows, err := s.pool.Query(ctx, `
 		SELECT f.id, f.fact_text, f.confidence, f.occurred_at,
@@ -202,7 +218,7 @@ func (s *Service) SearchFacts(ctx context.Context, query string, limit int) ([]m
 	}
 	defer rows.Close()
 
-	var result []map[string]any
+	result := []map[string]any{}
 	for rows.Next() {
 		var id uuid.UUID
 		var factText string
@@ -211,6 +227,9 @@ func (s *Service) SearchFacts(ctx context.Context, query string, limit int) ([]m
 		var similarity float64
 		if err := rows.Scan(&id, &factText, &confidence, &occurredAt, &similarity); err != nil {
 			continue
+		}
+		if math.IsNaN(similarity) {
+			continue // all-zero embedding, see SearchNews
 		}
 		item := map[string]any{
 			"id":          id.String(),
@@ -223,7 +242,23 @@ func (s *Service) SearchFacts(ctx context.Context, query string, limit int) ([]m
 		}
 		result = append(result, item)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read similar facts: %w", err)
+	}
 	return result, nil
+}
+
+// embedQuery embeds a search text. Some embedding servers answer a failure with
+// an all-zero vector, which has no defined distance to any other.
+func (s *Service) embedQuery(ctx context.Context, query string) (pgvector.Vector, error) {
+	vec, err := s.embed.Embed(ctx, query)
+	if err != nil {
+		return pgvector.Vector{}, fmt.Errorf("embed query: %w", err)
+	}
+	if !slices.ContainsFunc(vec, func(v float32) bool { return v != 0 }) {
+		return pgvector.Vector{}, errEmptyEmbedding
+	}
+	return pgvector.NewVector(vec), nil
 }
 
 // GetRecentNews returns the latest N news items.
@@ -232,7 +267,7 @@ func (s *Service) GetRecentNews(ctx context.Context, limit int, relevantOnly boo
 		limit = 10
 	}
 	sql := `SELECT ni.id, ni.title, ni.url, ni.published_at, ni.news_story,
-		       s.name AS source_name, ni.is_relevant
+		       s.name AS source_name, COALESCE(ni.is_relevant, false)
 		FROM news_item ni JOIN source s ON s.id = ni.source_id`
 	sql += " WHERE ni.is_news = true AND COALESCE(ni.quality_score, 0) >= 0"
 	if relevantOnly {
@@ -245,7 +280,7 @@ func (s *Service) GetRecentNews(ctx context.Context, limit int, relevantOnly boo
 	}
 	defer rows.Close()
 
-	var result []map[string]any
+	result := []map[string]any{}
 	for rows.Next() {
 		var id uuid.UUID
 		var title, url, newsStory, sourceName *string
@@ -269,45 +304,70 @@ func (s *Service) GetRecentNews(ctx context.Context, limit int, relevantOnly boo
 		}
 		result = append(result, item)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read recent news: %w", err)
+	}
 	return result, nil
+}
+
+// searchName reduces a name to the form of Sleeper's search_full_name, letters
+// and digits in lower case: "A.J. Brown" and "AJ Brown" both become "ajbrown".
+func searchName(name string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return unicode.ToLower(r)
+		}
+		return -1
+	}, name)
+}
+
+// buildSearchPlayersQuery constructs the SQL and bound parameters for SearchPlayers.
+func buildSearchPlayersQuery(query string, position *string, limit int) (string, []any) {
+	if limit <= 0 {
+		limit = 25
+	}
+	name := strings.ToLower(strings.TrimSpace(query))
+	sql := `SELECT p.sleeper_player_id, p.full_name, p.position,
+		       COALESCE(NULLIF(p.team_abbr, ''), p.team, '') AS team,
+		       p.age, p.status, p.active, p.injury_status, p.depth_chart_position
+		FROM player p
+		LEFT JOIN player_ranking r ON r.player_id = p.id AND r.source = 'Dynasty Daddy' AND r.market = 14
+		WHERE (lower(p.full_name) LIKE $1 OR lower(p.search_full_name) LIKE $2 OR lower(p.last_name) LIKE $1)`
+	params := []any{"%" + name + "%", "%" + cmp.Or(searchName(name), name) + "%"}
+	if position != nil && *position != "" {
+		params = append(params, *position)
+		sql += fmt.Sprintf(" AND p.position = $%d", len(params))
+	}
+	// The table also holds retired players: without an order they push out active
+	// ones when a common name has more matches than the limit.
+	params = append(params, limit)
+	sql += fmt.Sprintf(" ORDER BY p.active DESC, r.trade_value DESC NULLS LAST, p.sleeper_player_id LIMIT $%d", len(params))
+	return sql, params
 }
 
 // SearchPlayers searches the player table by name.
 func (s *Service) SearchPlayers(ctx context.Context, query string, position *string, limit int) ([]map[string]any, error) {
-	if limit <= 0 {
-		limit = 25
-	}
-	q := "%" + strings.ToLower(query) + "%"
-	sql := `SELECT sleeper_player_id, full_name, position, team, team_abbr,
-		       age, status, active, injury_status, depth_chart_position
-		FROM player WHERE lower(full_name) LIKE $1 OR lower(search_full_name) LIKE $1
-		       OR lower(last_name) LIKE $1`
-	params := []any{q}
-	if position != nil && *position != "" {
-		sql += " AND position = $2"
-		params = append(params, *position)
-	}
-	sql += fmt.Sprintf(" LIMIT %d", limit)
+	sql, params := buildSearchPlayersQuery(query, position, limit)
 	rows, err := s.pool.Query(ctx, sql, params...)
 	if err != nil {
 		return nil, fmt.Errorf("query players: %w", err)
 	}
 	defer rows.Close()
 
-	var result []map[string]any
+	result := []map[string]any{}
 	for rows.Next() {
 		var sleeperID string
-		var fullName, pos, team, teamAbbr, status, injStatus, dcPos *string
+		var fullName, pos, team, status, injStatus, dcPos *string
 		var age *int
 		var active bool
-		if err := rows.Scan(&sleeperID, &fullName, &pos, &team, &teamAbbr, &age, &status, &active, &injStatus, &dcPos); err != nil {
+		if err := rows.Scan(&sleeperID, &fullName, &pos, &team, &age, &status, &active, &injStatus, &dcPos); err != nil {
 			continue
 		}
 		item := map[string]any{
 			colPlayerID: sleeperID,
 			colFullName: util.StrOrEmpty(fullName),
 			colPosition: util.StrOrEmpty(pos),
-			colTeam:     util.StrOrEmpty(teamAbbr),
+			colTeam:     util.StrOrEmpty(team),
 			"active":    active,
 		}
 		if age != nil {
@@ -318,32 +378,53 @@ func (s *Service) SearchPlayers(ctx context.Context, query string, position *str
 		}
 		result = append(result, item)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read players: %w", err)
+	}
 	return result, nil
 }
 
 // GetPlayer returns full player profile.
 func (s *Service) GetPlayer(ctx context.Context, playerID string) (map[string]any, error) {
-	var sleeperID, fullName, pos, team, teamAbbr, status, injStatus, injBodyPart, injNotes *string
+	var sleeperID, fullName, pos, team, status, injStatus, injBodyPart, injNotes *string
 	var age, yearsExp *int
 	var active bool
 	err := s.pool.QueryRow(ctx, `
-		SELECT sleeper_player_id, full_name, position, team, team_abbr, status,
-		       active, age, years_exp, injury_status, injury_body_part, injury_notes
-		FROM player WHERE sleeper_player_id = $1
-	`, playerID).Scan(&sleeperID, &fullName, &pos, &team, &teamAbbr, &status,
+		SELECT p.sleeper_player_id, p.full_name, p.position,
+		       COALESCE(NULLIF(p.team_abbr, ''), p.team, '') AS team,
+		       p.status, p.active, p.age, p.years_exp,
+		       p.injury_status, p.injury_body_part, p.injury_notes
+		FROM player p WHERE p.sleeper_player_id = $1
+	`, playerID).Scan(&sleeperID, &fullName, &pos, &team, &status,
 		&active, &age, &yearsExp, &injStatus, &injBodyPart, &injNotes)
 	if err != nil {
 		return nil, fmt.Errorf("query player %s: %w", playerID, err)
 	}
+	return buildPlayerProfile(playerID, fullName, pos, team, status, active, age, yearsExp, injStatus, injBodyPart, injNotes), nil
+}
+
+func buildPlayerProfile(
+	playerID string,
+	fullName, pos, team, status *string,
+	active bool,
+	age, yearsExp *int,
+	injStatus, injBodyPart, injNotes *string,
+) map[string]any {
 	item := map[string]any{
 		colPlayerID: playerID,
 		colFullName: util.StrOrEmpty(fullName),
 		colPosition: util.StrOrEmpty(pos),
-		colTeam:     util.StrOrEmpty(teamAbbr),
+		colTeam:     util.StrOrEmpty(team),
 		"active":    active,
+	}
+	if status != nil && *status != "" {
+		item["status"] = *status
 	}
 	if age != nil {
 		item["age"] = *age
+	}
+	if yearsExp != nil {
+		item["years_exp"] = *yearsExp
 	}
 	if injStatus != nil {
 		item["injury_status"] = *injStatus
@@ -351,7 +432,48 @@ func (s *Service) GetPlayer(ctx context.Context, playerID string) (map[string]an
 	if injBodyPart != nil {
 		item["injury_body_part"] = *injBodyPart
 	}
-	return item, nil
+	if injNotes != nil && *injNotes != "" {
+		item["injury_notes"] = *injNotes
+	}
+	return item
+}
+
+// buildRankingsQuery constructs the SQL and bound parameters for GetRankings.
+func buildRankingsQuery(position *string, limit int, source string, market int, superflex bool) (string, []any) {
+	if limit <= 0 {
+		limit = 15
+	}
+	if source == "" {
+		source = srcFantasyCalc
+	}
+
+	valueCol, overallCol, posRankCol := rankingColumns(source, superflex)
+	orderBy := rankingsOrderBy(source, position, valueCol, overallCol, posRankCol)
+
+	sql := fmt.Sprintf(`
+		SELECT p.sleeper_player_id, p.full_name, p.position, r.team,
+		       %s, %s, %s
+		FROM player p JOIN player_ranking r ON r.player_id = p.id
+		WHERE r.source = $1 AND r.market = $2
+	`, valueCol, overallCol, posRankCol)
+	params := []any{source, market}
+	if position != nil && *position != "" {
+		params = append(params, *position)
+		sql += fmt.Sprintf(" AND p.position = $%d", len(params))
+	}
+	params = append(params, limit)
+	sql += fmt.Sprintf(" ORDER BY %s LIMIT $%d", orderBy, len(params))
+	return sql, params
+}
+
+func rankingsOrderBy(source string, position *string, valueCol, overallCol, posRankCol string) string {
+	if source == srcFantasyPros {
+		if position != nil && *position != "" {
+			return posRankCol + " ASC NULLS LAST"
+		}
+		return overallCol + " ASC NULLS LAST"
+	}
+	return valueCol + " DESC NULLS LAST"
 }
 
 // GetRankings returns dynasty trade values.
@@ -363,27 +485,7 @@ func (s *Service) GetRankings(
 	market int,
 	superflex bool,
 ) ([]map[string]any, error) {
-	if limit <= 0 {
-		limit = 15
-	}
-	if source == "" {
-		source = srcFantasyCalc
-	}
-
-	valueCol, overallCol, posRankCol := rankingColumns(source, superflex)
-
-	sql := fmt.Sprintf(`
-		SELECT p.sleeper_player_id, p.full_name, p.position, r.team,
-		       %s, %s, %s
-		FROM player p JOIN player_ranking r ON r.player_id = p.id
-		WHERE r.source = $1 AND r.market = $2
-	`, valueCol, overallCol, posRankCol)
-	params := []any{source, market}
-	if position != nil && *position != "" {
-		sql += " AND p.position = $3"
-		params = append(params, *position)
-	}
-	sql += fmt.Sprintf(" ORDER BY %s DESC NULLS LAST LIMIT %d", valueCol, limit)
+	sql, params := buildRankingsQuery(position, limit, source, market, superflex)
 
 	rows, err := s.pool.Query(ctx, sql, params...)
 	if err != nil {
@@ -415,6 +517,9 @@ func (s *Service) GetRankings(
 			item["position_rank"] = *posRank
 		}
 		result = append(result, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read rankings: %w", err)
 	}
 	return result, nil
 }
@@ -475,6 +580,61 @@ func (s *Service) GetTrendingPlayers(ctx context.Context, trendType string, limi
 	return s.sleeper.GetTrendingPlayers(ctx, trendType, 24, limit)
 }
 
+// collectOwnedPlayerIDs returns the deduplicated set of Sleeper player IDs
+// rostered across active, taxi, and reserve slots in the given rosters.
+func collectOwnedPlayerIDs(rosters []sleeper.Roster) []string {
+	seen := make(map[string]struct{})
+	owned := make([]string, 0)
+	add := func(ids []string) {
+		for _, id := range ids {
+			if id == "" {
+				continue
+			}
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			owned = append(owned, id)
+		}
+	}
+	for i := range rosters {
+		r := &rosters[i]
+		add(r.Players)
+		add(r.Taxi)
+		add(r.Reserve)
+	}
+	return owned
+}
+
+// buildFreeAgentsQuery constructs the SQL and bound parameters for GetFreeAgents,
+// filtering owned players in SQL before applying LIMIT so deep dynasty leagues
+// return unowned players instead of being truncated.
+func buildFreeAgentsQuery(ownedIDs []string, position *string, limit int, superflex bool) (string, []any) {
+	if limit <= 0 {
+		limit = 15
+	}
+	valueCol := tradeValueColumn(srcDynastyDaddy, superflex)
+
+	sql := fmt.Sprintf(`
+		SELECT p.sleeper_player_id, p.full_name, p.position,
+		       COALESCE(NULLIF(p.team_abbr, ''), p.team, '') AS team, %s
+		FROM player p JOIN player_ranking r ON r.player_id = p.id
+		WHERE r.source = 'Dynasty Daddy' AND r.market = 14
+	`, valueCol)
+	params := []any{}
+	if position != nil && *position != "" {
+		params = append(params, *position)
+		sql += fmt.Sprintf(" AND p.position = $%d", len(params))
+	}
+	if len(ownedIDs) > 0 {
+		params = append(params, ownedIDs)
+		sql += fmt.Sprintf(" AND NOT (p.sleeper_player_id = ANY($%d))", len(params))
+	}
+	params = append(params, limit)
+	sql += fmt.Sprintf(" ORDER BY %s DESC NULLS LAST LIMIT $%d", valueCol, len(params))
+	return sql, params
+}
+
 // GetFreeAgents returns top ranked free agents in a league.
 func (s *Service) GetFreeAgents(
 	ctx context.Context,
@@ -483,75 +643,40 @@ func (s *Service) GetFreeAgents(
 	limit int,
 	superflex bool,
 ) ([]map[string]any, error) {
-	if limit <= 0 {
-		limit = 15
-	}
-	// Get rosters
 	rosters, err := s.sleeper.GetLeagueRosters(ctx, leagueID)
 	if err != nil {
 		return nil, err
 	}
-	// Build owned set
-	owned := make(map[string]bool)
-	for i := range rosters {
-		r := &rosters[i]
-		for _, p := range r.Players {
-			owned[p] = true
-		}
-		for _, p := range r.Taxi {
-			owned[p] = true
-		}
-		for _, p := range r.Reserve {
-			owned[p] = true
-		}
-	}
+	ownedIDs := collectOwnedPlayerIDs(rosters)
 
-	valueCol := tradeValueColumn("Dynasty Daddy", superflex)
-
-	sql := fmt.Sprintf(`
-		SELECT p.sleeper_player_id, p.full_name, p.position, p.team_abbr, %s
-		FROM player p JOIN player_ranking r ON r.player_id = p.id
-		WHERE r.source = 'Dynasty Daddy' AND r.market = 14
-	`, valueCol)
-	params := []any{}
-	if position != nil && *position != "" {
-		sql += " AND p.position = $1"
-		params = append(params, *position)
-	}
-	sql += fmt.Sprintf(" ORDER BY %s DESC NULLS LAST LIMIT 200", valueCol)
-
+	sql, params := buildFreeAgentsQuery(ownedIDs, position, limit, superflex)
 	rows, err := s.pool.Query(ctx, sql, params...)
 	if err != nil {
 		return nil, fmt.Errorf("query dynasty values: %w", err)
 	}
 	defer rows.Close()
 
-	var result []map[string]any
-	count := 0
+	result := []map[string]any{}
 	for rows.Next() {
 		var sleeperID string
-		var fullName, pos, teamAbbr *string
+		var fullName, pos, team *string
 		var tradeValue *int
-		if err := rows.Scan(&sleeperID, &fullName, &pos, &teamAbbr, &tradeValue); err != nil {
-			continue
-		}
-		if owned[sleeperID] {
+		if err := rows.Scan(&sleeperID, &fullName, &pos, &team, &tradeValue); err != nil {
 			continue
 		}
 		item := map[string]any{
 			colPlayerID: sleeperID,
 			colFullName: util.StrOrEmpty(fullName),
 			colPosition: util.StrOrEmpty(pos),
-			colTeam:     util.StrOrEmpty(teamAbbr),
+			colTeam:     util.StrOrEmpty(team),
 		}
 		if tradeValue != nil {
 			item["trade_value"] = *tradeValue
 		}
 		result = append(result, item)
-		count++
-		if count >= limit {
-			break
-		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read dynasty values: %w", err)
 	}
 	return result, nil
 }
@@ -564,7 +689,7 @@ func (s *Service) EvaluateTrade(
 	superflex bool,
 ) (map[string]any, error) {
 	lf, hasLF := models.LeagueFormats[leagueID]
-	source := "Dynasty Daddy"
+	source := srcDynastyDaddy
 	market := 14
 	if hasLF && lf.Market != nil {
 		source = srcFantasyCalc
@@ -573,15 +698,17 @@ func (s *Service) EvaluateTrade(
 
 	valueCol := tradeValueColumn(source, superflex)
 
-	valuePlayers := func(names []string) ([]map[string]any, int) {
-		var items []map[string]any
+	unvalued := 0
+	valuePlayers := func(names []string) ([]map[string]any, int, error) {
+		items := []map[string]any{}
 		total := 0
 		for _, name := range names {
 			name = strings.TrimSpace(name)
 			if name == "" {
 				continue
 			}
-			// Search by name
+			// Search by name. Another spelling has to match the whole name:
+			// a part of it can span two words, as "hall" does in "joshallen".
 			q := "%" + strings.ToLower(name) + "%"
 			var sleeperID string
 			var fullName *string
@@ -590,17 +717,23 @@ func (s *Service) EvaluateTrade(
 				SELECT p.sleeper_player_id, p.full_name, %s
 				FROM player p JOIN player_ranking r ON r.player_id = p.id
 				WHERE r.source = $1 AND r.market = $2
-				  AND (lower(p.full_name) LIKE $3 OR lower(p.last_name) LIKE $3)
+				  AND (lower(p.full_name) LIKE $3 OR lower(p.last_name) LIKE $3 OR lower(p.search_full_name) = $4)
 				ORDER BY %s DESC NULLS LAST LIMIT 1
-			`, valueCol, valueCol), source, market, q).Scan(&sleeperID, &fullName, &tradeValue)
-			if err != nil {
+			`, valueCol, valueCol), source, market, q, searchName(name)).Scan(&sleeperID, &fullName, &tradeValue)
+			if errors.Is(err, pgx.ErrNoRows) {
+				unvalued++
 				items = append(items, map[string]any{colName: name, statusFound: false})
 				continue
+			}
+			if err != nil {
+				return nil, 0, fmt.Errorf("query trade value of %q: %w", name, err)
 			}
 			val := 0
 			if tradeValue != nil {
 				val = *tradeValue
 				total += val
+			} else {
+				unvalued++
 			}
 			items = append(items, map[string]any{
 				colPlayerID:   sleeperID,
@@ -609,17 +742,26 @@ func (s *Service) EvaluateTrade(
 				statusFound:   true,
 			})
 		}
-		return items, total
+		return items, total, nil
 	}
 
-	giveItems, giveTotal := valuePlayers(giveNames)
-	getItems, getTotal := valuePlayers(getNames)
+	giveItems, giveTotal, err := valuePlayers(giveNames)
+	if err != nil {
+		return nil, err
+	}
+	getItems, getTotal, err := valuePlayers(getNames)
+	if err != nil {
+		return nil, err
+	}
 
 	delta := giveTotal - getTotal
 	recommendation := "fair"
-	if delta > 500 {
+	switch {
+	case unvalued > 0: // it counts as 0, which can turn the verdict around
+		recommendation = "incomplete: an item has no trade value"
+	case delta > 500:
 		recommendation = "you're overpaying"
-	} else if delta < -500 {
+	case delta < -500:
 		recommendation = "good deal for you"
 	}
 
@@ -655,7 +797,7 @@ func (s *Service) EvaluateRoster(ctx context.Context, leagueID, userID string, s
 
 	players := myRoster.Players
 	lf, hasLF := models.LeagueFormats[leagueID]
-	source := "Dynasty Daddy"
+	source := srcDynastyDaddy
 	market := 14
 	if hasLF && lf.Market != nil {
 		source = srcFantasyCalc
@@ -664,37 +806,12 @@ func (s *Service) EvaluateRoster(ctx context.Context, leagueID, userID string, s
 
 	valueCol := tradeValueColumn(source, superflex)
 
-	// One batched query instead of one QueryRow per roster player — the
-	// LEFT JOIN still means an unranked player gets a row with a nil
-	// trade_value, and a player_id absent from the player table entirely
-	// (checked below via the `found` map) still reports found:false.
-	type rosterRow struct {
-		fullName, pos, teamAbbr *string
-		age                     *int
-		tradeValue              *int
-	}
-	found := make(map[string]rosterRow, len(players))
-	if len(players) > 0 {
-		rows, err := s.pool.Query(ctx, fmt.Sprintf(`
-			SELECT p.sleeper_player_id, p.full_name, p.position, p.team_abbr, p.age, %s
-			FROM player p LEFT JOIN player_ranking r ON r.player_id = p.id AND r.source = $1 AND r.market = $2
-			WHERE p.sleeper_player_id = ANY($3)
-		`, valueCol), source, market, players)
-		if err != nil {
-			return nil, fmt.Errorf("query roster values: %w", err)
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var sid string
-			var r rosterRow
-			if err := rows.Scan(&sid, &r.fullName, &r.pos, &r.teamAbbr, &r.age, &r.tradeValue); err != nil {
-				continue
-			}
-			found[sid] = r
-		}
+	found, err := s.fetchRosterValues(ctx, players, source, market, valueCol)
+	if err != nil {
+		return nil, err
 	}
 
-	var rosterItems []map[string]any
+	rosterItems := []map[string]any{}
 	totalValue := 0
 	for _, sid := range players {
 		r, ok := found[sid]
@@ -711,7 +828,7 @@ func (s *Service) EvaluateRoster(ctx context.Context, leagueID, userID string, s
 			colPlayerID:   sid,
 			"full_name":   util.StrOrEmpty(r.fullName),
 			colPosition:   util.StrOrEmpty(r.pos),
-			colTeam:       util.StrOrEmpty(r.teamAbbr),
+			colTeam:       util.StrOrEmpty(r.team),
 			"trade_value": val,
 		}
 		if r.age != nil {
@@ -727,6 +844,52 @@ func (s *Service) EvaluateRoster(ctx context.Context, leagueID, userID string, s
 		"total_value":  totalValue,
 		"player_count": len(rosterItems),
 	}, nil
+}
+
+// rosterRow holds the player data EvaluateRoster reports for one roster slot.
+type rosterRow struct {
+	fullName, pos, team *string
+	age                 *int
+	tradeValue          *int
+}
+
+// fetchRosterValues looks up a roster's players by Sleeper ID, in one batched
+// query instead of one QueryRow per player. The LEFT JOIN still means an
+// unranked player gets a row with a nil trade value; a player missing from the
+// player table entirely is missing from the result.
+func (s *Service) fetchRosterValues(
+	ctx context.Context,
+	players []string,
+	source string,
+	market int,
+	valueCol string,
+) (map[string]rosterRow, error) {
+	found := make(map[string]rosterRow, len(players))
+	if len(players) == 0 {
+		return found, nil
+	}
+	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
+		SELECT p.sleeper_player_id, p.full_name, p.position,
+		       COALESCE(NULLIF(p.team_abbr, ''), p.team, '') AS team, p.age, %s
+		FROM player p LEFT JOIN player_ranking r ON r.player_id = p.id AND r.source = $1 AND r.market = $2
+		WHERE p.sleeper_player_id = ANY($3)
+	`, valueCol), source, market, players)
+	if err != nil {
+		return nil, fmt.Errorf("query roster values: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var sid string
+		var r rosterRow
+		if err := rows.Scan(&sid, &r.fullName, &r.pos, &r.team, &r.age, &r.tradeValue); err != nil {
+			continue
+		}
+		found[sid] = r
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read roster values: %w", err)
+	}
+	return found, nil
 }
 
 // tradeValueColumn returns the player_ranking trade-value column to use
@@ -749,8 +912,9 @@ func tradeValueColumn(source string, superflex bool) string {
 // expressions for a GetRankings query. For FantasyCalc the trade_value is
 // always r.trade_value (format is encoded in the market), but when superflex
 // is requested the sf rank columns are used with a COALESCE fallback to the
-// standard ranks for rows where sf data is NULL. For other sources, superflex
-// selects the sf_ columns outright.
+// standard ranks for rows where sf data is NULL. FantasyPros ECR has no sf data
+// at all, so it always falls back. For other sources, superflex selects the sf_
+// columns outright.
 func rankingColumns(source string, superflex bool) (string, string, string) {
 	vCol := rankColTradeValue
 	oCol := rankColOverall
@@ -758,7 +922,7 @@ func rankingColumns(source string, superflex bool) (string, string, string) {
 	if !superflex {
 		return vCol, oCol, pCol
 	}
-	if source == srcFantasyCalc {
+	if source == srcFantasyCalc || source == srcFantasyPros {
 		oCol = "COALESCE(r.sf_overall_rank, r.overall_rank)"
 		pCol = "COALESCE(r.sf_position_rank, r.position_rank)"
 		return vCol, oCol, pCol

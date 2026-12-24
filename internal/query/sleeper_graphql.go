@@ -21,7 +21,7 @@ var (
 	errGraphQLNotConfigured = errors.New("sleeper GraphQL client is not configured")
 	errGraphQLLeagueID      = errors.New("league_id is required")
 	errGraphQLPlayerID      = errors.New("player_id is required")
-	errGraphQLWeek          = errors.New("week is required: the sport has no current week")
+	errGraphQLWeek          = errors.New("week is required: this season and season type have no current week")
 	errConfirmRequired      = errors.New("confirm must be true to create a transaction")
 	errTransactionEmpty     = errors.New("a transaction needs at least one add or one drop")
 	errTransactionOverlap   = errors.New("a player cannot be both added and dropped")
@@ -162,10 +162,14 @@ func (s *Service) Scores(
 		return nil, withGraphQLErrorHint(err)
 	}
 	sport = orDefault(sport, sportNFL)
-	if season, week, err = resolveSeason(ctx, client, sport, season, week, true); err != nil {
+	when, err := resolveSeason(ctx, client, sport, seasonWeek{season, seasonType, week}, gameID == "")
+	if err != nil {
 		return nil, err
 	}
-	rows, err := client.Scores(ctx, sport, season, orDefault(seasonType, seasonTypeRegular), week, gameID)
+	if gameID == "" && when.week <= 0 {
+		return nil, errGraphQLWeek
+	}
+	rows, err := client.Scores(ctx, sport, when.season, orDefault(when.seasonType, seasonTypeRegular), when.week, gameID)
 	if err != nil {
 		return nil, withGraphQLErrorHint(err)
 	}
@@ -281,41 +285,50 @@ func withGraphQLErrorHint(err error) error {
 	}
 }
 
+// seasonWeek names a week of a sport. Weeks are counted per season type: week 1
+// of the postseason is not week 1 of the regular season.
+type seasonWeek struct {
+	season     string
+	seasonType string // pre, regular or post; empty when not given
+	week       int
+}
+
 // resolveSeason fills an omitted season, and an omitted week when wantWeek is
-// set, from the sport's current state at Sleeper. Nothing is fetched when both
-// values needed are already given.
+// set, from the sport's current state at Sleeper. The current week comes with
+// its season type, and stays out of a query for another season or season type.
+// Nothing is fetched when both values needed are already given.
 func resolveSeason(
 	ctx context.Context,
 	client *sleeper.GraphQLClient,
-	sport, season string,
-	week int,
+	sport string,
+	when seasonWeek,
 	wantWeek bool,
-) (string, int, error) {
-	if season != "" && (week > 0 || !wantWeek) {
-		return season, week, nil
+) (seasonWeek, error) {
+	if when.season != "" && (when.week > 0 || !wantWeek) {
+		return when, nil
 	}
 	info, err := client.SportInfo(ctx, sport)
 	if err != nil {
-		return "", 0, withGraphQLErrorHint(err)
+		return seasonWeek{}, withGraphQLErrorHint(err)
 	}
-	if season == "" {
-		season = info.Season
+	when.season = orDefault(when.season, info.Season)
+	seasonType := orDefault(info.SeasonType, seasonTypeRegular)
+	isCurrent := when.season == info.Season && orDefault(when.seasonType, seasonType) == seasonType
+	if wantWeek && when.week <= 0 && isCurrent && info.Week != nil && *info.Week > 0 {
+		when.week, when.seasonType = *info.Week, seasonType
 	}
-	if wantWeek && week <= 0 && info.Week != nil && info.Season == season {
-		week = *info.Week
-	}
-	return season, week, nil
+	return when, nil
 }
 
 // fillStatDefaults fills sport and season of a stat query, the week when the
 // query is for one week (wantWeek), and bounds the row limit of a list query.
 func fillStatDefaults(ctx context.Context, client *sleeper.GraphQLClient, q *sleeper.StatQuery, wantWeek bool) error {
 	q.Sport = orDefault(q.Sport, sportNFL)
-	season, week, err := resolveSeason(ctx, client, q.Sport, q.Season, q.Week, wantWeek)
+	when, err := resolveSeason(ctx, client, q.Sport, seasonWeek{q.Season, q.SeasonType, q.Week}, wantWeek)
 	if err != nil {
 		return err
 	}
-	q.Season, q.Week = season, week
+	q.Season, q.SeasonType, q.Week = when.season, when.seasonType, when.week
 	q.Limit = min(orDefaultPositive(q.Limit, defaultStatLimit), maxStatLimit)
 	return nil
 }
