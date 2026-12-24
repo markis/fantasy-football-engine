@@ -207,6 +207,11 @@ func (s *Service) CreateLeagueTransaction(ctx context.Context, req *TransactionR
 		"league_id", req.LeagueID, "type", txnType, "roster_id", rosterID, "adds", adds, "drops", drops)
 	txn, err := client.CreateLeagueTransaction(
 		ctx, req.LeagueID, txnType, rosterMap(adds, rosterID), rosterMap(drops, rosterID))
+	// Drop the league's cached data after an error too: when the response was
+	// lost, Sleeper may still have made the move.
+	if s.sleeper != nil {
+		s.sleeper.InvalidateLeague(req.LeagueID)
+	}
 	if err != nil {
 		// Sleeper may have applied it all the same, for example when only the
 		// reply was lost.

@@ -31,6 +31,14 @@ const (
 	// similarChunkLimit is how many of the nearest chunks are looked at for each
 	// chunk. It leaves room for several articles about the same news.
 	similarChunkLimit = 20
+
+	nearDupQuery = `
+		SELECT id, simhash FROM news_item
+		WHERE source_id = $1 AND simhash IS NOT NULL AND id != $2
+		  AND created_at < $3
+		  AND created_at >= $3::timestamptz - make_interval(hours => $4)
+		  AND COALESCE(is_news, true) AND COALESCE(quality_score, 0) >= 0
+	`
 )
 
 // DedupResult is the result of a dedup check run.
@@ -148,16 +156,10 @@ func (d *DedupChecker) CheckBatch(ctx context.Context, limit int) (*DedupResult,
 }
 
 // checkNearDup checks if an item is a near duplicate using simhash within the
-// configured dedup time window. Hidden items (evergreen or marked as duplicates)
-// do not count as originals, or neither article would be shown.
+// bounded timeWindowHours lookback window. Hidden items (evergreen or marked as
+// duplicates) do not count as originals, or neither article would be shown.
 func (d *DedupChecker) checkNearDup(ctx context.Context, it *dedupItem, result *DedupResult) bool {
-	nearRows, err := d.pool.Query(ctx, `
-		SELECT id, simhash FROM news_item
-		WHERE source_id = $1 AND simhash IS NOT NULL AND id != $2
-		  AND created_at < $3
-		  AND created_at >= $3 - make_interval(hours => $4)
-		  AND COALESCE(is_news, true) AND COALESCE(quality_score, 0) >= 0
-	`, it.sourceID, it.id, it.createdAt, timeWindowHours)
+	nearRows, err := d.pool.Query(ctx, nearDupQuery, it.sourceID, it.id, it.createdAt, timeWindowHours)
 	if err != nil {
 		return false
 	}

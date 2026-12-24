@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"ff-engine/internal/config"
 	"ff-engine/internal/db"
@@ -30,8 +31,17 @@ func NewFPRankingsSyncer(pool *db.Pool, cfg *config.Config) *FPRankingsSyncer {
 }
 
 const (
-	fpRankingsSource = "FantasyPros ECR"
-	fpRankingsMarket = 1
+	fpRankingsSource   = "FantasyPros ECR"
+	fpRankingsMarket   = 1
+	fpRankingUpsertSQL = `
+		INSERT INTO player_ranking (player_id, source, market, position, team,
+		                            overall_rank, position_rank, snapshot_date)
+		VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''), $6, $7, CURRENT_DATE)
+		ON CONFLICT (player_id, source, market) DO UPDATE SET
+			position = EXCLUDED.position, team = EXCLUDED.team,
+			overall_rank = EXCLUDED.overall_rank, position_rank = EXCLUDED.position_rank,
+			snapshot_date = CURRENT_DATE, updated_at = now()
+	`
 )
 
 // fpRankingsURLFmt is a var (not a const) so tests can point it at a stub server.
@@ -80,23 +90,28 @@ func (s *FPRankingsSyncer) Sync(ctx context.Context) (*FPRankingsResult, error) 
 		return nil, err
 	}
 
+	// A matched player is fresh even if its upsert fails: the source still ranks
+	// the player, so deleteStaleRankings must keep the stored row.
 	var playersWithDyn, matched, unmatched int
 	var freshIDs []uuid.UUID
+	var batch pgx.Batch
 	for _, p := range players {
-		out := s.processFPRankingRecord(ctx, p, byNameTeam)
+		out := queueFPRankingRecord(&batch, p, byNameTeam)
 		if out.hasDyn {
 			playersWithDyn++
-		}
-		if out.matched {
-			matched++
 		}
 		if out.unmatched {
 			unmatched++
 		}
-		if out.fresh {
+		if out.matched {
 			freshIDs = append(freshIDs, out.pid)
 		}
+		if batch.Len() >= dbBatchSize {
+			matched += sendBatchExec(ctx, s.pool, &batch, "FP ranking upsert")
+			batch = pgx.Batch{}
+		}
 	}
+	matched += sendBatchExec(ctx, s.pool, &batch, "FP ranking upsert")
 
 	// Delete stale rows for this source/market, but only once we know we
 	// have fresh data to replace them — never wipe on an empty/failed sync.
@@ -152,17 +167,14 @@ func (s *FPRankingsSyncer) playerIDsByNameTeam(ctx context.Context) (map[string]
 	return byNameTeam, nil
 }
 
-// fpRankOutcome captures the per-record result of processFPRankingRecord.
-// Records lacking a dynasty ECR rank have hasDyn=false and are not counted in
-// PlayersWithDyn or Unmatched. Failed upserts have hasDyn=true, matched=false,
-// but stay fresh: the source still ranks the player, so deleteStaleRankings
-// must keep the stored row.
+// fpRankOutcome captures the per-record result of queueFPRankingRecord. Records
+// lacking a dynasty ECR rank have hasDyn=false and are not counted in
+// PlayersWithDyn or Unmatched.
 type fpRankOutcome struct {
 	pid       uuid.UUID
 	hasDyn    bool
 	matched   bool
 	unmatched bool
-	fresh     bool
 }
 
 type parsedFPRanking struct {
@@ -233,9 +245,9 @@ func matchNameKey(byNameTeam map[string]uuid.UUID, nameKey string) (uuid.UUID, b
 	return pid, ok
 }
 
-// processFPRankingRecord matches and upserts a single FantasyPros ECR
-// record.
-func (s *FPRankingsSyncer) processFPRankingRecord(ctx context.Context, p map[string]any, byNameTeam map[string]uuid.UUID) fpRankOutcome {
+// queueFPRankingRecord matches a single FantasyPros ECR record and queues its
+// upsert onto batch.
+func queueFPRankingRecord(batch *pgx.Batch, p map[string]any, byNameTeam map[string]uuid.UUID) fpRankOutcome {
 	rec, ok := parseFPRankingRecord(p)
 	if !ok {
 		return fpRankOutcome{}
@@ -246,21 +258,8 @@ func (s *FPRankingsSyncer) processFPRankingRecord(ctx context.Context, p map[str
 		return fpRankOutcome{hasDyn: true, unmatched: true}
 	}
 
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO player_ranking (player_id, source, market, position, team,
-		                            overall_rank, position_rank, snapshot_date)
-		VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''), $6, $7, CURRENT_DATE)
-		ON CONFLICT (player_id, source, market) DO UPDATE SET
-			position = EXCLUDED.position, team = EXCLUDED.team,
-			overall_rank = EXCLUDED.overall_rank, position_rank = EXCLUDED.position_rank,
-			snapshot_date = CURRENT_DATE, updated_at = now()
-	`, pid, fpRankingsSource, fpRankingsMarket, rec.pos, rec.team, rec.overall, rec.posRank)
-	if err != nil {
-		slog.Warn("FP ranking upsert", "player", pid, "err", err)
-		return fpRankOutcome{pid: pid, hasDyn: true, fresh: true}
-	}
-
-	return fpRankOutcome{pid: pid, hasDyn: true, matched: true, fresh: true}
+	batch.Queue(fpRankingUpsertSQL, pid, fpRankingsSource, fpRankingsMarket, rec.pos, rec.team, rec.overall, rec.posRank)
+	return fpRankOutcome{pid: pid, hasDyn: true, matched: true}
 }
 
 func getNested(m map[string]any, key string) (map[string]any, bool) {

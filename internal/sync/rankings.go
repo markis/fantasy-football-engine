@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"ff-engine/internal/db"
 	"ff-engine/internal/telemetry"
@@ -82,6 +83,22 @@ var rankingDataCols = []rankingCol{
 	{"percent_started", colTypeText},
 }
 
+var ddRankingUpsertSQL = buildDDRankingUpsertSQL()
+
+func buildDDRankingUpsertSQL() string {
+	colNames := make([]string, len(rankingDataCols))
+	for i, c := range rankingDataCols {
+		colNames[i] = c.name
+	}
+	up := buildUpsertParts(colNames, 4)
+	return fmt.Sprintf(`
+		INSERT INTO player_ranking (player_id, source, market, %s, data_date, snapshot_date)
+		VALUES ($1, $2, $3, %s, $%d, CURRENT_DATE)
+		ON CONFLICT (player_id, source, market) DO UPDATE SET
+			%s, data_date = EXCLUDED.data_date, snapshot_date = CURRENT_DATE, updated_at = now()
+	`, up.colNames, up.placeholders, len(rankingDataCols)+4, up.updates)
+}
+
 // RankingsSyncer syncs dynasty rankings from Dynasty Daddy.
 type RankingsSyncer struct {
 	pool   *db.Pool
@@ -138,18 +155,23 @@ func (s *RankingsSyncer) Sync(ctx context.Context, market int, source string) (*
 		return nil, err
 	}
 
-	colNames := make([]string, len(rankingDataCols))
-	for i, c := range rankingDataCols {
-		colNames[i] = c.name
-	}
-	up := buildUpsertParts(colNames, 4)
-
+	// A matched player is fresh even if its upsert fails: the source still ranks
+	// the player, so deleteStaleRankings must keep the stored row.
 	var freshIDs []uuid.UUID
+	var batch pgx.Batch
 	for _, p := range data {
-		pid, fresh := s.processRankingRecord(ctx, p, market, source, up, sid2pid, result)
-		if fresh {
-			freshIDs = append(freshIDs, pid)
+		pid, matched := queueRankingRecord(&batch, p, market, source, sid2pid, result)
+		if !matched {
+			continue
 		}
+		freshIDs = append(freshIDs, pid)
+		if batch.Len() >= dbBatchSize {
+			result.Matched += sendBatchExec(ctx, s.pool, &batch, "ranking upsert")
+			batch = pgx.Batch{}
+		}
+	}
+	if batch.Len() > 0 {
+		result.Matched += sendBatchExec(ctx, s.pool, &batch, "ranking upsert")
 	}
 
 	if removed, err := deleteStaleRankings(ctx, s.pool, source, market, freshIDs); err == nil {
@@ -202,12 +224,10 @@ func buildRankingParams(pid uuid.UUID, source string, market int, p map[string]a
 	return params
 }
 
-// processRankingRecord matches and upserts a single Dynasty Daddy record,
-// returning the matched player id and whether it should count as fresh. Fresh
-// means the source still ranks the player, even if the write failed:
-// deleteStaleRankings removes every row that is not fresh.
-func (s *RankingsSyncer) processRankingRecord(
-	ctx context.Context, p map[string]any, market int, source string, up upsertParts,
+// queueRankingRecord matches a single Dynasty Daddy record and queues its
+// upsert into batch, returning the matched player id and whether it matched.
+func queueRankingRecord(
+	batch *pgx.Batch, p map[string]any, market int, source string,
 	sid2pid map[string]uuid.UUID, result *RankingsSyncResult,
 ) (uuid.UUID, bool) {
 	sid := getRankingStr(p, "sleeper_id")
@@ -222,21 +242,7 @@ func (s *RankingsSyncer) processRankingRecord(
 		return uuid.UUID{}, false
 	}
 
-	params := buildRankingParams(pid, source, market, p)
-
-	sql := fmt.Sprintf(`
-		INSERT INTO player_ranking (player_id, source, market, %s, data_date, snapshot_date)
-		VALUES ($1, $2, $3, %s, $%d, CURRENT_DATE)
-		ON CONFLICT (player_id, source, market) DO UPDATE SET
-			%s, data_date = EXCLUDED.data_date, snapshot_date = CURRENT_DATE, updated_at = now()
-	`, up.colNames, up.placeholders, len(rankingDataCols)+4, up.updates)
-
-	if _, err := s.pool.Exec(ctx, sql, params...); err != nil {
-		slog.Warn("ranking upsert", "player", pid, "err", err)
-		return pid, true
-	}
-
-	result.Matched++
+	batch.Queue(ddRankingUpsertSQL, buildRankingParams(pid, source, market, p)...)
 	return pid, true
 }
 

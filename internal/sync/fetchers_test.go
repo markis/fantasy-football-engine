@@ -1,7 +1,6 @@
 package sync
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"math"
@@ -15,10 +14,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5"
 
 	"ff-engine/internal/config"
-	"ff-engine/internal/db"
 	"ff-engine/internal/models"
 )
 
@@ -337,50 +335,44 @@ func TestRosterPercent(t *testing.T) {
 	}
 }
 
-// failingPool returns a pool and a context on which every query fails, without
-// touching the network.
-func failingPool(t *testing.T) (context.Context, *db.Pool) {
-	t.Helper()
-	pool, err := pgxpool.New(t.Context(), "postgres://127.0.0.1:1/unused")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	return ctx, &db.Pool{Pool: pool}
-}
-
 // deleteStaleRankings removes every row that is not fresh, so a ranked player
 // whose write failed has to stay fresh or it loses the row it already had.
 func TestFailedRankingUpsertKeepsPlayerFresh(t *testing.T) {
-	ctx, pool := failingPool(t)
 	pid := uuid.New()
+	conn := &fakeBatchConn{bad: pid} // rejects every statement for this player
 
-	result := &RankingsSyncResult{}
-	got, fresh := NewRankingsSyncer(pool).processRankingRecord(ctx, map[string]any{"sleeper_id": "1"}, defaultRankingsMarket,
-		defaultRankingsSource, upsertParts{}, map[string]uuid.UUID{"1": pid}, result)
-	if got != pid || !fresh {
-		t.Errorf("Dynasty Daddy: pid=%v fresh=%v, want %v and fresh", got, fresh, pid)
-	}
-	if result.Matched != 0 {
-		t.Errorf("Dynasty Daddy: failed upsert counted as matched")
+	var batch pgx.Batch
+	got, fresh := queueRankingRecord(&batch, map[string]any{"sleeper_id": "1"}, defaultRankingsMarket,
+		defaultRankingsSource, map[string]uuid.UUID{"1": pid}, &RankingsSyncResult{})
+	if stored := sendBatchExec(t.Context(), conn, &batch, "test"); got != pid || !fresh || stored != 0 {
+		t.Errorf("Dynasty Daddy: pid=%v fresh=%v stored=%d, want %v, fresh and not stored", got, fresh, stored, pid)
 	}
 
-	fcResult := &FantasyCalcResult{}
-	got, fresh = NewFantasyCalcSyncer(pool).processFantasyCalcRecord(ctx, map[string]any{"player": map[string]any{"sleeperId": "1"}},
-		models.FormatCombos[0], map[string]uuid.UUID{"1": pid}, fantasyCalcSource, nil, fcResult)
-	if got != pid || !fresh || fcResult.Matched != 0 {
-		t.Errorf("FantasyCalc: pid=%v fresh=%v matched=%d, want %v, fresh and not matched", got, fresh, fcResult.Matched, pid)
+	batch = pgx.Batch{}
+	got, fresh = queueFantasyCalcRecord(&batch, map[string]any{"player": map[string]any{"sleeperId": "1"}},
+		models.FormatCombos[0], map[string]uuid.UUID{"1": pid}, fantasyCalcSource, &FantasyCalcResult{})
+	if stored := flushFantasyCalcBatch(t.Context(), conn, &batch); got != pid || !fresh || stored != 0 {
+		t.Errorf("FantasyCalc: pid=%v fresh=%v stored=%d, want %v, fresh and not stored", got, fresh, stored, pid)
 	}
 
-	out := NewFPRankingsSyncer(pool, nil).processFPRankingRecord(ctx, map[string]any{
+	batch = pgx.Batch{}
+	out := queueFPRankingRecord(&batch, map[string]any{
 		"player_name": "A Player",
 		"team_id":     "KC",
 		"rank":        map[string]any{"ECR": map[string]any{"DYN": map[string]any{"ALL": float64(1)}}},
 	}, map[string]uuid.UUID{"a player|KC": pid})
-	if out.pid != pid || !out.fresh || out.matched {
-		t.Errorf("FantasyPros: %+v, want pid %v, fresh and not matched", out, pid)
+	if stored := sendBatchExec(t.Context(), conn, &batch, "test"); out.pid != pid || !out.matched || stored != 0 {
+		t.Errorf("FantasyPros: %+v stored=%d, want pid %v, matched and not stored", out, stored, pid)
+	}
+}
+
+// Each player has a ranking and a history statement; only rankings count.
+func TestFlushFantasyCalcBatchCountsStoredRankings(t *testing.T) {
+	if got := flushFantasyCalcBatch(t.Context(), &fakeBatchConn{}, queueIDs(1, 1, 2, 2, 3, 3)); got != 3 {
+		t.Errorf("stored = %d, want 3", got)
+	}
+	if got := flushFantasyCalcBatch(t.Context(), &fakeBatchConn{bad: 2}, queueIDs(1, 1, 2, 2, 3, 3)); got != 2 {
+		t.Errorf("stored = %d with one player rejected, want 2", got)
 	}
 }
 
@@ -527,10 +519,9 @@ func TestMatchNameKey(t *testing.T) {
 	}
 }
 
-func TestProcessFPRankingRecordMatchesNameWithSuffix(t *testing.T) {
-	ctx, pool := failingPool(t)
+func TestQueueFPRankingRecordMatchesNameWithSuffix(t *testing.T) {
 	pid := uuid.New()
-	out := NewFPRankingsSyncer(pool, nil).processFPRankingRecord(ctx, map[string]any{
+	out := queueFPRankingRecord(&pgx.Batch{}, map[string]any{
 		"player_name": "Patrick Mahomes II",
 		"team_id":     "KC",
 		"rank":        map[string]any{"ECR": map[string]any{"DYN": map[string]any{"ALL": float64(63)}}},
