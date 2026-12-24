@@ -147,7 +147,8 @@ assesses nothing and both tools use Dynasty Daddy values.
 `evaluate_roster`, `evaluate_trade` and `get_free_agents` use superflex values in
 leagues that can start two quarterbacks. They take that from `sleeper.leagues`, or
 else from the lineup that Sleeper has for the league. A `superflex` argument
-overrides it.
+overrides it, except in `evaluate_roster` and `evaluate_trade` for a league with a
+FantasyCalc market: the market already decides the format.
 
 Changing `userId` later does not clear the old owner's marks in the database.
 Restart the daemon with the new id, then correct them, here for the id `42`:

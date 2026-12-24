@@ -162,11 +162,11 @@ func TestGetRecentNewsResults(t *testing.T) {
 
 func TestGetStudyMaterialDigest(t *testing.T) {
 	db := newStagedDB(t, "",
-		stagedReply{"make_interval(hours => '48' )", storyRows(
+		stagedReply{"WHERE ni.published_at >= now() - make_interval(hours => '48' )", storyRows(
 			[]string{newsTestID1, "Allen returns", "0.9", newsTestTime, newsTestTime, "4"},
 		)},
 		// The digest is for fantasy managers: irrelevant news stays out.
-		stagedReply{"AND ni.is_relevant = true ORDER BY", recentNewsRows(
+		stagedReply{"make_interval(hours => '48' ) AND ni.is_relevant = true ORDER BY", recentNewsRows(
 			[]string{newsTestID1, "Allen practices", "https://example.com/1", newsTestTime, "Full session.", "ESPN", "t"},
 			[]string{newsTestID2, "Kelce rests", "https://example.com/2", newsTestTime, "NULL", "NFL", "t"},
 		)},

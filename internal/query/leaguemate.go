@@ -16,6 +16,9 @@ import (
 )
 
 // --- Leaguemate intelligence tools ---
+//
+// Sleeper gives a renewed league a new id, and last season's copy stays in the
+// database. The queries leave it out, or it would count as a second league.
 
 var (
 	errUsernameRequired   = errors.New("username is required")
@@ -39,7 +42,8 @@ func (s *Service) LeaguemateOverlap(ctx context.Context, playerID string, includ
 	if mErr := s.pool.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM leaguemate_roster_player r
 		JOIN league_manager m ON m.league_id=r.league_id AND m.roster_id=r.roster_id
-		WHERE r.sleeper_player_id=$1 AND m.is_markis)
+		WHERE r.sleeper_player_id=$1 AND m.is_markis
+		AND NOT EXISTS (SELECT 1 FROM league renewed WHERE renewed.previous_league_id = m.league_id))
 	`, playerID).Scan(&markisOwns); mErr != nil {
 		markisOwns = false // best-effort lookup; miss leaves false
 	}
@@ -59,7 +63,8 @@ func (s *Service) LeaguemateOverlap(ctx context.Context, playerID string, includ
 		JOIN league_manager m ON m.league_id=r.league_id AND m.roster_id=r.roster_id
 		JOIN league l ON l.league_id=r.league_id
 		JOIN sleeper_user su ON su.user_id=m.user_id
-		WHERE r.sleeper_player_id = $1 `+excludeMarkis+`
+		WHERE r.sleeper_player_id = $1
+		AND NOT EXISTS (SELECT 1 FROM league renewed WHERE renewed.previous_league_id = l.league_id) `+excludeMarkis+`
 		GROUP BY m.user_id, su.username, su.display_name
 		ORDER BY total_leagues DESC, in_my_leagues_count DESC
 	`, playerID)
@@ -138,6 +143,7 @@ func (s *Service) ManagerProfile(ctx context.Context, username string) (map[stri
 		  count(*) FILTER (WHERE wins IS NOT NULL),
 		  avg(wins*1.0/nullif(wins+losses+ties,0))
 		FROM league_manager WHERE user_id=$1 AND NOT co_owner
+		AND NOT EXISTS (SELECT 1 FROM league renewed WHERE renewed.previous_league_id = league_manager.league_id)
 	`, uid).Scan(&lgCount, &totalWins, &totalLosses, &totalTies, &withStandings, &avgWinPct); aggErr != nil {
 		// best-effort aggregate; nil pointers yield null in response
 		lgCount, totalWins, totalLosses, totalTies, withStandings = nil, nil, nil, nil, nil
@@ -175,6 +181,7 @@ func (s *Service) fetchManagerLeagues(ctx context.Context, uid string) ([]map[st
 		  lm.wins, lm.losses, lm.ties, lm.roster_id
 		FROM league_manager lm JOIN league l ON l.league_id=lm.league_id
 		WHERE lm.user_id = $1 AND NOT lm.co_owner
+		AND NOT EXISTS (SELECT 1 FROM league renewed WHERE renewed.previous_league_id = l.league_id)
 		ORDER BY l.is_markis_league DESC, l.name
 	`, uid)
 	if err != nil {
@@ -223,6 +230,7 @@ func (s *Service) fetchMostHeldPlayers(ctx context.Context, uid string) ([]map[s
 		JOIN league l ON l.league_id=lm.league_id
 		LEFT JOIN player p ON p.sleeper_player_id=r.sleeper_player_id
 		WHERE lm.user_id=$1 AND NOT lm.co_owner
+		AND NOT EXISTS (SELECT 1 FROM league renewed WHERE renewed.previous_league_id = l.league_id)
 		GROUP BY r.sleeper_player_id, p.full_name, p.position, p.team, p.injury_status
 		HAVING count(*) >= 2
 		ORDER BY leagues_owned DESC, in_my_leagues DESC, p.full_name

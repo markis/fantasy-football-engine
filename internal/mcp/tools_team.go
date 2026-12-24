@@ -12,7 +12,7 @@ func (s *Server) registerTeamTools() {
 			schemaProperties: map[string]any{
 				paramLeagueID:  map[string]any{schemaType: schemaTypeString},
 				paramUserID:    map[string]any{schemaType: schemaTypeString, schemaDefault: s.defaultUserID},
-				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDescription: descLeagueSuperflex},
+				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDescription: descTradeSuperflex},
 			},
 			schemaRequired: []string{paramLeagueID},
 		},
@@ -43,7 +43,7 @@ func (s *Server) registerTeamTools() {
 				"give":         tradeItems,
 				"get":          tradeItems,
 				paramLeagueID:  map[string]any{schemaType: schemaTypeString},
-				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDescription: descLeagueSuperflex},
+				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDescription: descTradeSuperflex},
 			},
 			schemaRequired: []string{"give", "get"},
 		},
