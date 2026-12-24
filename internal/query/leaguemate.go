@@ -32,6 +32,9 @@ func (s *Service) LeaguemateOverlap(ctx context.Context, playerID string, includ
 	err := s.pool.QueryRow(ctx,
 		"SELECT full_name, position, team FROM player WHERE sleeper_player_id = $1", playerID,
 	).Scan(&name, &pos, &team)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("query player %s: %w", playerID, err)
+	}
 	if err == nil {
 		player[colName] = util.StrOrEmpty(name)
 		player[colPosition] = util.StrOrEmpty(pos)
@@ -44,8 +47,8 @@ func (s *Service) LeaguemateOverlap(ctx context.Context, playerID string, includ
 		JOIN league_manager m ON m.league_id=r.league_id AND m.roster_id=r.roster_id
 		WHERE r.sleeper_player_id=$1 AND m.is_owner
 		AND NOT EXISTS (SELECT 1 FROM league renewed WHERE renewed.previous_league_id = m.league_id))
-	`, playerID).Scan(&ownerOwns); mErr != nil {
-		ownerOwns = false // best-effort lookup; miss leaves false
+	`, playerID).Scan(&ownerOwns); mErr != nil && !errors.Is(mErr, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("query whether the owner has player %s: %w", playerID, mErr)
 	}
 
 	excludeOwner := ""

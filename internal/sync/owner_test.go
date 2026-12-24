@@ -18,6 +18,24 @@ func TestLeaguemateSyncer_RequiresUserID(t *testing.T) {
 	}
 }
 
+// Sleeper answers with an empty list for an id that it does not know, too.
+func TestLeaguemateSyncer_WarnsWithoutLeagues(t *testing.T) {
+	srv := newMockSleeperServer(t, map[string]any{"/user/42/leagues/nfl/2026": []map[string]any{}})
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	syncer := newLeaguemateSyncerWithDB(newFakeLeaguemateDB(), sleeper.New(srv.URL))
+	syncer.SetUserID("42")
+	if result, err := syncer.Sync(t.Context(), 15, "2026"); err != nil || result.Status != "ok" {
+		t.Fatalf("Sync = %+v, %v, want ok: a new season starts without leagues", result, err)
+	}
+	if want := `level=WARN msg="the user has no leagues in this season" user=42 season=2026`; !strings.Contains(logs.String(), want) {
+		t.Errorf("no %q in:\n%s", want, logs.String())
+	}
+}
+
 func TestLeaguemateSyncer_SetUserID(t *testing.T) {
 	srv := newMockSleeperServer(t, map[string]any{
 		"/user/42/leagues/nfl/2026": []map[string]any{{"league_id": "m1"}},
@@ -68,6 +86,32 @@ func TestTeamAssessor_SetOwner(t *testing.T) {
 	}
 	if result.LeaguesAssessed != 1 {
 		t.Errorf("LeaguesAssessed = %d, want 1", result.LeaguesAssessed)
+	}
+}
+
+// Sleeper names the co-managers of a team in co_owners or in co_owner_id.
+func TestTeamAssessor_AssessesCoManagedTeams(t *testing.T) {
+	srv := newMockSleeperServer(t, map[string]any{
+		"/league/7/rosters": []map[string]any{{"roster_id": 1, "owner_id": "43", "co_owners": []string{"42"}}},
+		"/league/8/rosters": []map[string]any{{"roster_id": 1, "owner_id": "43", "co_owner_id": "42"}},
+		"/league/9/rosters": []map[string]any{{"roster_id": 1, "owner_id": "43", "co_owners": []string{"44"}}},
+	})
+	assessor := NewTeamAssessor(nil, sleeper.New(srv.URL))
+	assessor.SetOwner("42", map[string]models.LeagueFormat{"7": {}, "8": {}, "9": {}})
+	result, err := assessor.Assess(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.LeaguesAssessed != 2 {
+		t.Errorf("LeaguesAssessed = %d, want 2, without the league where the user has no team", result.LeaguesAssessed)
+	}
+
+	both := []sleeper.Roster{
+		{RosterID: 1, CoOwners: sleeper.FlexStringSlice{"42"}},
+		{RosterID: 2, OwnerID: new(sleeper.FlexString("42"))},
+	}
+	if got := findRoster(both, "42"); got == nil || got.RosterID != 2 {
+		t.Errorf("findRoster = %+v, want roster 2, the user's own", got)
 	}
 }
 

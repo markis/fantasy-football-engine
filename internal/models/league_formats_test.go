@@ -1,9 +1,16 @@
 package models
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
-// Half-PPR as 0 or 1 would fetch the values of another format.
+// The label names the format, the other fields fetch it. Where they disagree, a
+// league gets the values of another format.
 func TestFormatCombosAreDistinctAndLabeled(t *testing.T) {
+	qbs := map[int]string{1: "1QB", 2: "SF"}
+	ppr := map[float64]string{0.5: "HalfPPR", 1: "PPR"}
+	tep := map[string]string{"none": "none", "te++": "TEP1.0"}
 	combos := map[int]FormatCombo{}
 	for _, combo := range FormatCombos {
 		if _, dup := combos[combo.Market]; dup {
@@ -13,9 +20,10 @@ func TestFormatCombosAreDistinctAndLabeled(t *testing.T) {
 		if MarketLabel[combo.Market] != combo.Label {
 			t.Errorf("market %d label = %q, want %q", combo.Market, MarketLabel[combo.Market], combo.Label)
 		}
-	}
-	if ppr := combos[3].PPR; ppr != 0.5 {
-		t.Errorf("market 3 (10t-SF-HalfPPR-none) has PPR %v, want 0.5", ppr)
+		format := fmt.Sprintf("%dt-%s-%s-%s", combo.Teams, qbs[combo.NumQbs], ppr[combo.PPR], tep[combo.TEP])
+		if format != combo.Label {
+			t.Errorf("market %d fetches %q, but its label is %q", combo.Market, format, combo.Label)
+		}
 	}
 }
 

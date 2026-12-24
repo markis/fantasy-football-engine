@@ -70,6 +70,22 @@ func TestLeaguemateOverlapUnknownPlayerWithoutOwners(t *testing.T) {
 	})
 }
 
+// After a failed lookup, owner_owns: false would claim that the owner does not
+// have the player.
+func TestLeaguemateOverlapReportsFailures(t *testing.T) {
+	for _, failing := range []string{"FROM player WHERE", "SELECT EXISTS", "GROUP BY m.user_id"} {
+		db := newStagedDB(t, "",
+			stagedReply{failing, fakeResult{fails: true}},
+			stagedReply{"FROM player WHERE", fakeResult{}},
+			stagedReply{"SELECT EXISTS", leaguemateTestRow([]uint32{pgtype.BoolOID}, "t")},
+			stagedReply{"GROUP BY m.user_id", fakeResult{}},
+		)
+		if got, err := db.svc.LeaguemateOverlap(t.Context(), "4984", false); err == nil {
+			t.Errorf("%q failed: got %v, want an error", failing, got)
+		}
+	}
+}
+
 // managerProfileReplies answers the statements of ManagerProfile for user u1.
 // The first reply for a statement wins, so overrides go in front.
 func managerProfileReplies(overrides ...stagedReply) []stagedReply {

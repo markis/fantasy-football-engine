@@ -32,8 +32,12 @@ const defaultSecretsDir = "/run/secrets"
 // defaultSampleRate traces everything.
 const defaultSampleRate = 1.0
 
-// bracedReference matches a ${VAR} reference.
-var bracedReference = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*\}`)
+var (
+	// bracedReference matches a ${VAR} reference.
+	bracedReference = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*\}`)
+	// envReference matches a text that is one $VAR or ${VAR} reference and nothing else.
+	envReference = regexp.MustCompile(`^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})$`)
+)
 
 // Config is the top-level daemon configuration loaded from YAML.
 type Config struct {
@@ -122,13 +126,21 @@ func (c *SleeperConfig) LeagueFormats() map[string]models.LeagueFormat {
 	return formats
 }
 
-// resolveOwner resolves sleeper.userId from the config value (expanding $VAR /
-// ${VAR} references) or env SLEEPER_USER_ID when blank, then validates the
+// resolveOwner resolves sleeper.userId from the config value (expanding a $VAR
+// or ${VAR} reference) or env SLEEPER_USER_ID when blank, then validates the
 // owner and leagues.
 func (c *SleeperConfig) resolveOwner() error {
-	uid := expandEnv(c.UserID)
+	uid := c.UserID
+	// Expanding any other text with a "$" in it could leave the id of another
+	// account. As it is, validateOwner refuses it.
+	if envReference.MatchString(uid) {
+		uid = strings.TrimSpace(expandEnv(uid))
+	}
 	if uid == "" {
 		uid = strings.TrimSpace(os.Getenv("SLEEPER_USER_ID"))
+	}
+	if uid == "" && c.UserID != "" {
+		return fmt.Errorf("sleeper.userId: %w: %q resolves to blank (set sleeper.userId or SLEEPER_USER_ID)", errInvalidUserID, c.UserID)
 	}
 	c.UserID = uid
 	return c.validateOwner()
@@ -166,8 +178,15 @@ func (c *SleeperConfig) validateLeagues() error {
 		if first := slices.IndexFunc(c.Leagues[:i], func(prev LeagueConfig) bool { return prev.ID == lg.ID }); first >= 0 {
 			return fmt.Errorf("sleeper.leagues[%d]: %w: same id as sleeper.leagues[%d]", i, errInvalidLeague, first)
 		}
-		if lg.Market != nil && !slices.ContainsFunc(models.FormatCombos, func(f models.FormatCombo) bool { return f.Market == *lg.Market }) {
-			return fmt.Errorf("sleeper.leagues[%d]: %w: FantasyCalc market %d is not synced", i, errInvalidLeague, *lg.Market)
+		if lg.Market != nil {
+			market := slices.IndexFunc(models.FormatCombos, func(f models.FormatCombo) bool { return f.Market == *lg.Market })
+			if market < 0 {
+				return fmt.Errorf("sleeper.leagues[%d]: %w: FantasyCalc market %d is not synced", i, errInvalidLeague, *lg.Market)
+			}
+			if marketQbs := models.FormatCombos[market].NumQbs; lg.NumQbs > 0 && (lg.NumQbs >= 2) != (marketQbs >= 2) {
+				return fmt.Errorf("sleeper.leagues[%d]: %w: numQbs %d contradicts FantasyCalc market %d, which has %d",
+					i, errInvalidLeague, lg.NumQbs, *lg.Market, marketQbs)
+			}
 		}
 		if lg.Type != "" && lg.Type != models.LeagueTypeDynasty && lg.Type != models.LeagueTypeRedraft {
 			return fmt.Errorf("sleeper.leagues[%d]: %w: type %q is neither %s nor %s",

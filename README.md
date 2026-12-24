@@ -194,8 +194,8 @@ make             # list all targets
 
 The leaguemate-trades job scans only the three most recent weeks of each
 league. To catch up on older trades, run the sync once over every week of the
-season so far, wherever the daemon runs, with the same image, config and
-secrets as the daemon:
+season so far, wherever the daemon runs, with the same image, config,
+environment and secrets as the daemon:
 
 ```bash
 docker compose run --rm ff-engine backfill-trades -config /config/config.yaml
@@ -212,6 +212,42 @@ autoheal, prevent that with `docker compose run --rm --label autoheal=False ...`
 
 `-weeks N` limits the run to the most recent `N` weeks. Scanning a week again
 does not duplicate trades: a trade is stored once per transaction.
+
+## Upgrading from 1.6 or earlier
+
+Stop the old daemon before anything runs the new release, including
+`backfill-trades`. Migration 012 renames columns that older releases use: an
+older daemon still starts on the upgraded database and reports ready, but its
+leaguemate jobs and tools fail.
+
+Older releases used a built-in Sleeper account and its leagues unless
+`sleeper.userId` was set. If yours ran that way, set it now. If the built-in
+account is yours, also list its leagues in `sleeper.leagues`, or they lose their
+FantasyCalc markets. If it is not, correct the owner's marks once, as after a
+change of `userId` (see [Configuration](#configuration)).
+
+MCP clients have to use the new names: `include_owner` for `include_markis`,
+`owner_owns` for `markis_owns` and `is_owner_league` for `is_markis_league`. The
+old argument is ignored without an error.
+
+To go back to a release from 1.4.0 to 1.6.2, stop the daemon and undo the
+migration:
+
+```sql
+BEGIN;
+ALTER TABLE league RENAME COLUMN is_owner_league TO is_markis_league;
+ALTER TABLE sleeper_user RENAME COLUMN is_owner TO is_markis;
+ALTER TABLE league_manager RENAME COLUMN is_owner TO is_markis;
+ALTER TABLE leaguemate_transaction RENAME COLUMN is_owner_league TO is_markis_league;
+ALTER INDEX league_owner_idx RENAME TO league_markis_idx;
+ALTER INDEX lm_owner_idx RENAME TO lm_markis_idx;
+ALTER INDEX lt_owner_idx RENAME TO lt_markis_idx;
+DELETE FROM schema_migrations WHERE version = '012_rename_owner_columns';
+COMMIT;
+```
+
+Then start that release with the number itself in `sleeper.userId`: it refuses a
+`${VAR}` reference there and ignores `SLEEPER_USER_ID`.
 
 ## In-place upgrade
 

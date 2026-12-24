@@ -242,3 +242,43 @@ func TestIntegration_AssessLeaguemates(t *testing.T) {
 	}
 	assess(0) // everybody has a snapshot for this week
 }
+
+func TestIntegration_TradesSync(t *testing.T) {
+	pool := dbtest.Migrated(t)
+	// The owner has roster 1 of league A, which "old" was renewed as, and is not
+	// in league B.
+	for _, sql := range []string{
+		`INSERT INTO league (league_id, season, is_owner_league, previous_league_id)
+			VALUES ('A', '2026', true, 'old'), ('old', '2025', true, NULL), ('B', '2026', false, NULL)`,
+		`INSERT INTO sleeper_user (user_id, username) VALUES ('42', 'me'), ('43', 'rival')`,
+		`INSERT INTO league_manager (league_id, user_id, roster_id, is_owner)
+			VALUES ('A', '42', 1, true), ('A', '43', 2, false), ('old', '42', 1, true)`,
+		`INSERT INTO leaguemate_roster_player (league_id, roster_id, sleeper_player_id)
+			VALUES ('A', 1, 'mine'), ('A', 2, 'rivals'), ('old', 1, 'former')`,
+	} {
+		dbtest.Exec(t, pool, sql)
+	}
+	api := newWireSleeper(t, map[string]string{
+		"/state/nfl": week5State,
+		"/league/A/transactions/5": `[` + tradeJSON("t1", "mine") + `,` + tradeJSON("t2", "rivals") + `,` +
+			tradeJSON("t3", "former") + `]`,
+		"/league/B/transactions/5":   `[` + tradeJSON("t4", "mine") + `]`,
+		"/league/old/transactions/5": `[` + tradeJSON("t5", "mine") + `]`,
+	})
+	want := []string{
+		"t1 A owner t watched t mine t", "t2 A owner t watched f rivals f", "t3 A owner t watched f former f",
+		"t4 B owner f watched t mine t",
+	}
+	for range 2 { // the second run finds the trades of the first
+		if _, err := NewLeaguemateTradesSyncer(pool, api.client).Sync(t.Context(), 1); err != nil {
+			t.Fatal(err)
+		}
+		got := dbtest.Rows[string](t, pool, `
+			SELECT concat_ws(' ', transaction_id, trade.league_id, 'owner', is_owner_league, 'watched', involves_watch_set,
+				sleeper_player_id, is_watch_set)
+			FROM leaguemate_transaction trade JOIN leaguemate_trade_asset USING (transaction_id) ORDER BY 1`)
+		if !slices.Equal(got, want) {
+			t.Errorf("stored trades = %q, want %q", got, want)
+		}
+	}
+}

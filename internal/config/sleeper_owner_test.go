@@ -31,6 +31,7 @@ func TestSleeperOwner_RequiresUserIDWhenUnset(t *testing.T) {
 
 func TestSleeperOwner_UserIDSourcesAndNoDefaultLeagues(t *testing.T) {
 	t.Setenv("TEST_SLEEPER_UID", "77")
+	t.Setenv("TEST_SLEEPER_PADDED", " 77 \n")
 	t.Setenv("TEST_SLEEPER_UNSET", "")
 	cases := []struct {
 		name string
@@ -43,6 +44,7 @@ func TestSleeperOwner_UserIDSourcesAndNoDefaultLeagues(t *testing.T) {
 		{"env fallback trimmed", "sleeper: {}\n", " 99 \n", "99"},
 		{"braced env reference in config", "sleeper:\n  userId: \"${TEST_SLEEPER_UID}\"\n", "99", "77"},
 		{"bare env reference in config", "sleeper:\n  userId: \"$TEST_SLEEPER_UID\"\n", "99", "77"},
+		{"referenced value trimmed", "sleeper:\n  userId: \"${TEST_SLEEPER_PADDED}\"\n", "99", "77"},
 		{"unset reference falls back to SLEEPER_USER_ID", "sleeper:\n  userId: \"${TEST_SLEEPER_UNSET}\"\n", "99", "99"},
 	}
 	for _, tc := range cases {
@@ -108,6 +110,9 @@ func TestSleeperOwner_RejectsUnusableLeagues(t *testing.T) {
 		"same id twice":  "{id: \"7\", market: 1}\n    - {id: 7, market: 2}",
 		"unknown market": "{id: \"7\", market: 14}",
 		"unknown type":   "{id: \"7\", type: Redraft}",
+		// get_free_agents goes by numQbs, the other tools by the market.
+		"1QB in superflex market": "{id: \"7\", numQbs: 1, market: 2}",
+		"superflex in 1QB market": "{id: \"7\", numQbs: 2, market: 1}",
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := loadOwnerYAML(t, "sleeper:\n  userId: \"42\"\n  leagues:\n    - "+league+"\n")
@@ -115,6 +120,19 @@ func TestSleeperOwner_RejectsUnusableLeagues(t *testing.T) {
 				t.Errorf("Load error = %v, want it to name sleeper.leagues[0]", err)
 			}
 		})
+	}
+}
+
+// Without numQbs the market decides, and three quarterbacks are superflex too.
+func TestSleeperOwner_AcceptsNumQbsThatFitsTheMarket(t *testing.T) {
+	t.Setenv("SLEEPER_USER_ID", "42")
+	for _, league := range []string{
+		"{id: \"7\", market: 1}", "{id: \"7\", market: 2}",
+		"{id: \"7\", numQbs: 1, market: 1}", "{id: \"7\", numQbs: 2, market: 2}", "{id: \"7\", numQbs: 3, market: 2}",
+	} {
+		if _, err := loadOwnerYAML(t, "sleeper:\n  leagues:\n    - "+league+"\n"); err != nil {
+			t.Errorf("%s: %v", league, err)
+		}
 	}
 }
 
@@ -139,5 +157,36 @@ func TestSleeperOwner_RejectsUnusableUserID(t *testing.T) {
 	t.Setenv("SLEEPER_USER_ID", "not-a-number")
 	if _, err := loadOwnerYAML(t, "sleeper: {}\n"); !errors.Is(err, errInvalidUserID) {
 		t.Errorf("invalid SLEEPER_USER_ID env: got %v, want errInvalidUserID", err)
+	}
+}
+
+// SLEEPER_USER_ID must not stand in for text that is no reference, and no digit
+// may get lost: either way the daemon would follow another account.
+func TestSleeperOwner_RejectsMalformedReference(t *testing.T) {
+	t.Setenv("SLEEPER_USER_ID", "99")
+	t.Setenv("TEST_SLEEPER_UID", "77")
+	t.Setenv("TEST_SLEEPER_UNSET", "")
+	for _, id := range []string{
+		"$42", "$$42", "42$", "${42}", "${}", "${TEST_SLEEPER_UID:-5}",
+		"${TEST_SLEEPER_UNSET}42", "42${TEST_SLEEPER_UNSET}", "4${TEST_SLEEPER_UNSET}2",
+	} {
+		t.Run(id, func(t *testing.T) {
+			cfg, err := loadOwnerYAML(t, "sleeper:\n  userId: '"+id+"'\n")
+			if err == nil {
+				t.Fatalf("Load took account %s, want an error", cfg.Sleeper.UserID)
+			}
+			if !errors.Is(err, errInvalidUserID) || !strings.Contains(err.Error(), id) {
+				t.Errorf("Load error = %v, want it to quote the value", err)
+			}
+		})
+	}
+}
+
+func TestSleeperOwner_NamesReferenceThatIsBlank(t *testing.T) {
+	t.Setenv("SLEEPER_USER_ID", "")
+	t.Setenv("TEST_SLEEPER_UNSET", "")
+	_, err := loadOwnerYAML(t, "sleeper:\n  userId: '${TEST_SLEEPER_UNSET}'\n")
+	if !errors.Is(err, errInvalidUserID) || !strings.Contains(err.Error(), "${TEST_SLEEPER_UNSET}") {
+		t.Errorf("Load error = %v, want it to name the reference", err)
 	}
 }

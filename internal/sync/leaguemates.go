@@ -184,6 +184,10 @@ func (s *LeaguemateSyncer) Sync(ctx context.Context, maxLeagues int, season stri
 	if err != nil {
 		return nil, fmt.Errorf("get leagues of user %s: %w", s.userID, err)
 	}
+	if len(ownerLeagues) == 0 {
+		// Normal in a new season until its leagues exist, but a wrong id looks the same.
+		slog.Warn("the user has no leagues in this season", "user", s.userID, "season", season)
+	}
 
 	seenLeagues := make(map[string]bool, len(ownerLeagues))
 	seenManagers := make(map[string]bool)

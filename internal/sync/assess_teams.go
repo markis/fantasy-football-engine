@@ -70,14 +70,7 @@ func (a *TeamAssessor) Assess(ctx context.Context) (*TeamAssessResult, error) {
 			continue
 		}
 
-		// Find the configured owner's roster
-		var myRoster *sleeper.Roster
-		for i := range rosters {
-			if util.StrOrEmpty(rosters[i].OwnerID.Ptr()) == a.userID {
-				myRoster = &rosters[i]
-				break
-			}
-		}
+		myRoster := findRoster(rosters, a.userID)
 		if myRoster == nil {
 			slog.Warn("no roster of the user in league", "league", leagueID, "user", a.userID)
 			continue
@@ -109,6 +102,22 @@ func (a *TeamAssessor) Assess(ctx context.Context) (*TeamAssessResult, error) {
 
 	slog.Info("team assessment complete", "leagues", result.LeaguesAssessed)
 	return result, outcomes.Err(ctx, "assess teams")
+}
+
+// findRoster returns the roster that the user owns, else one that they
+// co-manage, or nil.
+func findRoster(rosters []sleeper.Roster, userID string) *sleeper.Roster {
+	var coManaged *sleeper.Roster
+	for i := range rosters {
+		ownerID := util.StrOrEmpty(rosters[i].OwnerID.Ptr())
+		if ownerID == userID {
+			return &rosters[i]
+		}
+		if coManaged == nil && contains(rosterCoOwnerIDs(&rosters[i], ownerID), userID) {
+			coManaged = &rosters[i]
+		}
+	}
+	return coManaged
 }
 
 type playerValuation struct {
