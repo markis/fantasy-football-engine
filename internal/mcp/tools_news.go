@@ -21,6 +21,7 @@ func (s *Server) registerNewsTools() {
 				paramLimit: map[string]any{schemaType: schemaTypeInteger, schemaDefault: 5},
 			},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			hours := getInt(args, "hours", 24)
 			limit := getInt(args, paramLimit, 5)
@@ -39,6 +40,7 @@ func (s *Server) registerNewsTools() {
 			},
 			schemaRequired: []string{paramQuery},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			q := getStr(args, paramQuery)
 			limit := getInt(args, paramLimit, 10)
@@ -56,6 +58,7 @@ func (s *Server) registerNewsTools() {
 				"relevant_only": map[string]any{schemaType: schemaTypeBoolean, schemaDefault: false},
 			},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			limit := getInt(args, "limit", 10)
 			relevant := getBool(args, "relevant_only")
@@ -72,6 +75,7 @@ func (s *Server) registerNewsTools() {
 				"hours": map[string]any{"type": "integer", "default": 24},
 			},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			hours := getInt(args, "hours", 24)
 			return s.query.GetStudyMaterial(ctx, hours)
@@ -93,6 +97,7 @@ func (s *Server) registerNewsSearchTool(name, description string, search newsSea
 			},
 			schemaRequired: []string{paramQuery},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			q := getStr(args, paramQuery)
 			limit := getInt(args, paramLimit, 10)

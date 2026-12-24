@@ -19,6 +19,7 @@ func (s *Server) registerPlayerTools() {
 			},
 			schemaRequired: []string{paramQuery},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			q := getStr(args, "query")
 			limit := getInt(args, "limit", 25)
@@ -36,6 +37,7 @@ func (s *Server) registerPlayerTools() {
 			},
 			schemaRequired: []string{paramPlayerID},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			pid := getStr(args, paramPlayerID)
 			return s.query.GetPlayer(ctx, pid)
@@ -61,6 +63,7 @@ func (s *Server) registerPlayerTools() {
 				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDefault: false},
 			},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			limit := getInt(args, "limit", 15)
 			superflex := getBool(args, paramSuperflex)
@@ -82,6 +85,7 @@ func (s *Server) registerPlayerTools() {
 				paramLimit:   map[string]any{schemaType: schemaTypeInteger, schemaDefault: 25},
 			},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			tt := getStr(args, "trend_type")
 			limit := getInt(args, "limit", 25)
@@ -102,6 +106,7 @@ func (s *Server) registerPlayerTools() {
 			},
 			schemaRequired: []string{paramLeagueID},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			leagueID := getStr(args, paramLeagueID)
 			limit := getInt(args, "limit", 15)

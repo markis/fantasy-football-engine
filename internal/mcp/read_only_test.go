@@ -79,3 +79,24 @@ func TestReadOnly_RefusesCallsToHiddenTools(t *testing.T) {
 		t.Error("a hidden tool ran")
 	}
 }
+
+func TestRegisteredToolsDeclareReadOnlyHint(t *testing.T) {
+	s := New(":0", nil)
+	result, ok := postMCP(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)["result"].(map[string]any)
+	if !ok {
+		t.Fatal("tools/list has no result")
+	}
+	tools, ok := result["tools"].([]any)
+	if !ok || len(tools) == 0 {
+		t.Fatal("tools/list has no tools")
+	}
+	for _, entry := range tools {
+		tool, _ := entry.(map[string]any)
+		name, _ := tool["name"].(string)
+		ann, _ := tool["annotations"].(map[string]any)
+		want := name != "sleeper_create_transaction"
+		if got, has := ann[readOnlyHint].(bool); !has || got != want {
+			t.Errorf("%s: annotations.%s = %v (present=%v), want %v", name, readOnlyHint, ann[readOnlyHint], has, want)
+		}
+	}
+}

@@ -21,6 +21,7 @@ func (s *Server) registerLeaguemateTools() {
 			},
 			schemaRequired: []string{paramPlayerID},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			return s.query.LeaguemateOverlap(ctx, getStr(args, paramPlayerID), getBool(args, "include_markis"))
 		},
@@ -37,6 +38,7 @@ func (s *Server) registerLeaguemateTools() {
 			},
 			schemaRequired: []string{"username"},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			return s.query.ManagerProfile(ctx, getStr(args, "username"))
 		},
@@ -57,6 +59,7 @@ func (s *Server) registerLeaguemateTools() {
 			},
 			schemaRequired: []string{paramPlayerID},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			return s.query.PlayerTradeValue(ctx, getStr(args, paramPlayerID), getInt(args, paramLimit, 12))
 		},

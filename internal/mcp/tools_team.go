@@ -16,6 +16,7 @@ func (s *Server) registerTeamTools() {
 			},
 			schemaRequired: []string{paramLeagueID},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			leagueID := getStr(args, paramLeagueID)
 			userID := getStr(args, paramUserID)
@@ -46,6 +47,7 @@ func (s *Server) registerTeamTools() {
 			},
 			schemaRequired: []string{"give", "get"},
 		},
+		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			give := toStrSlice(args["give"])
 			get := toStrSlice(args["get"])
