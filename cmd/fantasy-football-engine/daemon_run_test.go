@@ -104,18 +104,21 @@ func TestRun_StartupFailures(t *testing.T) {
 	denied := newDaemonDB(t, func(sql string) (daemonReply, bool) {
 		return daemonReply{fails: true}, strings.Contains(sql, "CREATE TABLE IF NOT EXISTS schema_migrations")
 	})
-	for name, path := range map[string]string{
-		"no config file":    filepath.Join(t.TempDir(), "missing.yaml"),
-		"bad user id":       writeDaemonConfig(t, `sleeper: {userId: "not-a-number"}`),
-		"bad dsn":           writeDaemonConfig(t, `database: {dsn: "postgres://host:notaport/db"}`),
-		"migrations denied": writeDaemonConfig(t, `database: {dsn: "`+denied.dsn+`"}`),
+	database := `database: {dsn: "` + denied.dsn + `"}`
+	// Every failure returns 1, so only the message tells them apart.
+	for _, tc := range []struct{ name, path, want string }{
+		{"no config file", filepath.Join(t.TempDir(), "missing.yaml"), "missing.yaml"},
+		{"bad user id", writeDaemonConfig(t, database+"\nsleeper: {userId: not-a-number}"), "sleeper.userId"},
+		{"bad dsn", writeDaemonConfig(t, `database: {dsn: "postgres://host:notaport/db"}`), "parse dsn"},
+		{"migrations denied", writeDaemonConfig(t, database), "permission denied"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			if code := run([]string{"-config", path}); code != 1 {
-				t.Errorf("run = %d, want 1", code)
-			}
-			if code := runTradesBackfill([]string{"-config", path}); code != 1 {
-				t.Errorf("runTradesBackfill = %d, want 1", code)
+		t.Run(tc.name, func(t *testing.T) {
+			for name, command := range map[string]func([]string) int{"run": run, "runTradesBackfill": runTradesBackfill} {
+				var code int
+				printed := captureBackfillOutput(t, func() { code = command([]string{"-config", tc.path}) })
+				if code != 1 || !strings.Contains(printed, tc.want) {
+					t.Errorf("%s = %d, printed %q; want 1 and %q", name, code, printed, tc.want)
+				}
 			}
 		})
 	}

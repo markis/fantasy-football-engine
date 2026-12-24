@@ -171,7 +171,7 @@ func TestConfigExample_ResolvesSecrets(t *testing.T) {
 	}
 	t.Setenv("FF_SECRETS_DIR", secretsDir)
 	t.Setenv("LLM_API_KEY", "")
-	t.Setenv("SLEEPER_USER_ID", "123456789012345678")
+	t.Setenv("SLEEPER_USER_ID", "42")
 
 	cfg, err := Load(filepath.Join("..", "..", "config.example.yaml"))
 	if err != nil {
@@ -193,6 +193,10 @@ func TestConfigExample_ResolvesSecrets(t *testing.T) {
 	}
 	if fpKey != "test-fp-key" {
 		t.Errorf("FantasyPros API key = %q, want %q", fpKey, "test-fp-key")
+	}
+	// An id written into the example would win over the one in .env.
+	if cfg.Sleeper.UserID != "42" {
+		t.Errorf("Sleeper.UserID = %q, want the value of SLEEPER_USER_ID", cfg.Sleeper.UserID)
 	}
 	if cfg.Sleeper.TokenSecret != "sleeper-token" {
 		t.Errorf("Sleeper.TokenSecret = %q, want %q", cfg.Sleeper.TokenSecret, "sleeper-token")

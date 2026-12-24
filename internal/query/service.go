@@ -925,14 +925,7 @@ func (s *Service) EvaluateRoster(ctx context.Context, leagueID, userID string, s
 		return nil, err
 	}
 
-	// Find user's roster
-	var myRoster *sleeper.Roster
-	for i := range rosters {
-		if util.StrOrEmpty(rosters[i].OwnerID.Ptr()) == userID {
-			myRoster = &rosters[i]
-			break
-		}
-	}
+	myRoster := findRoster(rosters, userID)
 	if myRoster == nil {
 		return nil, fmt.Errorf("%w for user %s in league %s", errRosterNotFound, userID, leagueID)
 	}
@@ -990,6 +983,22 @@ func (s *Service) EvaluateRoster(ctx context.Context, leagueID, userID string, s
 		"total_value":  totalValue,
 		"player_count": len(rosterItems),
 	}, nil
+}
+
+// findRoster returns the roster that the user owns, else one that they
+// co-manage, or nil.
+func findRoster(rosters []sleeper.Roster, userID string) *sleeper.Roster {
+	var coManaged *sleeper.Roster
+	for i := range rosters {
+		r := &rosters[i]
+		if util.StrOrEmpty(r.OwnerID.Ptr()) == userID {
+			return r
+		}
+		if coManaged == nil && (slices.Contains(r.CoOwners, userID) || r.CoOwnerID != nil && string(*r.CoOwnerID) == userID) {
+			coManaged = r
+		}
+	}
+	return coManaged
 }
 
 // rosterRow holds the player data EvaluateRoster reports for one roster slot.

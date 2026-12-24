@@ -165,6 +165,31 @@ func TestEvaluateRosterResults(t *testing.T) {
 	}
 }
 
+// Sleeper names the co-managers of a team in co_owners or in co_owner_id.
+func TestEvaluateRosterOfCoManager(t *testing.T) {
+	const others = `{"owner_id":"9","co_owners":["8"],"co_owner_id":"7","players":["1","2","3"]},{"owner_id":null,"players":["4"]},`
+	for name, tc := range map[string]struct {
+		rosters string
+		players int
+	}{
+		"co_owners":           {`{"owner_id":"partner","co_owners":["8","me"],"players":["5","6"]}`, 2},
+		"co_owner_id":         {`{"owner_id":"partner","co_owner_id":"me","players":["5","6"]}`, 2},
+		"without an owner":    {`{"owner_id":null,"co_owners":["me"],"players":["5","6"]}`, 2},
+		"own team goes first": {`{"owner_id":"partner","co_owners":["me"],"players":["5","6"]},{"owner_id":"me","players":[]}`, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := newStagedDB(t, "["+others+tc.rosters+"]", stagedReply{"player_ranking r", fakeResult{}})
+			got, err := db.svc.EvaluateRoster(t.Context(), "lg", "me", new(false))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got["player_count"] != tc.players {
+				t.Errorf("player_count = %v, want %d", got["player_count"], tc.players)
+			}
+		})
+	}
+}
+
 // A known league is valued in its own FantasyCalc market, where the value is in
 // trade_value whatever superflex says. Any other uses Dynasty Daddy.
 func TestLeagueFormatSelectsValueSource(t *testing.T) {

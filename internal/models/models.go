@@ -1,5 +1,5 @@
-// Package models defines shared domain types, including the mapping of Sleeper
-// leagues to their formats.
+// Package models defines shared domain types, including the format of a Sleeper
+// league.
 package models
 
 import (
@@ -327,16 +327,13 @@ const (
 	LeagueTypeRedraft = "redraft"
 )
 
-// LeagueFormat describes a Sleeper league's scoring format and its
-// FantasyCalc market mapping.
+// LeagueFormat describes how a configured Sleeper league is valued: its number
+// of quarterbacks, its FantasyCalc market and its type.
 type LeagueFormat struct {
-	Name   string  `json:"name"`
-	Teams  int     `json:"teams"`
-	NumQbs int     `json:"numQbs"`
-	PPR    float64 `json:"ppr"`
-	TEP    string  `json:"tep"`
-	Market *int    `json:"market"`
-	Type   string  `json:"type"`
+	Name   string `json:"name"`
+	NumQbs int    `json:"numQbs"`
+	Market *int   `json:"market"`
+	Type   string `json:"type"`
 }
 
 // FormatCombo is a distinct dynasty format combo synced from FantasyCalc.
