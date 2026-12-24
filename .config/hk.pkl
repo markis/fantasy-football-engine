@@ -12,8 +12,18 @@ local linters = new Mapping {
   // Formatting alone, so `make fmt` doesn't apply lint fixes.
   ["golangci-lint-fmt"] = Builtins.golangci_lint_fmt
 
-  // Uses shellcheck for `run:` scripts.
-  ["actionlint"] = Builtins.actionlint
+  // Uses shellcheck for `run:` scripts. actionlint knows the inputs of popular
+  // actions only by major tag, so `@<sha> # v7.4.0` is checked as `@v7`.
+  ["actionlint"] = (Builtins.actionlint) {
+    check = #"""
+      rc=0
+      for f in {{files}}; do
+        sed -E 's/@[0-9a-f]{40}( +# *v([0-9]+))/@v\2\1/' "$f" |
+          actionlint -stdin-filename "$f" - || rc=1
+      done
+      exit $rc
+      """#
+  }
 
   // Go is excluded because gofumpt owns its formatting and raw strings hold
   // space-indented SQL and JSON. Migrations that have shipped stay untouched.
