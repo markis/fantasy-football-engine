@@ -92,6 +92,7 @@ func (t pgTxAdapter) Rollback(ctx context.Context) error {
 type LeaguemateSyncer struct {
 	db      leaguemateDB
 	sleeper *sleeper.Client
+	userID  string
 }
 
 // NewLeaguemateSyncer creates a new leaguemate syncer.
@@ -100,7 +101,12 @@ func NewLeaguemateSyncer(pool *db.Pool, sleeperClient *sleeper.Client) *Leaguema
 }
 
 func newLeaguemateSyncerWithDB(store leaguemateDB, sleeperClient *sleeper.Client) *LeaguemateSyncer {
-	return &LeaguemateSyncer{db: store, sleeper: sleeperClient}
+	return &LeaguemateSyncer{db: store, sleeper: sleeperClient, userID: models.MarkisUserID}
+}
+
+// SetUserID sets the Sleeper user whose leagues are synced.
+func (s *LeaguemateSyncer) SetUserID(userID string) {
+	s.userID = userID
 }
 
 // LeaguemateSyncResult is the result of a leaguemate sync. LeaguesSeen counts
@@ -169,9 +175,9 @@ func (s *LeaguemateSyncer) Sync(ctx context.Context, maxLeagues int, season stri
 	}
 	result := &LeaguemateSyncResult{Status: "ok"}
 
-	markisLeagues, err := s.sleeper.GetUserLeagues(ctx, models.MarkisUserID, season)
+	markisLeagues, err := s.sleeper.GetUserLeagues(ctx, s.userID, season)
 	if err != nil {
-		return nil, fmt.Errorf("get Markis leagues: %w", err)
+		return nil, fmt.Errorf("get leagues of user %s: %w", s.userID, err)
 	}
 
 	seenLeagues := make(map[string]bool, len(markisLeagues))
@@ -249,7 +255,7 @@ func (s *LeaguemateSyncer) syncLeague(
 	}
 
 	userMap := s.buildUserMap(ctx, users)
-	managers, players := buildLeagueSnapshot(leagueID, rosters, userMap)
+	managers, players := buildLeagueSnapshot(leagueID, s.userID, rosters, userMap)
 	// Every league has users and managed rosters, so a 200 without them (a null
 	// or empty body) is a bad response. Storing it would wipe the league.
 	if len(userMap) == 0 || len(managers) == 0 {
@@ -291,7 +297,7 @@ func (s *LeaguemateSyncer) buildUserMap(ctx context.Context, users []sleeper.Use
 			continue
 		}
 		userMap[uid] = u
-		s.upsertSleeperUser(ctx, uid, u, uid == models.MarkisUserID)
+		s.upsertSleeperUser(ctx, uid, u, uid == s.userID)
 	}
 	return userMap
 }
@@ -299,7 +305,7 @@ func (s *LeaguemateSyncer) buildUserMap(ctx context.Context, users []sleeper.Use
 // buildLeagueSnapshot projects Sleeper rosters and league users into the exact
 // league_manager and leaguemate_roster_player rows to persist for a league.
 func buildLeagueSnapshot(
-	leagueID string,
+	leagueID, markisUserID string,
 	rosters []sleeper.Roster,
 	userMap map[string]*sleeper.User,
 ) ([]leagueManagerRow, []rosterPlayerRow) {
@@ -320,7 +326,7 @@ func buildLeagueSnapshot(
 			continue
 		}
 
-		markisRoster := ownerID == models.MarkisUserID || contains(coOwners, models.MarkisUserID)
+		markisRoster := ownerID == markisUserID || contains(coOwners, markisUserID)
 		standings := extractRosterStandings(roster.Settings)
 		ownerTeam := teamNameFor(userMap[ownerID], roster)
 
@@ -331,7 +337,7 @@ func buildLeagueSnapshot(
 				rosterID: rid,
 				teamName: ownerTeam,
 				coOwner:  false,
-				isMarkis: ownerID == models.MarkisUserID,
+				isMarkis: ownerID == markisUserID,
 				wins:     standings.wins,
 				losses:   standings.losses,
 				ties:     standings.ties,
@@ -352,7 +358,7 @@ func buildLeagueSnapshot(
 				rosterID: rid,
 				teamName: coTeam,
 				coOwner:  true,
-				isMarkis: coID == models.MarkisUserID,
+				isMarkis: coID == markisUserID,
 				wins:     standings.wins,
 				losses:   standings.losses,
 				ties:     standings.ties,

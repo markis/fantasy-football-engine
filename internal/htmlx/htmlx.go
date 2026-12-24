@@ -15,7 +15,8 @@ import (
 const boilerplateSelector = "script, style, nav, header, footer, aside, noscript, svg"
 
 var (
-	fallbackTagRe = regexp.MustCompile(`<[^>]+>`)
+	tagRe   = regexp.MustCompile(`<[^>]+>`)
+	spaceRe = regexp.MustCompile(`\s+`)
 
 	// fallbackDropRe matches comments and whole non-prose elements in HTML that
 	// has no parse tree. It leaves out nav, header, footer and aside: in broken
@@ -107,11 +108,21 @@ func ExtractMainHTML(htmlStr string) string {
 	return strings.TrimSpace(out)
 }
 
+// StripTags replaces tags with spaces and collapses whitespace. Unlike
+// ExtractText it does not parse the HTML: entities stay encoded and the content
+// of scripts and styles stays in. It is for the text of feed entries, which can
+// be whole articles, and for fingerprints, which have to stay comparable with
+// the stored ones.
+func StripTags(s string) string {
+	s = tagRe.ReplaceAllString(s, " ")
+	return strings.TrimSpace(spaceRe.ReplaceAllString(s, " "))
+}
+
 // stripMarkup returns the text of HTML that has no parse tree, such as a page
 // that the parser rejects because it is nested over 512 elements deep.
 func stripMarkup(s string) string {
 	s = fallbackDropRe.ReplaceAllString(s, " ")
-	return stdhtml.UnescapeString(fallbackTagRe.ReplaceAllString(s, " "))
+	return stdhtml.UnescapeString(tagRe.ReplaceAllString(s, " "))
 }
 
 // nodeText returns the text of a text node, without the literal markup that the

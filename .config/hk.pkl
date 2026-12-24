@@ -35,12 +35,12 @@ local linters = new Mapping {
 steps {
   ...linters
 
-  // Embedded migrations are compiled in, and the config tests read the deploy
-  // files, so they count as test inputs.
+  // Embedded migrations are compiled in, and some tests read the deploy files
+  // and the README, so they count as test inputs.
   ["go-test"] {
     glob = List(
       "**/*.go", "go.mod", "go.sum", "internal/db/migrations/*.sql",
-      "config.example.yaml", "compose.yml", "Containerfile"
+      "config.example.yaml", "compose.yml", "Containerfile", "README.md"
     )
     check = "go test -race ./..."
   }

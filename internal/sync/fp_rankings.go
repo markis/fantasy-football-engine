@@ -15,6 +15,7 @@ import (
 
 	"ff-engine/internal/config"
 	"ff-engine/internal/db"
+	"ff-engine/internal/fantasypros"
 	"ff-engine/internal/telemetry"
 )
 
@@ -133,8 +134,13 @@ func (s *FPRankingsSyncer) fetchFPRankingsData(ctx context.Context) ([]map[strin
 		Players []map[string]any `json:"players"`
 	}
 	targetURL := buildFPRankingsURL(fpRankingsURLFmt, time.Now())
-	if err := fetchFPJSON(ctx, s.client, s.cfg, targetURL, errFPRankingsHTTP,
-		"FP rankings request", "decode FP rankings", &apiResp); err != nil {
+	if err := fantasypros.GetJSON(ctx, s.client, &fantasypros.Request{
+		URL:          targetURL,
+		APIKeySecret: s.cfg.FantasyPros.APIKeySecret,
+		MaxBytes:     maxSyncResponseBytes,
+		HTTPErr:      errFPRankingsHTTP,
+		Name:         "FP rankings",
+	}, &apiResp); err != nil {
 		return nil, err
 	}
 	return apiResp.Players, nil
