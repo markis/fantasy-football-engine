@@ -152,7 +152,9 @@ func (c *Client) doGet(ctx context.Context, path string) (*http.Response, error)
 		resp, err := c.client.Do(req)
 		if err != nil {
 			lastErr = err
-			time.Sleep(time.Duration(attempt+1) * time.Second)
+			if waitErr := waitBeforeRetry(ctx, attempt); waitErr != nil {
+				return nil, fmt.Errorf("sleeper GET %s: %w", path, waitErr)
+			}
 			continue
 		}
 		if resp.StatusCode != http.StatusOK {
@@ -162,12 +164,27 @@ func (c *Client) doGet(ctx context.Context, path string) (*http.Response, error)
 			}
 			resp.Body.Close()
 			lastErr = fmt.Errorf("%s: %w (%d): %s", path, errSleeperHTTP, resp.StatusCode, string(body))
-			time.Sleep(time.Duration(attempt+1) * time.Second)
+			if waitErr := waitBeforeRetry(ctx, attempt); waitErr != nil {
+				return nil, fmt.Errorf("sleeper GET %s: %w", path, waitErr)
+			}
 			continue
 		}
 		return resp, nil
 	}
 	return nil, fmt.Errorf("sleeper GET %s failed after 3 attempts: %w", path, lastErr)
+}
+
+// waitBeforeRetry sits out the backoff that follows a failed attempt. It
+// returns early once ctx is done: a canceled job or request has to fail at
+// once, not sleep through every retry it has left, or the scheduler's Stop
+// waits on it for as long as it has calls to make.
+func waitBeforeRetry(ctx context.Context, attempt int) error {
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("retry canceled: %w", ctx.Err())
+	case <-time.After(time.Duration(attempt+1) * time.Second):
+		return nil
+	}
 }
 
 // nflState mirrors the /state/<sport> payload. Sleeper names these keys in

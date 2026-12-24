@@ -62,6 +62,9 @@ services:
     networks:
       - homelab-shared
     restart: unless-stopped
+    # Stopping can take 10s for open MCP requests, then 5s for the metrics
+    # server and 10s to flush telemetry. Docker's default is to kill after 10s.
+    stop_grace_period: 30s
 
 volumes:
   ff-pg-data:

@@ -21,6 +21,7 @@ import (
 var (
 	errStepNotRegistered = errors.New("step not registered")
 	errStepPanic         = errors.New("panic in step")
+	errSchedulerStopped  = errors.New("scheduler stopped")
 )
 
 var (
@@ -54,13 +55,16 @@ type Scheduler struct {
 	mu      sync.RWMutex
 	status  map[string]JobStatus
 	running map[string]bool
+	stopCh  chan struct{}
+	stopped bool
+	wg      sync.WaitGroup
 }
 
 // JobStatus tracks the last run of a job.
 type JobStatus struct {
 	Name         string    `json:"name"`
 	LastRun      time.Time `json:"lastRun"`
-	LastStatus   string    `json:"lastStatus"` // ok | error
+	LastStatus   string    `json:"lastStatus"` // ok | error | canceled
 	LastDuration string    `json:"lastDuration"`
 	NextRun      time.Time `json:"nextRun"`
 }
@@ -77,6 +81,7 @@ func New(tz string) (*Scheduler, error) {
 		steps:   make(map[string]StepFunc),
 		status:  make(map[string]JobStatus),
 		running: make(map[string]bool),
+		stopCh:  make(chan struct{}),
 	}
 	return s, nil
 }
@@ -110,6 +115,13 @@ func (s *Scheduler) AddJob(job *config.JobConfig) error {
 func (s *Scheduler) runJob(parent context.Context, job *config.JobConfig, fn StepFunc) {
 	ensureInstruments()
 
+	select {
+	case <-s.stopCh:
+		slog.Info("scheduler stopping — skipping job", "name", job.Name, "step", job.Step)
+		return
+	default:
+	}
+
 	s.mu.Lock()
 	if s.running[job.Name] {
 		s.mu.Unlock()
@@ -130,27 +142,52 @@ func (s *Scheduler) runJob(parent context.Context, job *config.JobConfig, fn Ste
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 1*time.Hour)
 	defer cancel()
 
+	// Cancel the job context if Stop is called so in-flight jobs unwind
+	// promptly instead of blocking shutdown for up to an hour.
+	stopDone := make(chan struct{})
+	watcherDone := make(chan struct{})
+	go func() {
+		defer close(watcherDone)
+		select {
+		case <-s.stopCh:
+			cancel()
+		case <-stopDone:
+		}
+	}()
+	defer func() {
+		close(stopDone)
+		<-watcherDone
+	}()
+
 	ctx, span := tracer.Start(ctx, "cron."+job.Name)
 	defer span.End()
 
 	start := time.Now()
 	slog.Info("running cron job", "name", job.Name, "step", job.Step)
 	err := runStep(ctx, job, fn)
+	// Only Stop cancels ctx before this point: the caller's cancellation is
+	// detached above, and the one-hour limit ends in DeadlineExceeded.
+	canceled := errors.Is(ctx.Err(), context.Canceled)
 	duration := time.Since(start)
 
 	status := "ok"
-	attrs := []attribute.KeyValue{
-		attribute.String("step", job.Step),
-		attribute.String("status", status),
-	}
-	if err != nil {
+	switch {
+	case canceled && !errors.Is(err, errStepPanic):
+		// err can't tell a run that was cut short from a complete one, because
+		// most steps log a failed item and return nil.
+		status = "canceled"
+		slog.Warn("cron job canceled by shutdown", "name", job.Name, "err", err, "duration", duration)
+	case err != nil:
 		status = "error"
-		attrs[1] = attribute.String("status", status)
 		span.RecordError(err)
 		span.SetAttributes(attribute.Bool("error", true))
 		slog.Error("cron job failed", "name", job.Name, "err", err, "duration", duration)
-	} else {
+	default:
 		slog.Info("cron job complete", "name", job.Name, "duration", duration)
+	}
+	attrs := []attribute.KeyValue{
+		attribute.String("step", job.Step),
+		attribute.String("status", status),
 	}
 
 	jobDur.Record(ctx, duration.Seconds(), metric.WithAttributes(attrs...))
@@ -185,31 +222,58 @@ func (s *Scheduler) Start() {
 	slog.Info("scheduler started", "jobs", len(s.cron.Entries()))
 }
 
-// Stop stops the cron scheduler.
+// Stop stops the cron scheduler, cancels any in-flight job contexts, and waits
+// for both cron-scheduled jobs and manually triggered steps to finish. It is
+// final: a stopped scheduler can't be started again.
 func (s *Scheduler) Stop() {
+	s.mu.Lock()
+	if !s.stopped {
+		s.stopped = true
+		close(s.stopCh)
+	}
+	s.mu.Unlock()
+
 	ctx := s.cron.Stop()
 	<-ctx.Done()
+	s.wg.Wait()
 	slog.Info("scheduler stopped")
 }
 
 // TriggerStep manually triggers a step. The step runs in the background
 // (it may take up to an hour), independent of the caller's request
-// lifetime — but if the caller's context is already canceled, the step is
-// never started.
+// lifetime — but if the caller's context is already canceled or the
+// scheduler has stopped, the step is never started. A nil error means that
+// the step was accepted: it is still skipped if a job of the same name is
+// running or if Stop comes first. Triggered goroutines are tracked so Stop
+// waits for them to finish.
 func (s *Scheduler) TriggerStep(ctx context.Context, step string, job *config.JobConfig) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("trigger step %s: %w", step, err)
 	}
 	s.mu.RLock()
+	if s.stopped {
+		s.mu.RUnlock()
+		return fmt.Errorf("trigger step %s: %w", step, errSchedulerStopped)
+	}
 	fn, ok := s.steps[step]
-	s.mu.RUnlock()
 	if !ok {
+		s.mu.RUnlock()
 		return fmt.Errorf("%w: %s", errStepNotRegistered, step)
 	}
-	job.Step = step
+	s.wg.Add(1)
+	s.mu.RUnlock()
+
+	var jobCopy config.JobConfig
+	if job != nil {
+		jobCopy = *job
+	}
+	jobCopy.Step = step
 	// Detach the caller's cancellation so the step runs to completion
 	// independent of the request lifetime, while keeping its values and
 	// the per-job timeout (see runJob's context.WithoutCancel).
-	go s.runJob(ctx, job, fn)
+	go func() {
+		defer s.wg.Done()
+		s.runJob(ctx, &jobCopy, fn)
+	}()
 	return nil
 }
