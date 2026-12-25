@@ -17,7 +17,8 @@ evals/promptfoo/
 ├── prompts/
 │   └── mcp_assistant.json      # Minimal neutral system + user prompt (no skill workarounds)
 ├── providers/
-│   └── mcp_agent_provider.mjs  # Streamable HTTP multi-turn MCP loop for Agent Gateway & Gemini
+│   ├── mcp_agent_provider.mjs  # Streamable HTTP multi-turn MCP loop for Agent Gateway & Gemini
+│   └── judge_provider.mjs      # JSON-verdict judge (response_format, reasoning fallback, fence stripping)
 ├── tests/
 │   ├── single_tool.yaml        # 8 single-hop lookups (< 15s budget)
 │   ├── multi_hop.yaml          # 8 multi-step dynasty/waiver/trade/scouting workflows (< 35s budget)
@@ -71,6 +72,35 @@ evals/promptfoo/
    make eval-pf-view
    ```
 
+## Running in-cluster
+
+`MCP_ENDPOINT` defaults to the public `https://ff-engine.markis.network/mcp`, which is **not** reachable from every host (the eval container has no ingress path to it). The runner now preflights the endpoint and exits with an actionable error instead of falling back and failing later.
+
+Inside the cluster, forward the engine Service and point at localhost:
+
+```bash
+kubectl -n fantasy-football port-forward svc/fantasy-football-engine 3100:3100 &
+export MCP_ENDPOINT=http://127.0.0.1:3100/mcp
+```
+
+Then point the candidate and judge at the in-cluster gateway:
+
+```bash
+export AGENT_GATEWAY_URL=http://agentgateway.agentgateway.svc.cluster.local/v1
+export AGENT_GATEWAY_MODEL=agent-default          # candidate alias
+export AGENT_GATEWAY_API_KEY=...                  # from secret/agentgateway-secrets
+export JUDGE_MODEL=agent-default                  # defaults to AGENT_GATEWAY_MODEL
+export JUDGE_MAX_TOKENS=2048                      # default
+export AGENT_GATEWAY_ROUTE=eval                   # X-Gateway-Route header
+make eval-pf
+```
+
+Notes for gateway-only runs:
+
+- `JUDGE_MODEL` must be an alias the gateway actually serves (`agent-default`, `glm-flash`, …). Avoid `reasoning`/`mistral-large-4` as judges: they spend the whole token budget in `message.reasoning` and return `finish_reason: length`.
+- The judge goes through `providers/judge_provider.mjs`, which requests `response_format: json_object` + `reasoning_effort: low`, degrades cleanly if the endpoint rejects either, falls back to `message.reasoning` when `content` is empty or `"[...]"`, and hands Promptfoo a normalised `{reason, pass, score}` object. If a thinking model still burns the whole budget without emitting a verdict, the wrapper retries once with a verdict-only prompt and extra headroom.
+- Promptfoo is pinned to `0.128.0` in the `Makefile` (`PROMPTFOO_VERSION` to override) to match the config schema these files target.
+
 ## Environment Variables
 
 | Variable | Default | Description |
@@ -84,9 +114,14 @@ evals/promptfoo/
 | `AGENT_GATEWAY_HEADERS` | *(optional)* | Extra gateway headers (`Key=Val,Key2=Val2` or JSON object) |
 | `GEMINI_API_KEY` | *(optional; or `GOOGLE_API_KEY`)* | Enables direct `google:gemini-2.5-pro` baseline comparison |
 | `GEMINI_MODEL` | `gemini-2.5-pro` | Gemini model used in multi-turn agent mode (e.g. `gemini-2.5-flash`) |
-| `JUDGE_MODEL` | `gpt-4o` (or `gemini-2.5-flash` when Gemini-only) | Fixed judge model for `defaultTest.options.provider` (`llm-rubric`) |
+| `JUDGE_MODEL` | `AGENT_GATEWAY_MODEL` (or `agent-default`) | Judge alias for `llm-rubric`. Must exist on the judge endpoint — `gpt-4o` is not served by Agent Gateway |
 | `JUDGE_API_BASE_URL` | `AGENT_GATEWAY_URL` (or Gemini OpenAI endpoint) | OpenAI-compatible base URL for the judge provider |
 | `JUDGE_API_KEY_ENVAR` | `AGENT_GATEWAY_API_KEY` (or `GEMINI_API_KEY`) | Env var name holding the judge API key |
+| `JUDGE_MAX_TOKENS` | `2048` | `max_tokens` for the judge; too low and thinking models truncate before emitting the verdict |
+| `JUDGE_RESPONSE_FORMAT` | `json_object` | `response_format.type` for the judge; set `none` for endpoints without JSON mode |
+| `JUDGE_REASONING_EFFORT` | `low` | `reasoning_effort` for the judge; keeps thinking from consuming the token budget |
+| `PF_JUDGE_MAX_PER_CALL_CHARS` | `1500` | Per-tool-call evidence truncation fed to the judge |
+| `PF_JUDGE_MAX_TOTAL_CHARS` | `18000` | Hard cap on total evidence across all tool calls in a trajectory |
 | `SLEEPER_USER_ID` | Auto-discovered from `evaluate_roster` schema default | Sleeper owner `user_id` |
 | `EVAL_LEAGUE_ID` | Auto-discovered active dynasty league | League ID for roster/contention/fallback cases |
 | `EVAL_SUPERFLEX_LEAGUE_ID` | Auto-discovered active Superflex dynasty league | Superflex league ID for waiver & QB depth cases |

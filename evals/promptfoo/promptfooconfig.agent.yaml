@@ -36,13 +36,16 @@ providers:
 defaultTest:
   options:
     provider:
-      id: "openai:chat:{{ env.JUDGE_MODEL | default('gpt-4o') }}"
+      id: file://providers/judge_provider.mjs
+      label: "judge:{{ env.JUDGE_MODEL | default('agent-default') }}"
       config:
         apiBaseUrl: "{{ env.JUDGE_API_BASE_URL | default(env.AGENT_GATEWAY_URL) | default('https://generativelanguage.googleapis.com/v1beta/openai') }}"
+        model: "{{ env.JUDGE_MODEL | default('agent-default') }}"
         apiKeyEnvar: "{{ env.JUDGE_API_KEY_ENVAR | default('AGENT_GATEWAY_API_KEY') }}"
-        apiKeyRequired: false
-        useDefaultApiKey: false
         temperature: 0
+        maxTokens: "{{ env.JUDGE_MAX_TOKENS | default('2048') }}"
+        responseFormat: "{{ env.JUDGE_RESPONSE_FORMAT | default('json_object') }}"
+        reasoningEffort: "{{ env.JUDGE_REASONING_EFFORT | default('low') }}"
 
 outputPath: results/latest.json
 

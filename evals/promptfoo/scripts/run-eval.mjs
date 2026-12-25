@@ -15,6 +15,8 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PF_DIR = path.resolve(SCRIPT_DIR, '..');
 const REPO_ROOT = path.resolve(PF_DIR, '..', '..');
 const DEFAULT_REMOTE_MCP = 'https://ff-engine.markis.network/mcp';
+// Pinned to match evals/promptfoo/README.md; override with PF_PROMPTFOO_VERSION.
+const PROMPTFOO_VERSION = process.env.PF_PROMPTFOO_VERSION || '0.128.0';
 
 function loadDotEnvFile(filePath, targetEnv) {
   if (!fs.existsSync(filePath)) {
@@ -94,6 +96,42 @@ async function mcpRpc(endpoint, authToken, id, method, params = {}) {
     throw new Error(payload.error.message || 'MCP RPC error');
   }
   return payload.result;
+}
+
+// Fails fast with something actionable: the old behaviour silently fell back to
+// the public endpoint, which then failed later as a wall of provider errors.
+async function assertMcpReachable(endpoint, authToken) {
+  try {
+    await mcpRpc(endpoint, authToken, 1, 'initialize', {
+      protocolVersion: '2025-03-26',
+      capabilities: {},
+      clientInfo: { name: 'promptfoo-ff-preflight', version: '1.0.0' },
+    });
+    const list = await mcpRpc(endpoint, authToken, 2, 'tools/list', {});
+    const count = Array.isArray(list?.tools) ? list.tools.length : 0;
+    if (count === 0) {
+      throw new Error('server exposed no tools');
+    }
+    return count;
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    console.error(
+      [
+        `[eval-pf] MCP endpoint is not reachable: ${endpoint}`,
+        `          ${detail}`,
+        '',
+        'Nothing was run. Pick one:',
+        '  1. In-cluster engine (no ingress required) — forward the service, then point at localhost:',
+        '       kubectl -n fantasy-football port-forward svc/fantasy-football-engine 3100:3100 &',
+        '       export MCP_ENDPOINT=http://127.0.0.1:3100/mcp',
+        '  2. Public endpoint, if this host can actually reach it:',
+        `       export MCP_ENDPOINT=${DEFAULT_REMOTE_MCP}`,
+        '',
+        'If the server enables mcpAuthToken, also set MCP_AUTH_TOKEN (or FF_MCP_AUTH_TOKEN).',
+      ].join('\n'),
+    );
+    process.exit(1);
+  }
 }
 
 async function callMcpToolJson(endpoint, authToken, id, name, args = {}) {
@@ -269,18 +307,31 @@ async function main() {
     process.exit(1);
   }
 
-  // Configure consistent judge fallback when running with GEMINI_API_KEY alone.
+  // Configure consistent judge defaults. The judge must be an alias that
+  // actually exists on the configured endpoint — the old `gpt-4o` default is
+  // not served by the Agent Gateway, so default to the candidate model instead.
+  env.JUDGE_MAX_TOKENS = env.JUDGE_MAX_TOKENS || '2048';
+  env.JUDGE_RESPONSE_FORMAT = env.JUDGE_RESPONSE_FORMAT || 'json_object';
+  env.JUDGE_REASONING_EFFORT = env.JUDGE_REASONING_EFFORT || 'low';
   if (!env.JUDGE_API_BASE_URL) {
     if (hasGateway) {
       env.JUDGE_API_BASE_URL = env.AGENT_GATEWAY_URL;
       env.JUDGE_API_KEY_ENVAR = env.JUDGE_API_KEY_ENVAR || 'AGENT_GATEWAY_API_KEY';
-      env.JUDGE_MODEL = env.JUDGE_MODEL || env.AGENT_GATEWAY_MODEL || 'gpt-4o';
+      env.JUDGE_MODEL = env.JUDGE_MODEL || env.AGENT_GATEWAY_MODEL || 'agent-default';
     } else {
       env.JUDGE_API_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai';
       env.JUDGE_API_KEY_ENVAR = env.GEMINI_API_KEY ? 'GEMINI_API_KEY' : 'GOOGLE_API_KEY';
       env.JUDGE_MODEL = env.JUDGE_MODEL || 'gemini-2.5-flash';
     }
   }
+  env.JUDGE_MODEL =
+    env.JUDGE_MODEL || (hasGateway ? env.AGENT_GATEWAY_MODEL || 'agent-default' : 'gemini-2.5-flash');
+
+  const toolCount = await assertMcpReachable(
+    env.MCP_ENDPOINT,
+    (env.MCP_AUTH_TOKEN || env.FF_MCP_AUTH_TOKEN || '').trim(),
+  );
+  console.log(`[eval-pf] MCP preflight ok (${toolCount} tools)`);
 
   await discoverMcpContext(env.MCP_ENDPOINT, env);
 
@@ -292,7 +343,7 @@ async function main() {
     providerFilter = hasGateway ? '^agentgateway:' : '^gemini:';
   }
 
-  const pfArgs = ['--yes', 'promptfoo@latest', 'eval', '-c', configFile];
+  const pfArgs = ['--yes', `promptfoo@${PROMPTFOO_VERSION}`, 'eval', '-c', configFile];
   if (isSmoke) {
     pfArgs.push('--filter-metadata', 'smoke=true');
   }
@@ -306,7 +357,7 @@ async function main() {
   pfArgs.push(...forwardedArgs);
 
   console.log(
-    `[eval-pf] Endpoint=${env.MCP_ENDPOINT} | Config=${configFile} | Filter=${providerFilter || 'all (side-by-side)'} | Smoke=${isSmoke}`,
+    `[eval-pf] Endpoint=${env.MCP_ENDPOINT} | Config=${configFile} | Judge=${env.JUDGE_MODEL} (max_tokens=${env.JUDGE_MAX_TOKENS}) | Filter=${providerFilter || 'all (side-by-side)'} | Smoke=${isSmoke}`,
   );
 
   const child = spawn('npx', pfArgs, {

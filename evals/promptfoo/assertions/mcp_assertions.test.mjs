@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequire } from 'node:module';
 
+import { extractVerdictFromMessage } from '../providers/judge_provider.mjs';
+
 const require = createRequire(import.meta.url);
 const {
   assertMcpCase,
@@ -198,4 +200,109 @@ test('formatOutputForJudge prepends toolCalls evidence when present', () => {
   assert.match(formatted, /GROUND TRUTH EVIDENCE/);
   assert.match(formatted, /get_nfl_state/);
   assert.match(formatted, /Week 16 regular season\./);
+});
+
+test('formatOutputForJudge truncates a single oversized call to the per-call budget', () => {
+  const huge = 'x'.repeat(10000);
+  const formatted = formatOutputForJudge('Answer.', {
+    metadata: {
+      toolCalls: [{ name: 'sleeper_season_stats', input: { season: 2026 }, output: huge }],
+    },
+  });
+  const evidence = formatted.split('=== ASSISTANT FINAL ANSWER')[0];
+  assert.match(evidence, /truncated \d+ chars/);
+  // 1500 default per-call cap + step header, well under the 18000 total budget.
+  assert.ok(evidence.length < 2000, `evidence was ${evidence.length} chars`);
+});
+
+test('formatOutputForJudge enforces the hard total evidence budget on a 75-call trace', () => {
+  const toolCalls = Array.from({ length: 75 }, (_, i) => ({
+    name: ['get_player', 'search_news', 'search_facts', 'get_rankings'][i % 4],
+    input: { i, player: `Player ${i}` },
+    output: JSON.stringify({
+      full_name: `Player ${i}`,
+      position: 'WR',
+      team: 'SF',
+      injury_status: 'Healthy',
+      title: `Headline ${i}`,
+      published_at: `2026-12-${String((i % 28) + 1).padStart(2, '0')}`,
+      bulk: 'z'.repeat(3000),
+    }),
+    is_error: false,
+  }));
+  const formatted = formatOutputForJudge('Final recommendation: add Player 3.', {
+    metadata: { toolCalls },
+  });
+
+  const [evidence, answer] = formatted.split('=== ASSISTANT FINAL ANSWER');
+  const evidenceOnly = evidence.replace('=== MCP TOOL CALLS & OUTPUTS (GROUND TRUTH EVIDENCE) ===', '').trim();
+
+  // Hard budget: 18000 chars of evidence, no matter how many calls.
+  assert.ok(
+    evidenceOnly.length <= formatOutputForJudge.DEFAULT_MAX_TOTAL_CHARS,
+    `evidence was ${evidenceOnly.length} chars`,
+  );
+  // Late steps survive instead of being dropped past the budget.
+  assert.match(formatted, /\[Step 75\]/);
+  // Repeated tools are compacted to key fields, not raw payloads.
+  assert.match(formatted, /\[compacted\]/);
+  assert.match(evidenceOnly, /Player 74/);
+  assert.doesNotMatch(evidenceOnly, /z{100}/);
+  // The graded answer is never truncated by the evidence budget.
+  assert.match(answer, /Final recommendation: add Player 3\./);
+});
+
+test('compaction keeps headline stats for repeated tools', () => {
+  const statCall = (i) => ({
+    name: 'sleeper_player_stats',
+    input: { player_id: String(i) },
+    output: JSON.stringify([
+      {
+        name: `Player ${i}`,
+        position: 'WR',
+        team: 'SF',
+        stats: { pts_ppr: 18.6, gp: 14, off_snp: 270, bulk: 'x'.repeat(500) },
+      },
+    ]),
+    is_error: false,
+  });
+  const formatted = formatOutputForJudge('Answer.', {
+    metadata: { toolCalls: [statCall(1), statCall(2), statCall(3)] },
+  });
+  // Rubrics ground on these numbers; compacting them away caused a false
+  // "unverified stats" groundedness failure in the first live run.
+  assert.match(formatted, /pts_ppr/);
+  assert.match(formatted, /18\.6/);
+  assert.match(formatted, /off_snp/);
+  assert.doesNotMatch(formatted, /x{100}/);
+});
+
+test('extractVerdictFromMessage falls back to reasoning when content is empty or elided', () => {
+  const verdict = '{"reason": "matches the tool payload", "pass": true, "score": 1}';
+
+  const elided = extractVerdictFromMessage({
+    content: '[...]',
+    reasoning: `Step-by-step: the answer matches. ${verdict}`,
+  });
+  assert.equal(elided?.pass, true);
+  assert.equal(elided?.score, 1);
+  assert.match(elided?.reason ?? '', /matches the tool payload/);
+
+  const empty = extractVerdictFromMessage({ content: '   ', reasoning_content: verdict });
+  assert.equal(empty?.pass, true);
+
+  const fenced = extractVerdictFromMessage({
+    content: '```json\n{"reason": "grounded", "pass": false, "score": 0.25}\n```',
+  });
+  assert.equal(fenced?.pass, false);
+  assert.equal(fenced?.score, 0.25);
+
+  // Last valid verdict wins when the model restates itself.
+  const revised = extractVerdictFromMessage({
+    content: 'Draft: {"pass": false, "score": 0} ... Correction follows.\n{"pass": true, "score": 1, "reason": "ok"}',
+  });
+  assert.equal(revised?.pass, true);
+
+  const unparsable = extractVerdictFromMessage({ content: '[...]', reasoning: 'I cannot decide.' });
+  assert.equal(unparsable, null);
 });

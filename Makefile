@@ -1,6 +1,11 @@
 BINARY_NAME=fantasy-football-engine
 VERSION=$(shell git describe --tags --always --dirty)
 
+# Promptfoo is pinned to the version the configs and README target; `@latest`
+# drifts and can silently break the config schema.
+PROMPTFOO_VERSION ?= 0.128.0
+PROMPTFOO := npx --yes promptfoo@$(PROMPTFOO_VERSION)
+
 # Run Go and hk through mise so the versions pinned in .config/mise.toml are
 # used (matching CI). Fall back to PATH without mise. The checks themselves are
 # defined in .config/hk.pkl.
@@ -77,18 +82,18 @@ eval-agent: ## Run Layer 1 + Layer 2 LLM trajectory evaluation (requires GEMINI_
 	$(GO) run ./cmd/mcp-eval --mode=all $(EVAL_ARGS)
 
 eval-pf: ## Run full Promptfoo end-to-end MCP evaluation suite
-	node ./evals/promptfoo/scripts/run-eval.mjs $(PF_ARGS)
+	PF_PROMPTFOO_VERSION=$(PROMPTFOO_VERSION) node ./evals/promptfoo/scripts/run-eval.mjs $(PF_ARGS)
 
 eval-pf-smoke: ## Run fast 3-case Promptfoo smoke check
-	node ./evals/promptfoo/scripts/run-eval.mjs --smoke $(PF_ARGS)
+	PF_PROMPTFOO_VERSION=$(PROMPTFOO_VERSION) node ./evals/promptfoo/scripts/run-eval.mjs --smoke $(PF_ARGS)
 
 eval-pf-view: ## Launch Promptfoo web UI to inspect traces and side-by-side model diffs
-	cd evals/promptfoo && npx --yes promptfoo@latest view -y
+	cd evals/promptfoo && $(PROMPTFOO) view -y
 
 eval-pf-validate: ## Validate Promptfoo configs and run assertion unit tests
 	node --test ./evals/promptfoo/assertions/mcp_assertions.test.mjs
-	cd evals/promptfoo && npx --yes promptfoo@latest validate config -c promptfooconfig.yaml
-	cd evals/promptfoo && npx --yes promptfoo@latest validate config -c promptfooconfig.agent.yaml
+	cd evals/promptfoo && $(PROMPTFOO) validate config -c promptfooconfig.yaml
+	cd evals/promptfoo && $(PROMPTFOO) validate config -c promptfooconfig.agent.yaml
 
 version: ## Show version
 	@echo $(VERSION)
