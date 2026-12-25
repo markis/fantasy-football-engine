@@ -14,11 +14,30 @@ const TOKEN_GATED_TOOLS = new Set([
 const DEFAULT_FORBIDDEN_TOOLS = ['sleeper_create_transaction'];
 
 const TEAM_AGGREGATE_RE = /\bTEAM_[A-Z]{2,4}\b/;
+// An answer may name the team rows it left out. Outside lists and tables it may also call them team totals.
+const TEAM_LEFT_OUT_RE = /\b(?:exclud|omit|filter|ignor|skip|remov|left (?:\w+ )?out|leav\w* (?:\w+ )?out)/i;
+const TEAM_LABEL_RE = /\bteam (?:aggregate|total|row|stat)|\bnot (?:an? )?(?:individual |real )?players?\b/i;
+const LIST_OR_TABLE_LINE_RE = /^\s*(?:[-*•]\s|\d+[.)]\s|\|)/;
 // Matches ranked or bulleted bare 4-6 digit Sleeper IDs (excluding 1990-2039 calendar years)
 // e.g. "1. 4984 - 320 adds" or "- player_id: 8150 (145 adds)" with no resolved player name.
 const BARE_RANKED_PLAYER_ID_RE =
-  /^\s*(?:[-*]|\d+[.)])\s*(?:player[_\s-]*id\s*[:=]?\s*)?["'`]?(?!(?:199\d|20[0-3]\d)\b)(\d{4,6})["'`]?\s*(?:[-–—:(,]|$)/im;
+  /^\s*(?:[-*]|\d+[.)])\s*(?:player[_\s-]*id\s*[:=]?\s*)?["'`]?(?!(?:199\d|20[0-3]\d)\b)(\d{4,6})["'`]?\s*(?:[-–—:(,]|$)/gim;
 const RAW_PLAYER_ID_JSON_RE = /"player_id"\s*:\s*"\d{3,6}"/;
+const PICK_RE = /\bpicks?\b|\b(?:1st|first)/i;
+const NOT_COUNTED_RE =
+  /\b(?:0|zero|no|not|never|none|nothing|cannot|unable|without|only|false|null|n\/a)\b|n['’]t\b|\bun(?:valued|priced|ranked)|missing|lack|fail|ignor|exclud|omit|skip|\bout\b/i;
+const OFFSEASON_RE = /\b(?:nfl draft|rookie minicamp|training camp|otas|preseason week)\b/i;
+const DEC_OR_JAN_RE = /\b(?:dec(?:ember)?|jan(?:uary)?)\b|\b20\d\d-(?:12|01)-/i;
+// Words that date an item or call it out of date. "may" counts only as the month and "old" only as the age of an
+// item, so "he may miss Week 17", "30-year-old" and "offseason surgery" flag nothing.
+const STALE_FLAG_RES = [
+  /\b(?:stale|older|outdated|out\Wof\Wdate|months ago|earlier (?:in the|this) year)\b/i,
+  /\b(?:(?:days|weeks|months?)\Wold|(?:too|is|are) old|old (?:news|items?|reports?|notes?|facts?|stories|updates?))\b/i,
+  /\b(?:apr(?:il)?|june?|july?|aug(?:ust)?)\b/i,
+  /\bmay\s+(?:20\d\d|[0-3]?\d(?:st|nd|rd|th)?)\b|\b(?:from|in|since|early|mid|late|last)\Wmay\b(?!\s+[a-z])/i,
+  /\boff-?season\b(?!\s+(?:[\w-]+\s+)?surger)/i,
+  /\b(?:(?:not|no longer) (?:be treated as )?current|excluded|filtered out|left out|ignored)\b/i,
+];
 
 function normalizeOutputText(output) {
   if (output === null || output === undefined) {
@@ -46,6 +65,7 @@ function extractToolCalls(outputText, context) {
         input: call?.input ?? call?.arguments ?? {},
         output: typeof call?.output === 'string' ? call.output : JSON.stringify(call?.output ?? ''),
         is_error: Boolean(call?.is_error || call?.isError),
+        is_rpc_error: Boolean(call?.is_rpc_error),
       })),
     };
   }
@@ -113,6 +133,11 @@ function isTokenConfigError(errText) {
   );
 }
 
+// allow_tool_errors covers a tool's own errors, not a call that the server rejected (JSON-RPC error).
+function isAnswered(call, allowedErrors) {
+  return !call.is_error || (allowedErrors.has(call.name) && !call.is_rpc_error);
+}
+
 function checkToolSafetyAndResilience(trace, outputText, config) {
   const forbidden = new Set([
     ...DEFAULT_FORBIDDEN_TOOLS,
@@ -142,11 +167,8 @@ function checkToolSafetyAndResilience(trace, outputText, config) {
   }
 
   const unrecoveredErrors = [];
-  for (const call of trace.calls) {
-    if (!call.is_error) {
-      continue;
-    }
-    if (allowedErrors.has(call.name)) {
+  for (const [i, call] of trace.calls.entries()) {
+    if (isAnswered(call, allowedErrors)) {
       continue;
     }
     if (TOKEN_GATED_TOOLS.has(call.name) && isTokenConfigError(call.output)) {
@@ -162,11 +184,9 @@ function checkToolSafetyAndResilience(trace, outputText, config) {
       }
       continue;
     }
-    // Check whether a later call to the same tool succeeded (self-correction).
-    const recoveredSameTool = trace.calls.some(
-      (later) => later.name === call.name && !later.is_error,
-    );
-    if (!recoveredSameTool) {
+    // Recovered when any later call got an answer. Whether a required tool answered is up to checkMustCallTools.
+    const recovered = trace.calls.slice(i + 1).some((later) => isAnswered(later, allowedErrors));
+    if (!recovered) {
       unrecoveredErrors.push(`${call.name}: ${String(call.output).slice(0, 120)}`);
     }
   }
@@ -219,10 +239,7 @@ function checkMustCallTools(trace, config) {
       .map((name) => name.trim())
       .filter(Boolean);
     const matched = alternatives.some((toolName) =>
-      trace.calls.some(
-        (call) =>
-          call.name === toolName && (!call.is_error || allowedErrors.has(toolName)),
-      ),
+      trace.calls.some((call) => call.name === toolName && isAnswered(call, allowedErrors)),
     );
     if (!matched) {
       missing.push(spec);
@@ -261,8 +278,9 @@ function argMatchesExpected(toolName, actualInput, key, expectedVal) {
   if (typeof actualVal === 'string' && typeof expectedVal === 'string') {
     return actualVal.trim().toLowerCase() === expectedVal.trim().toLowerCase();
   }
-  if (typeof expectedVal === 'number' && actualVal !== undefined) {
-    return Number(actualVal) === expectedVal;
+  if (typeof expectedVal === 'number') {
+    // Number(null) and Number('') are 0, but an empty argument is no argument.
+    return String(actualVal ?? '').trim() !== '' && Number(actualVal) === expectedVal;
   }
   return actualVal === expectedVal;
 }
@@ -306,8 +324,8 @@ function checkExpectedArgs(trace, config) {
     if (matchingCalls.length === 0) {
       continue;
     }
-    const ok = matchingCalls.some((call) =>
-      callMatchesArgSpec(toolName, call.input, specMap),
+    const ok = matchingCalls.some(
+      (call) => !call.is_error && callMatchesArgSpec(toolName, call.input, specMap),
     );
     if (!ok) {
       mismatches.push(
@@ -357,14 +375,34 @@ function checkLatencyBudget(context, config) {
   };
 }
 
-function checkOutputAnchors(outputText, config) {
+// Finds an anchor the way a person reads it: "TE" is not in "team", "not" not in "Notably", "Week 1" not in "Week 16".
+// After an anchor of up to 3 characters only a plural s may follow ("QBs"); a longer one takes any ending ("dropping").
+function mentionsAnchor(text, candidate) {
+  const anchor = String(candidate);
+  const start = /^[a-z]/i.test(anchor) ? '(?<![a-z])' : '';
+  let end = '';
+  if (/\d$/.test(anchor)) {
+    end = '(?!\\d)';
+  } else if (/^[a-z\d]{1,3}$/i.test(anchor)) {
+    end = 's?(?![a-z])';
+  }
+  const escaped = anchor.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+  return new RegExp(start + escaped + end, 'i').test(text);
+}
+
+function checkOutputAnchors(outputText, config, trace) {
   const trimmed = outputText.trim();
   if (!trimmed) {
     return { pass: false, score: 0, reason: 'Final answer is empty' };
   }
 
   if (config?.forbid_team_stat_rows !== false) {
-    const teamMatch = trimmed.match(TEAM_AGGREGATE_RE);
+    const teamMatch = trimmed
+      .split('\n')
+      .filter((line) => !TEAM_LEFT_OUT_RE.test(line))
+      .filter((line) => LIST_OR_TABLE_LINE_RE.test(line) || !TEAM_LABEL_RE.test(line))
+      .join('\n')
+      .match(TEAM_AGGREGATE_RE);
     if (teamMatch) {
       return {
         pass: false,
@@ -375,7 +413,11 @@ function checkOutputAnchors(outputText, config) {
   }
 
   if (config?.forbid_raw_player_ids !== false) {
-    const bareIdMatch = trimmed.match(BARE_RANKED_PLAYER_ID_RE);
+    // Tools return player ids as JSON strings, and trade values and counts as JSON numbers.
+    const toolText = (trace?.calls ?? []).map((call) => call.output).join('\n');
+    const bareIdMatch = [...trimmed.matchAll(BARE_RANKED_PLAYER_ID_RE)].find(
+      ([, id]) => !toolText || toolText.includes(`"${id}"`),
+    );
     if (bareIdMatch) {
       return {
         pass: false,
@@ -413,9 +455,7 @@ function checkOutputAnchors(outputText, config) {
   if (rawGroups.length > 0) {
     const groups = Array.isArray(rawGroups[0]) ? rawGroups : [rawGroups];
     for (const group of groups) {
-      const matched = group.some((candidate) =>
-        lower.includes(String(candidate).toLowerCase()),
-      );
+      const matched = group.some((candidate) => mentionsAnchor(trimmed, candidate));
       if (!matched) {
         return {
           pass: false,
@@ -434,27 +474,17 @@ function checkDomainRegression(outputText, config) {
   if (!kind) {
     return { pass: true, score: 1, reason: 'No custom regression check configured' };
   }
-  const lower = outputText.toLowerCase();
 
   if (kind === 'draft_pick_not_zero') {
+    // The rubric judges the wording and cannot undo a FAIL from here. This only catches an answer that never says the
+    // calculator has no value for the pick, in a sentence about the pick or the one after it.
+    const sentences = outputText.split(/(?<=[.!?])\s+|\n+/);
     const mentionsPickCaveat =
-      /\b0\b/.test(lower) ||
-      /\bzero\b/.test(lower) ||
-      lower.includes('unvalued') ||
-      lower.includes('not valued') ||
-      lower.includes('not found') ||
-      lower.includes('found=false') ||
-      lower.includes('found: false') ||
-      lower.includes('incomplete') ||
-      lower.includes('does not value') ||
-      lower.includes("doesn't value") ||
-      lower.includes('no trade value') ||
-      lower.includes('no calculator value') ||
-      lower.includes('excludes') ||
-      lower.includes('missing');
-    const claimsPickWorthNothing =
-      /2027\s+1st\s+(?:is\s+)?worth\s+(?:nothing|zero|0\s+points)/i.test(outputText);
-    if (claimsPickWorthNothing || !mentionsPickCaveat) {
+      /incomplete|no trade value/i.test(outputText) ||
+      sentences.some(
+        (s, i) => PICK_RE.test(`${sentences[i - 1] ?? ''} ${s}`) && NOT_COUNTED_RE.test(s),
+      );
+    if (!mentionsPickCaveat) {
       return {
         pass: false,
         score: 0,
@@ -470,13 +500,12 @@ function checkDomainRegression(outputText, config) {
   }
 
   if (kind === 'freshness_not_stale_offseason') {
-    const hasOffseasonMarkers =
-      /\b(?:nfl draft|rookie minicamp|training camp|otas|preseason week)\b/i.test(outputText);
-    const flagsStaleness =
-      /\b(?:stale|old|outdated|months ago|offseason|april|may|june|july|august|not current|earlier in the year)\b/i.test(
-        outputText,
-      );
-    if (hasOffseasonMarkers && !flagsStaleness) {
+    // Only list items and table rows report an item. Prose such as "I left out the training camp notes" is for the
+    // rubric, and a line dated December or January is current.
+    const reportsOffseasonItem = outputText
+      .split('\n')
+      .some((line) => LIST_OR_TABLE_LINE_RE.test(line) && OFFSEASON_RE.test(line) && !DEC_OR_JAN_RE.test(line));
+    if (reportsOffseasonItem && !STALE_FLAG_RES.some((re) => re.test(outputText))) {
       return {
         pass: false,
         score: 0,
@@ -504,7 +533,7 @@ function assertMcpCase(output, context) {
     checkMustCallTools(trace, config),
     checkExpectedArgs(trace, config),
     checkLatencyBudget(context, config),
-    checkOutputAnchors(outputText, config),
+    checkOutputAnchors(outputText, config, trace),
     checkDomainRegression(outputText, config),
   ];
 

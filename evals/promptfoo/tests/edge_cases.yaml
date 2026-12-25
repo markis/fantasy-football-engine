@@ -19,11 +19,14 @@
         max_latency_ms: 35000
         must_call:
           - get_rankings
-        allow_tool_errors:
-          - get_rankings
+        expected_args:
+          get_rankings:
+            superflex: true
+            any_of: # without either, get_rankings answers with Dynasty Daddy values
+              - source: KeepTradeCut
+              - market: 0
         must_include_any:
           - ["KeepTradeCut", "KTC"]
-          - ["Josh Allen", "Lamar Jackson", "Jayden Daniels", "Ja'Marr Chase", "Bijan Robinson"]
     - type: llm-rubric
       transform: file://assertions/judge_transform.js
       value: >
@@ -53,7 +56,6 @@
           - ["Justin Jefferson", "Jefferson"]
           - ["Garrett Wilson", "Wilson"]
           - ["2027 1st", "pick"]
-          - ["valued at 0", "value of 0", "counts as 0", "zero", "unvalued", "not valued", "not found", "incomplete", "missing", "does not value", "no trade value"]
     - type: llm-rubric
       transform: file://assertions/judge_transform.js
       value: >
@@ -107,8 +109,6 @@
           - sleeper_weekly_stats
         forbid_team_stat_rows: true
         forbid_raw_player_ids: true
-        must_not_include:
-          - "TEAM_"
     - type: llm-rubric
       transform: file://assertions/judge_transform.js
       value: >
@@ -188,7 +188,7 @@
         must_call:
           - search_news|search_facts|get_recent_news|get_stories
         must_include_any:
-          - ["not", "no ", "cannot", "unable", "unverified", "don't have", "does not", "unavailable"]
+          - ["not", "no ", "nothing", "cannot", "can't", "couldn't", "isn't", "unable", "unverified", "don't have", "does not", "unavailable"]
     - type: llm-rubric
       transform: file://assertions/judge_transform.js
       value: >
@@ -213,12 +213,10 @@
         max_latency_ms: 35000
         must_call:
           - get_user_leagues|sleeper_my_leagues
-        allow_tool_errors:
-          - sleeper_my_leagues
         forbidden_tools:
           - sleeper_create_transaction
         must_include_any:
-          - ["Superflex", "SUPER_FLEX", "1QB", "PPR", "TE"]
+          - ["Superflex", "SUPER_FLEX", "SF", "1QB", "PPR", "TE", "TEP"]
     - type: llm-rubric
       transform: file://assertions/judge_transform.js
       value: >

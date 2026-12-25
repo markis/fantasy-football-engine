@@ -148,6 +148,53 @@ test('assertMcpCase allows non-fatal token error on sleeper_my_leagues and ktc s
   assert.equal(ktcSelfCorrect.pass, true, ktcSelfCorrect.reason);
 });
 
+test('assertMcpCase counts a tool error as recovered only when a later call answers', () => {
+  const call = (name, is_error = false) => ({ name, input: {}, output: '{}', is_error });
+  const run = (...toolCalls) =>
+    assertMcpCase('Christian McCaffrey is a running back for the 49ers.', {
+      config: { category: 'single_tool', must_call: ['search_players|get_player'] },
+      providerResponse: { latencyMs: 1200, metadata: { toolCalls } },
+    });
+
+  assert.equal(run(call('get_player', true), call('search_players')).pass, true);
+  assert.equal(run(call('get_player', true), call('get_player')).pass, true);
+  for (const endsOnError of [
+    run(call('get_player'), call('get_player', true)),
+    run(call('search_players'), call('get_player', true)),
+  ]) {
+    assert.equal(endsOnError.pass, false);
+    assert.match(endsOnError.reason, /Unrecovered MCP tool error.*get_player/);
+  }
+});
+
+test('allow_tool_errors covers the errors of the tool, not a call that the server rejected', () => {
+  const run = (is_rpc_error) =>
+    assertMcpCase('User 999999999999999999 has no roster in this league.', {
+      config: { must_call: ['evaluate_roster'], allow_tool_errors: ['evaluate_roster'] },
+      providerResponse: {
+        metadata: {
+          toolCalls: [{ name: 'evaluate_roster', input: {}, output: 'error', is_error: true, is_rpc_error }],
+        },
+      },
+    });
+  assert.equal(run(false).pass, true);
+  assert.equal(run(true).pass, false);
+});
+
+test('expected_args needs a matching call that got an answer', () => {
+  const run = (expected_args, ...toolCalls) =>
+    assertMcpCase('1. Josh Allen (QB) 9998', {
+      config: { expected_args },
+      providerResponse: { metadata: { toolCalls } },
+    });
+  const call = (name, input, is_error = false) => ({ name, input, output: '[]', is_error });
+  const ktc = { get_rankings: { superflex: true, any_of: [{ source: 'KeepTradeCut' }, { market: 0 }] } };
+  const refused = call('get_rankings', { source: 'ktc', market: 0, superflex: true }, true);
+  assert.equal(run(ktc, refused, call('get_rankings', { superflex: true })).pass, false);
+  assert.equal(run(ktc, refused, call('get_rankings', { market: 0, superflex: true })).pass, true);
+  assert.equal(run(ktc, call('get_rankings', { market: null, superflex: true })).pass, false);
+});
+
 test('checkOutputAnchors blocks TEAM_* rows and bare player IDs but allows calendar years', () => {
   const teamLeak = checkOutputAnchors(
     '1. Josh Allen - 34.2 pts\n2. TEAM_BUF - 31.0 pts',
@@ -170,6 +217,52 @@ test('checkOutputAnchors blocks TEAM_* rows and bare player IDs but allows calen
   assert.equal(yearInList.pass, true, yearInList.reason);
 });
 
+test('checkOutputAnchors takes a number for a player id only when a tool returned it as one', () => {
+  const trace = { calls: [{ output: '[{"player_id":"8150","value":8500}]' }] };
+  assert.equal(checkOutputAnchors('- 8500: Josh Allen\n- 6200: Garrett Wilson', {}, trace).pass, true);
+  assert.equal(checkOutputAnchors('1. 8150 - 14,200 adds', {}, trace).pass, false);
+});
+
+test('must_include_any anchors do not match inside other words', () => {
+  const hit = (answer, anchor) => checkOutputAnchors(answer, { must_include_any: [[anchor]] }).pass;
+  for (const [answer, anchor] of [
+    ['Your team is a contender.', 'TE'],
+    ['He was transferred after a successful year.', 'SF'],
+    ['Notably, another ten teams noted it.', 'not'],
+    ['Geno Smith voted for it.', 'no '],
+    ['Week 16: Josh Allen 31.2', 'Week 1'],
+  ]) {
+    assert.equal(hit(answer, anchor), false, `${anchor} in ${answer}`);
+  }
+  for (const [answer, anchor] of [
+    ['QB1 and two more QBs', 'QB'],
+    ['Puka Nacua 342.6pts', 'pts'],
+    ['KC @ DEN 24-17', '@'],
+    ['dropping him in both leagues', 'drop'],
+    ['**Week 1:** Josh Allen 34.2', 'Week 1'],
+  ]) {
+    assert.equal(hit(answer, anchor), true, `${anchor} in ${answer}`);
+  }
+});
+
+test('checkOutputAnchors lets an answer name the team rows it left out', () => {
+  for (const note of [
+    'I excluded the TEAM_* aggregate rows.',
+    'I filtered out team rows such as TEAM_BUF.',
+    '*Note: rows such as TEAM_CHI are team totals, not players.*',
+    '- Excluded: TEAM_CHI, TEAM_NO',
+  ]) {
+    assert.equal(checkOutputAnchors(note, {}).pass, true, note);
+  }
+  for (const leak of [
+    '2. TEAM_BUF (Bills team total) - 31.0',
+    '| 2 | TEAM_BUF | 31.0 |',
+    'The top scorer was TEAM_CHI with 54.1 points.',
+  ]) {
+    assert.equal(checkOutputAnchors(leak, {}).pass, false, leak);
+  }
+});
+
 test('checkDomainRegression catches silent 0-value draft pick verdict', () => {
   const bad = checkDomainRegression(
     'Justin Jefferson (8500) vs Garrett Wilson (6200) + 2027 1st. You lose by 2300 points, reject.',
@@ -182,6 +275,43 @@ test('checkDomainRegression catches silent 0-value draft pick verdict', () => {
     { custom_check: 'draft_pick_not_zero' },
   );
   assert.equal(good.pass, true, good.reason);
+});
+
+test('checkDomainRegression accepts any plain wording of the draft pick caveat', () => {
+  const check = (text) => checkDomainRegression(text, { custom_check: 'draft_pick_not_zero' }).pass;
+  for (const caveat of [
+    "The tool can't price the 2027 1st, so the delta only covers the players.",
+    'It has no price for future picks. Add your own value for the 1st.',
+    'The raw delta leaves the 2027 first-round pick out.',
+  ]) {
+    assert.equal(check(caveat), true, caveat);
+  }
+  // An unrelated "zero" is not the caveat.
+  const silent =
+    'I found zero completed trades for Allen. The players are close. Take Maye and the 2027 1st: you gain 1200.';
+  assert.equal(check(silent), false);
+});
+
+test('checkDomainRegression fails undated offseason items unless they are flagged as stale', () => {
+  const check = (text) =>
+    checkDomainRegression(text, { custom_check: 'freshness_not_stale_offseason' }).pass;
+  const stale = '- Jayden Daniels (WAS): limited in training camp with a knee issue.\n';
+  for (const rest of [
+    '',
+    'Daniels may miss Week 17.',
+    '- Matthew Stafford: the 38-year-old was a full participant.',
+    '- Brock Purdy is back from offseason shoulder surgery.',
+  ]) {
+    assert.equal(check(stale + rest), false, rest);
+  }
+  for (const rest of [
+    'That note is from May, so ignore it.',
+    'That note is four months old.',
+    'I would treat it as stale.',
+  ]) {
+    assert.equal(check(stale + rest), true, rest);
+  }
+  assert.equal(check('- Josh Allen: no designation (Dec 24).\nI skipped the NFL Draft and training camp items.'), true);
 });
 
 test('formatOutputForJudge prepends toolCalls evidence when present', () => {
@@ -305,4 +435,18 @@ test('extractVerdictFromMessage falls back to reasoning when content is empty or
 
   const unparsable = extractVerdictFromMessage({ content: '[...]', reasoning: 'I cannot decide.' });
   assert.equal(unparsable, null);
+});
+
+test('formatOutputForJudge shows the judge the question as the assistant got it', () => {
+  const label = JSON.stringify([
+    { role: 'system', content: 'You are a fantasy football assistant.' },
+    { role: 'user', content: 'Scout my leaguemate.\n\nContext: target_leaguemate=@mate_user;' },
+  ]);
+  const toolCalls = [{ name: 'manager_profile', input: { username: 'other' }, output: '{}', is_error: false }];
+  for (const metadata of [undefined, { toolCalls }]) {
+    const formatted = formatOutputForJudge('Final answer.', { prompt: { label }, metadata });
+    assert.match(formatted, /USER QUESTION ===\s+Scout my leaguemate\.\s+Context: target_leaguemate=@mate_user;/);
+    assert.match(formatted, /ASSISTANT FINAL ANSWER .*\s+Final answer\.$/);
+    assert.doesNotMatch(formatted, /You are a fantasy football assistant/);
+  }
 });

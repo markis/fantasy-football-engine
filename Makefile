@@ -90,8 +90,8 @@ eval-pf-smoke: ## Run fast 3-case Promptfoo smoke check
 eval-pf-view: ## Launch Promptfoo web UI to inspect traces and side-by-side model diffs
 	cd evals/promptfoo && $(PROMPTFOO) view -y
 
-eval-pf-validate: ## Validate Promptfoo configs and run assertion unit tests
-	node --test ./evals/promptfoo/assertions/mcp_assertions.test.mjs
+eval-pf-validate: ## Validate Promptfoo configs and run unit tests
+	node --test ./evals/promptfoo/assertions/mcp_assertions.test.mjs ./evals/promptfoo/providers/mcp_agent_provider.test.mjs
 	cd evals/promptfoo && $(PROMPTFOO) validate config -c promptfooconfig.yaml
 	cd evals/promptfoo && $(PROMPTFOO) validate config -c promptfooconfig.agent.yaml
 

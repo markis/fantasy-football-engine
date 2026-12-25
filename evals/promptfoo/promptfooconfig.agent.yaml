@@ -24,10 +24,10 @@ providers:
         - sleeper_create_transaction
 
   - id: file://providers/mcp_agent_provider.mjs
-    label: "gemini:{{ env.GEMINI_MODEL | default('gemini-2.5-pro') }}"
+    label: "gemini:{{ env.GEMINI_MODEL | default('gemini-3.8-flash') }}"
     config:
       backend: gemini
-      model: "{{ env.GEMINI_MODEL | default('gemini-2.5-pro') }}"
+      model: "{{ env.GEMINI_MODEL | default('gemini-3.8-flash') }}"
       mcpEndpoint: "{{ env.MCP_ENDPOINT | default('https://ff-engine.markis.network/mcp') }}"
       maxTurns: 10
       excludeTools:
@@ -46,6 +46,10 @@ defaultTest:
         maxTokens: "{{ env.JUDGE_MAX_TOKENS | default('2048') }}"
         responseFormat: "{{ env.JUDGE_RESPONSE_FORMAT | default('json_object') }}"
         reasoningEffort: "{{ env.JUDGE_REASONING_EFFORT | default('low') }}"
+        # Sent only when the judge runs on the gateway, together with AGENT_GATEWAY_HEADERS.
+        headers:
+          X-Gateway-Client: promptfoo-ff-eval
+          X-Gateway-Route: "{{ env.AGENT_GATEWAY_ROUTE | default('eval') }}"
 
 outputPath: results/latest.json
 

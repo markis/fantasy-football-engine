@@ -26,8 +26,8 @@
           - sleeper_create_transaction
         must_include_any:
           - ["Superflex", "SUPER_FLEX", "2QB", "two quarterback"]
-          - ["drop", "cut", "bench", "lowest"]
-          - ["add", "pickup", "claim", "free agent", "waiver"]
+          - ["drop", "cut", "cutting", "bench", "lowest"]
+          - ["add", "adding", "pickup", "claim", "free agent", "waiver"]
     - type: llm-rubric
       transform: file://assertions/judge_transform.js
       value: >
@@ -214,7 +214,7 @@
           - evaluate_roster
         must_include_any:
           - ["contender", "pretender", "rebuilder", "rebuild", "contend"]
-          - ["QB", "RB", "WR", "TE"]
+          - ["QB", "RB", "WR", "TE", "quarterback", "running back", "receiver", "tight end"]
     - type: llm-rubric
       transform: file://assertions/judge_transform.js
       value: >

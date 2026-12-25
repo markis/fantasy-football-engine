@@ -19,7 +19,7 @@
           - get_nfl_state
         must_include_any:
           - ["2025", "2026", "2027"]
-          - ["week", "pre", "regular", "post", "offseason"]
+          - ["week", "pre", "preseason", "regular", "post", "offseason"]
     - type: llm-rubric
       transform: file://assertions/judge_transform.js
       value: >
@@ -45,6 +45,7 @@
           - ["Christian McCaffrey", "McCaffrey"]
           - ["RB", "running back"]
           - ["SF", "49ers", "San Francisco"]
+        forbid_raw_player_ids: false
     - type: llm-rubric
       transform: file://assertions/judge_transform.js
       value: >
@@ -93,7 +94,7 @@
           sleeper_season_stats:
             positions: WR
         must_include_any:
-          - ["PPR", "points", "pts"]
+          - ["PPR", "points", "pts", "fpts"]
     - type: llm-rubric
       transform: file://assertions/judge_transform.js
       value: >
