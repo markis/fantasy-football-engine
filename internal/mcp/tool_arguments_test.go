@@ -360,3 +360,32 @@ func TestEvaluateLeagueHonoursUserIDs(t *testing.T) {
 		t.Errorf("missing manager = %v, want found=false", teams[1])
 	}
 }
+
+// One call covers a roster's worth of players, instead of one search_news each.
+func TestGetPlayerNewsResolvesTheListInOneCall(t *testing.T) {
+	backends := newToolBackends(t, "")
+
+	text, failed := callToolOverHTTP(t, backends.server, "get_player_news",
+		`{"player_ids":["4046","8136"],"days":7}`)
+	if failed {
+		t.Fatalf("get_player_news failed: %s", text)
+	}
+	var entries []map[string]any
+	if err := json.Unmarshal([]byte(text), &entries); err != nil {
+		t.Fatalf("decode %s: %v", text, err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("got %d entries, want one per requested ID", len(entries))
+	}
+
+	// The IDs go to one player lookup, not one per player.
+	var playerQueries int
+	for _, s := range backends.take() {
+		if strings.Contains(s, "FROM player p") && strings.Contains(s, "ANY(") {
+			playerQueries++
+		}
+	}
+	if playerQueries != 1 {
+		t.Errorf("issued %d player queries, want 1 for the list", playerQueries)
+	}
+}

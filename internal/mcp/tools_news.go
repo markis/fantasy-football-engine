@@ -12,6 +12,38 @@ func (s *Server) registerNewsTools() {
 		s.query.SearchNews)
 
 	s.registerTool(Tool{
+		Name: "get_player_news",
+		Description: "Get recent news for several players in one call, instead of one search_news per player. " +
+			"Returns one entry per requested player ID with its newest matching items, newest first; days " +
+			"limits how old an item may be, and a player without news comes back with an empty items list. " +
+			"At most 20 IDs.",
+		InputSchema: map[string]any{
+			schemaType: schemaTypeObject,
+			schemaProperties: map[string]any{
+				paramPlayerIDs: map[string]any{
+					schemaType:        schemaTypeArray,
+					schemaItems:       map[string]any{schemaType: schemaTypeString},
+					schemaDescription: "Sleeper player IDs, in the order the news is wanted",
+					schemaMinItems:    1,
+					schemaMaxItems:    20,
+				},
+				paramDays:  map[string]any{schemaType: schemaTypeInteger, schemaDescription: "Only items from last N days"},
+				paramLimit: map[string]any{schemaType: schemaTypeInteger, schemaDefault: 3, schemaDescription: "Items per player"},
+			},
+			schemaRequired: []string{paramPlayerIDs},
+		},
+		Annotations: map[string]any{readOnlyHint: true},
+		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			var days *int // nil: any age. Like limit, 0 counts as omitted.
+			if n := getInt(args, paramDays, 0); n > 0 {
+				days = &n
+			}
+			return s.query.GetPlayerNews(ctx, toStrSlice(args[paramPlayerIDs]),
+				days, getInt(args, paramLimit, 3))
+		},
+	})
+
+	s.registerTool(Tool{
 		Name:        "get_stories",
 		Description: "Get top story clusters from a time window.",
 		InputSchema: map[string]any{

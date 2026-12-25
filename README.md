@@ -63,6 +63,7 @@ The tools that list rows from the database return at most 500 of them.
 - `get_stories` — top story clusters by time window
 - `search_facts` — semantic search over extracted facts
 - `get_recent_news` — latest N news items
+- `get_player_news` — recent news for up to 20 players in one call
 
 ### Players & valuations
 

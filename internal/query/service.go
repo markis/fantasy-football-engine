@@ -284,6 +284,62 @@ func (s *Service) GetStories(ctx context.Context, hours, limit int) ([]map[strin
 	return result, nil
 }
 
+// maxNewsPlayers bounds one GetPlayerNews request: each player costs an
+// embedding and a vector search.
+const maxNewsPlayers = 20
+
+// defaultPlayerNews is how many news items one player reports when the caller
+// names no limit.
+const defaultPlayerNews = 3
+
+// GetPlayerNews returns the recent news of each player in one call. It resolves
+// the players once and searches the news for each of them, which is the fan-out
+// an agent would otherwise do with one search_news per player. A player the
+// player table does not know reports found=false.
+func (s *Service) GetPlayerNews(
+	ctx context.Context,
+	playerIDs []string,
+	days *int,
+	perPlayer int,
+) ([]map[string]any, error) {
+	if len(playerIDs) == 0 {
+		return []map[string]any{}, nil
+	}
+	if len(playerIDs) > maxNewsPlayers {
+		return nil, fmt.Errorf("%w: %d requested, at most %d", errTooManyPlayerIDs, len(playerIDs), maxNewsPlayers)
+	}
+	perPlayer = rowLimit(perPlayer, defaultPlayerNews)
+
+	players, err := s.GetPlayers(ctx, playerIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	result := make([]map[string]any, 0, len(players))
+	for _, p := range players {
+		playerID := fmt.Sprint(p[colPlayerID])
+		name := strField(p, colFullName)
+		pos := strField(p, colPosition)
+		team := strField(p, colTeam)
+		if name == "" {
+			result = append(result, map[string]any{colPlayerID: playerID, statusFound: false})
+			continue
+		}
+		// The position and team keep a search for a common name on the right player.
+		query := strings.Join([]string{name, pos, team}, " ")
+		items, searchErr := s.SearchNews(ctx, query, perPlayer, days, true)
+		if searchErr != nil {
+			return nil, searchErr
+		}
+		result = append(result, map[string]any{
+			colPlayerID: playerID,
+			colFullName: name,
+			"items":     items,
+		})
+	}
+	return result, nil
+}
+
 // SearchFacts performs semantic search over extracted facts.
 func (s *Service) SearchFacts(ctx context.Context, query string, limit int) ([]map[string]any, error) {
 	limit = rowLimit(limit, 10)
@@ -1332,4 +1388,14 @@ func rankingColumns(source string, superflex bool) (string, string, string) {
 	oCol = "r.sf_overall_rank"
 	pCol = "r.sf_position_rank"
 	return vCol, oCol, pCol
+}
+
+// strField returns the string a tool result map holds under key, or "" when it
+// holds something else or nothing at all.
+func strField(m map[string]any, key string) string {
+	s, ok := m[key].(string)
+	if !ok {
+		return ""
+	}
+	return s
 }

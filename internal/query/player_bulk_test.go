@@ -12,14 +12,10 @@ import (
 )
 
 // svcPlayerRow is one row of the player SELECT of GetPlayers.
-func svcPlayerRow(id, name, pos, team, status string, active bool, age, yearsExp int, injury string) []string {
-	activeText := "f"
-	if active {
-		activeText = "t"
-	}
+func svcPlayerRow(id, name, pos, team string, age, yearsExp int) []string {
 	return []string{
-		id, name, pos, team, status, activeText, strconv.Itoa(age), strconv.Itoa(yearsExp),
-		injury, svcWireNull, svcWireNull,
+		id, name, pos, team, "Active", "t", strconv.Itoa(age), strconv.Itoa(yearsExp),
+		"", svcWireNull, svcWireNull,
 	}
 }
 
@@ -32,8 +28,8 @@ func TestGetPlayersOneRoundTripInRequestOrder(t *testing.T) {
 				pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
 			},
 			rows: [][]string{
-				svcPlayerRow("8136", "Bijan Robinson", "RB", "ATL", "Active", true, 24, 3, ""),
-				svcPlayerRow("4046", "Josh Allen", "QB", "BUF", "Active", true, 30, 8, ""),
+				svcPlayerRow("8136", "Bijan Robinson", "RB", "ATL", 24, 3),
+				svcPlayerRow("4046", "Josh Allen", "QB", "BUF", 30, 8),
 			},
 		}
 	})
