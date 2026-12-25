@@ -73,7 +73,7 @@ run: ## Run the application with config.yaml
 eval: ## Run Layer 1 MCP contract, edge-case & budget evaluation
 	$(GO) run ./cmd/mcp-eval --mode=contract $(EVAL_ARGS)
 
-eval-agent: ## Run Layer 1 + Layer 2 LLM trajectory evaluation (requires GEMINI_API_KEY)
+eval-agent: ## Run Layer 1 + Layer 2 LLM trajectory evaluation (requires GEMINI_API_KEY or AGENT_GATEWAY_URL and AGENT_GATEWAY_MODEL)
 	$(GO) run ./cmd/mcp-eval --mode=all $(EVAL_ARGS)
 
 version: ## Show version

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -47,7 +48,9 @@ const (
 	paramSeasonType = "season_type"
 	paramHours      = "hours"
 	seasonRegular   = "regular"
+	seasonPost      = "post"
 	keyError        = "error"
+	keyName         = "name"
 
 	toolGetNFLState        = "get_nfl_state"
 	toolGetUserLeagues     = "get_user_leagues"
@@ -189,6 +192,9 @@ type DiscoveredContext struct {
 	CurrentSeason       string `json:"currentSeason,omitempty"`
 	CurrentSeasonType   string `json:"currentSeasonType,omitempty"`
 	CurrentWeek         int    `json:"currentWeek,omitempty"`
+
+	// failedCalls lists the calls of DiscoverContext that failed. What they should have found is empty above.
+	failedCalls []string
 }
 
 // ContractReport summarizes a full Layer 1 run.
@@ -221,11 +227,24 @@ type Case struct {
 	Rubric          string                    `json:"rubric"`
 }
 
-// UnmarshalYAML decodes an eval case supporting snake_case keys from cases.yaml.
+// caseKeys lists the YAML keys of a Case.
+var caseKeys = []string{
+	"id", "category", "prompt", "context", "rubric",
+	"must_call_tools", "mustCallTools", "forbidden_tools", "forbiddenTools",
+	"allow_tool_errors", "allowToolErrors", "expected_args", "expectedArgs",
+}
+
+// UnmarshalYAML decodes an eval case supporting snake_case keys from cases.yaml. An unknown key is an error, because a
+// mistyped one would silently turn its check off.
 func (c *Case) UnmarshalYAML(value *yaml.Node) error {
 	var raw map[string]any
 	if err := value.Decode(&raw); err != nil {
 		return fmt.Errorf("decode case yaml: %w", err)
+	}
+	for _, key := range sortedKeys(raw) {
+		if !slices.Contains(caseKeys, key) {
+			return fmt.Errorf("%w %q: unknown key %q", ErrInvalidCase, mapStr(raw, "id"), key)
+		}
 	}
 	c.ID = mapStr(raw, "id")
 	c.Category = mapStr(raw, "category")
@@ -250,6 +269,20 @@ type TrajectoryStep struct {
 	IsRPCError   bool           `json:"isRpcError,omitempty"`
 	Output       string         `json:"output,omitempty"`
 	ErrorMessage string         `json:"errorMessage,omitempty"`
+}
+
+// TokenUsage records LLM prompt, completion, and total token counts across turns.
+type TokenUsage struct {
+	PromptTokens     int `json:"promptTokens"`
+	CompletionTokens int `json:"completionTokens"`
+	TotalTokens      int `json:"totalTokens"`
+}
+
+// Add accumulates other's token counts into u.
+func (u *TokenUsage) Add(other TokenUsage) {
+	u.PromptTokens += other.PromptTokens
+	u.CompletionTokens += other.CompletionTokens
+	u.TotalTokens += other.TotalTokens
 }
 
 // JudgeVerdict holds the structured LLM-as-a-Judge evaluation of an agent's final answer.
@@ -280,6 +313,7 @@ type CaseResult struct {
 	FirstTryArgValid     bool             `json:"firstTryArgValid"`
 	LatencyMs            int64            `json:"latencyMs"`
 	TotalPayloadBytes    int              `json:"totalPayloadBytes"`
+	TokenUsage           TokenUsage       `json:"tokenUsage,omitzero"`
 	Answer               string           `json:"answer"`
 	Judge                JudgeVerdict     `json:"judge"`
 	Trajectory           []TrajectoryStep `json:"trajectory,omitempty"`
@@ -287,13 +321,18 @@ type CaseResult struct {
 }
 
 // AgentReport summarizes a full Layer 2 trajectory and answer-quality run.
-// Cases with StatusError (provider/judge failures such as 429 or timeouts) are
+// Cases with StatusError (failures outside the agent: a provider, judge or MCP server
+// that gave no usable answer, or a case that discovery found no league for) are
 // counted in ErrorCount and excluded from scored averages.
 type AgentReport struct {
 	Endpoint          string       `json:"endpoint"`
+	Provider          string       `json:"provider"`
 	Model             string       `json:"model"`
+	JudgeProvider     string       `json:"judgeProvider"`
 	JudgeModel        string       `json:"judgeModel"`
 	AnsweredModels    []string     `json:"answeredModels,omitempty"`
+	CaseFilter        string       `json:"caseFilter,omitempty"`
+	CategoryFilter    string       `json:"categoryFilter,omitempty"`
 	StartedAt         time.Time    `json:"startedAt"`
 	DurationMs        int64        `json:"durationMs"`
 	CaseCount         int          `json:"caseCount"`
@@ -309,6 +348,8 @@ type AgentReport struct {
 	AvgLatencyMs      float64      `json:"avgLatencyMs"`
 	AvgJudgeScore     float64      `json:"avgJudgeScore"`
 	GroundedRate      float64      `json:"groundedRate"`
+	TokenUsage        TokenUsage   `json:"tokenUsage"`
+	JudgeTokenUsage   TokenUsage   `json:"judgeTokenUsage,omitzero"`
 	Cases             []CaseResult `json:"cases"`
 }
 
@@ -320,6 +361,10 @@ type Report struct {
 	Endpoint          string          `json:"endpoint"`
 	EngineVersion     string          `json:"engineVersion"`
 	ServerInfoVersion string          `json:"serverInfoVersion,omitempty"`
+	Provider          string          `json:"provider,omitempty"`
+	Model             string          `json:"model,omitempty"`
+	JudgeProvider     string          `json:"judgeProvider,omitempty"`
+	JudgeModel        string          `json:"judgeModel,omitempty"`
 	Contract          *ContractReport `json:"contract,omitempty"`
 	Agent             *AgentReport    `json:"agent,omitempty"`
 }

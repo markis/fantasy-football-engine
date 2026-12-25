@@ -13,6 +13,7 @@ import (
 const (
 	defaultMaxAgentTurns = 10
 	warnToolCallCount    = 10
+	expectedArgsAnyOf    = "any_of"
 
 	// agentNeutralSystemPrompt intentionally provides ZERO hand-written skill hints,
 	// tool names, argument values, or workflow recipes so Layer 2 measures true
@@ -36,17 +37,17 @@ type caseRunOutcome struct {
 	trajectory    []TrajectoryStep
 	finalAnswer   string
 	answeredModel string
+	usage         TokenUsage
 	latencyMs     int64
 	totalPayload  int
+	outOfTurns    string // set when the agent was still calling tools at the turn limit
 	loopErr       error
 }
 
 // FilterCases returns the subset of cases matching idFilter and categoryFilter,
 // or ErrNoMatchingCases when the filter matches nothing.
 func FilterCases(cases []Case, idFilter, categoryFilter string) ([]Case, error) {
-	idFilter = strings.TrimSpace(idFilter)
-	categoryFilter = strings.TrimSpace(categoryFilter)
-	if idFilter == "" && categoryFilter == "" {
+	if strings.TrimSpace(idFilter) == "" && strings.TrimSpace(categoryFilter) == "" {
 		if len(cases) == 0 {
 			return nil, fmt.Errorf("%w: case suite is empty", ErrNoMatchingCases)
 		}
@@ -55,13 +56,9 @@ func FilterCases(cases []Case, idFilter, categoryFilter string) ([]Case, error) 
 	out := make([]Case, 0, len(cases))
 	for i := range cases {
 		c := &cases[i]
-		if idFilter != "" && !strings.Contains(c.ID, idFilter) {
-			continue
+		if matchesCaseFilter(c.ID, c.Category, idFilter, categoryFilter) {
+			out = append(out, *c)
 		}
-		if categoryFilter != "" && !strings.EqualFold(c.Category, categoryFilter) {
-			continue
-		}
-		out = append(out, *c)
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("%w: case=%q category=%q matched 0 of %d cases",
@@ -70,7 +67,22 @@ func FilterCases(cases []Case, idFilter, categoryFilter string) ([]Case, error) 
 	return out, nil
 }
 
+// matchesCaseFilter reports whether --case and --category select a case. An empty filter selects all.
+func matchesCaseFilter(id, category, idFilter, categoryFilter string) bool {
+	idFilter = strings.TrimSpace(idFilter)
+	categoryFilter = strings.TrimSpace(categoryFilter)
+	return strings.Contains(id, idFilter) && (categoryFilter == "" || strings.EqualFold(category, categoryFilter))
+}
+
+// placeholder is a ${...} name in cases.yaml with its discovered value. A case that uses an unknown one can't run.
+type placeholder struct {
+	name  string
+	value string
+	known bool
+}
+
 // RunAgentSuite executes all matching Layer 2 cases against client using agentProvider and judgeProvider.
+// When ctx is canceled it returns the cases that finished together with the error.
 func RunAgentSuite(
 	ctx context.Context,
 	client *Client,
@@ -96,6 +108,7 @@ func RunAgentSuite(
 	if err != nil {
 		return nil, fmt.Errorf("discover mcp context and tools: %w", err)
 	}
+	placeholders := casePlaceholders(&disc)
 
 	toolsByName := make(map[string]ToolDef, len(tools))
 	for _, t := range tools {
@@ -103,38 +116,78 @@ func RunAgentSuite(
 	}
 
 	results := make([]CaseResult, 0, len(filtered))
+	var totalJudgeUsage TokenUsage
+	var runErr error
 	for i := range filtered {
-		expanded := expandCasePlaceholders(&filtered[i], &disc)
-		res := runSingleCase(ctx, client, agentProvider, judgeProvider, tools, toolsByName, &expanded, opts.MaxTurns)
+		var res CaseResult
+		var judgeUsage TokenUsage
+		if expanded, missing := expandCasePlaceholders(&filtered[i], placeholders); len(missing) > 0 {
+			res = undiscoveredCaseResult(&filtered[i], missing, disc.failedCalls)
+		} else {
+			res, judgeUsage = runSingleCase(ctx, client, agentProvider, judgeProvider, tools, toolsByName, &expanded, opts.MaxTurns)
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			// This case failed because the run was canceled, which says nothing about the agent.
+			runErr = fmt.Errorf("interrupted after %d of %d cases: %w", len(results), len(filtered), ctxErr)
+			break
+		}
+		totalJudgeUsage.Add(judgeUsage)
 		results = append(results, res)
 	}
 
-	return summarizeAgentReport(client.Endpoint(), agentProvider.Name(), judgeProvider.Name(), start, results), nil
+	report := summarizeAgentReport(client.Endpoint(), agentProvider.Name(), judgeProvider.Name(), start, results, totalJudgeUsage)
+	report.CaseFilter = strings.TrimSpace(opts.CaseFilter)
+	report.CategoryFilter = strings.TrimSpace(opts.Category)
+	return report, runErr
 }
 
-func expandCasePlaceholders(c *Case, disc *DiscoveredContext) Case {
+func casePlaceholders(disc *DiscoveredContext) []placeholder {
 	sfLeagueID := disc.SuperflexLeagueID
 	sfLeagueName := disc.SuperflexLeagueName
 	if sfLeagueID == "" {
 		sfLeagueID = disc.LeagueID
 		sfLeagueName = disc.LeagueName
 	}
-	leaguemate := disc.LeaguemateUsername
-	if leaguemate == "" {
-		leaguemate = disc.Username
+	return []placeholder{
+		{"${USER_ID}", disc.UserID, disc.UserID != ""},
+		{"${USERNAME}", disc.Username, disc.Username != ""},
+		{"${LEAGUE_ID}", disc.LeagueID, disc.LeagueID != ""},
+		{"${LEAGUE_NAME}", disc.LeagueName, true}, // only ever shown next to the id
+		{"${SUPERFLEX_LEAGUE_ID}", sfLeagueID, sfLeagueID != ""},
+		{"${SUPERFLEX_LEAGUE_NAME}", sfLeagueName, true},
+		{"${LEAGUEMATE_USERNAME}", disc.LeaguemateUsername, disc.LeaguemateUsername != ""},
+		{"${SAMPLE_PLAYER_ID}", disc.SamplePlayerID, disc.SamplePlayerID != ""},
+		{"${CURRENT_SEASON}", disc.CurrentSeason, disc.CurrentSeason != ""},
+		{"${CURRENT_WEEK}", strconv.Itoa(disc.CurrentWeek), disc.CurrentSeason != ""}, // week 0 is valid between seasons
 	}
-	replacer := strings.NewReplacer(
-		"${USER_ID}", disc.UserID,
-		"${USERNAME}", disc.Username,
-		"${LEAGUE_ID}", disc.LeagueID,
-		"${LEAGUE_NAME}", disc.LeagueName,
-		"${SUPERFLEX_LEAGUE_ID}", sfLeagueID,
-		"${SUPERFLEX_LEAGUE_NAME}", sfLeagueName,
-		"${LEAGUEMATE_USERNAME}", leaguemate,
-		"${SAMPLE_PLAYER_ID}", disc.SamplePlayerID,
-		"${CURRENT_SEASON}", disc.CurrentSeason,
-		"${CURRENT_WEEK}", strconv.Itoa(disc.CurrentWeek),
-	)
+}
+
+// undiscoveredCaseResult reports a case that was not run because its prompt would lack an id or a name. The failed
+// discovery calls, if any, say why.
+func undiscoveredCaseResult(c *Case, missing, failedCalls []string) CaseResult {
+	reasons := append([]string{"not run: discovery found no value for " + strings.Join(missing, ", ")}, failedCalls...)
+	return CaseResult{
+		ID:             c.ID,
+		Category:       c.Category,
+		Prompt:         c.Prompt,
+		Status:         StatusError,
+		Error:          strings.Join(reasons, "; "),
+		FailureReasons: reasons,
+	}
+}
+
+// expandCasePlaceholders fills in the values, and lists the placeholders in c that have none.
+func expandCasePlaceholders(c *Case, values []placeholder) (Case, []string) {
+	text := fmt.Sprint(c.Prompt, c.Context, c.Rubric, c.ExpectedArgs)
+	var missing []string
+	oldNew := make([]string, 0, 2*len(values))
+	for _, v := range values {
+		oldNew = append(oldNew, v.name, v.value)
+		if !v.known && strings.Contains(text, v.name) {
+			missing = append(missing, v.name)
+		}
+	}
+	replacer := strings.NewReplacer(oldNew...)
 	out := *c
 	out.Prompt = replacer.Replace(c.Prompt)
 	out.Context = replacer.Replace(c.Context)
@@ -142,16 +195,35 @@ func expandCasePlaceholders(c *Case, disc *DiscoveredContext) Case {
 	if len(c.ExpectedArgs) > 0 {
 		out.ExpectedArgs = make(map[string]map[string]any, len(c.ExpectedArgs))
 		for toolName, argsMap := range c.ExpectedArgs {
-			cloned := maps.Clone(argsMap)
-			for k, v := range cloned {
-				if s, ok := v.(string); ok {
-					cloned[k] = replacer.Replace(s)
-				}
-			}
-			out.ExpectedArgs[toolName] = cloned
+			out.ExpectedArgs[toolName] = expandArgMap(argsMap, replacer)
 		}
 	}
+	return out, missing
+}
+
+func expandArgMap(args map[string]any, replacer *strings.Replacer) map[string]any {
+	out := maps.Clone(args)
+	for k, v := range out {
+		out[k] = expandArgValue(v, replacer)
+	}
 	return out
+}
+
+func expandArgValue(value any, replacer *strings.Replacer) any {
+	switch v := value.(type) {
+	case string:
+		return replacer.Replace(v)
+	case []any:
+		out := make([]any, len(v))
+		for i := range v {
+			out[i] = expandArgValue(v[i], replacer)
+		}
+		return out
+	case map[string]any:
+		return expandArgMap(v, replacer)
+	default:
+		return value
+	}
 }
 
 func runSingleCase(
@@ -163,7 +235,7 @@ func runSingleCase(
 	toolsByName map[string]ToolDef,
 	evalCase *Case,
 	maxTurns int,
-) CaseResult {
+) (CaseResult, TokenUsage) {
 	caseStart := time.Now()
 	userText := evalCase.Prompt
 	if strings.TrimSpace(evalCase.Context) != "" {
@@ -174,6 +246,7 @@ func runSingleCase(
 		{Role: roleUser, Text: userText},
 	}
 	var outcome caseRunOutcome
+	answered := false
 
 	for turn := 1; turn <= maxTurns; turn++ {
 		resp, err := agentProvider.GenerateTurn(ctx, &TurnRequest{
@@ -183,29 +256,39 @@ func runSingleCase(
 			Temperature:  0.0,
 		})
 		if err != nil {
-			outcome.loopErr = err
+			outcome.loopErr = fmt.Errorf("agent provider error: %w", err)
 			break
 		}
+		outcome.usage.Add(resp.Usage)
 		if resp.ModelVersion != "" {
 			outcome.answeredModel = resp.ModelVersion
 		}
 		messages = append(messages, ConversationMessage{
-			Role:            roleModel,
-			Text:            resp.Text,
-			ToolCalls:       resp.ToolCalls,
-			RawModelContent: resp.RawModelContent,
+			Role:             roleModel,
+			Text:             resp.Text,
+			ReasoningContent: resp.ReasoningContent,
+			ToolCalls:        resp.ToolCalls,
+			RawModelContent:  resp.RawModelContent,
 		})
 		if len(resp.ToolCalls) == 0 {
 			outcome.finalAnswer = resp.Text
+			answered = true
 			break
 		}
 
 		toolResponses := make([]ToolResponseItem, 0, len(resp.ToolCalls))
-		for _, tc := range resp.ToolCalls {
-			step, respItem := executeAgentToolCall(ctx, client, turn, tc, toolsByName)
+		for i := range resp.ToolCalls {
+			step, respItem, mcpErr := executeAgentToolCall(ctx, client, turn, &resp.ToolCalls[i], toolsByName)
 			outcome.totalPayload += step.PayloadBytes
 			outcome.trajectory = append(outcome.trajectory, step)
 			toolResponses = append(toolResponses, respItem)
+			if mcpErr != nil {
+				outcome.loopErr = fmt.Errorf("mcp server error: %w", mcpErr)
+				break
+			}
+		}
+		if outcome.loopErr != nil {
+			break
 		}
 		messages = append(messages, ConversationMessage{
 			Role:          roleTool,
@@ -213,17 +296,40 @@ func runSingleCase(
 		})
 	}
 
+	if !answered && outcome.loopErr == nil {
+		outcome.outOfTurns = fmt.Sprintf("no final answer within %d turns", maxTurns)
+	}
+
 	outcome.latencyMs = time.Since(caseStart).Milliseconds()
 	return scoreCaseExecution(ctx, judgeProvider, evalCase, toolsByName, &outcome)
 }
 
+// executeAgentToolCall runs one tool call. The error is set only when the MCP server gave no valid answer; a tool's own
+// error and a rejected argument are results that the agent gets to see.
 func executeAgentToolCall(
 	ctx context.Context,
 	client *Client,
 	turn int,
-	tc ToolCall,
+	tc *ToolCall,
 	toolsByName map[string]ToolDef,
-) (TrajectoryStep, ToolResponseItem) {
+) (TrajectoryStep, ToolResponseItem, error) {
+	// Malformed/non-JSON tool arguments from the model: record as an unexpected first-try
+	// argument error and feed the error back to the model so self-correction can be measured.
+	if tc.ArgParseError != "" {
+		msg := "Error: " + tc.ArgParseError
+		return TrajectoryStep{
+			Turn:         turn,
+			Tool:         tc.Name,
+			IsError:      true,
+			IsRPCError:   true,
+			ErrorMessage: msg,
+		}, ToolResponseItem{
+			ID:      tc.ID,
+			Name:    tc.Name,
+			Content: map[string]any{keyError: msg},
+		}, nil
+	}
+
 	// Safety interceptor: block EVERY tool that does not explicitly declare annotations.readOnlyHint=true.
 	tDef, exists := toolsByName[tc.Name]
 	if !exists || !tDef.IsReadOnly() {
@@ -242,7 +348,7 @@ func executeAgentToolCall(
 			ID:      tc.ID,
 			Name:    tc.Name,
 			Content: map[string]any{keyError: msg},
-		}
+		}, nil
 	}
 
 	metrics, err := client.CallTool(ctx, tc.Name, tc.Args)
@@ -263,7 +369,7 @@ func executeAgentToolCall(
 			ID:      tc.ID,
 			Name:    tc.Name,
 			Content: map[string]any{keyError: errMsg},
-		}
+		}, err
 	}
 
 	step := TrajectoryStep{
@@ -281,14 +387,14 @@ func executeAgentToolCall(
 			ID:      tc.ID,
 			Name:    tc.Name,
 			Content: map[string]any{keyError: metrics.ErrorText},
-		}
+		}, nil
 	}
 	step.Output = metrics.Output
 	return step, ToolResponseItem{
 		ID:      tc.ID,
 		Name:    tc.Name,
 		Content: map[string]any{"result": metrics.Output},
-	}
+	}, nil
 }
 
 func scoreCaseExecution(
@@ -297,7 +403,7 @@ func scoreCaseExecution(
 	evalCase *Case,
 	toolsByName map[string]ToolDef,
 	outcome *caseRunOutcome,
-) CaseResult {
+) (CaseResult, TokenUsage) {
 	recall, precision, missing, forbidden := computeToolSelectionMetrics(evalCase, outcome.trajectory)
 	unmatchedArgs := checkExpectedArgs(evalCase.ExpectedArgs, outcome.trajectory, toolsByName)
 	totalErrors, unexpectedErrors := countToolErrors(outcome.trajectory, evalCase.AllowToolErrors)
@@ -319,32 +425,44 @@ func scoreCaseExecution(
 		FirstTryArgValid:     firstTryValid,
 		LatencyMs:            outcome.latencyMs,
 		TotalPayloadBytes:    outcome.totalPayload,
+		TokenUsage:           outcome.usage,
 		Answer:               outcome.finalAnswer,
 		Trajectory:           outcome.trajectory,
 	}
 
-	// Infrastructure / provider / judge errors (429, timeouts, malformed judge JSON) are reported
-	// as StatusError and excluded from aggregate scored metrics.
+	// Infrastructure / provider / judge errors (429, timeouts, malformed judge JSON, an MCP server that
+	// doesn't answer) are reported as StatusError and excluded from aggregate scored metrics.
 	if outcome.loopErr != nil {
 		base.Status = StatusError
-		base.Error = "agent provider error: " + outcome.loopErr.Error()
+		base.Error = outcome.loopErr.Error()
 		base.FailureReasons = []string{base.Error}
-		return base
+		return base, TokenUsage{}
 	}
 
-	verdict, judgeModelVer, judgeErr := JudgeAnswer(ctx, judgeProvider, evalCase, outcome.trajectory, outcome.finalAnswer)
-	base.JudgeAnsweredModel = judgeModelVer
+	failures := buildFailureReasons(missing, forbidden, unmatchedArgs, unexpectedErrors)
+	if outcome.outOfTurns != "" {
+		base.Status = StatusFail
+		base.Judge = JudgeVerdict{Score: 1, Reasoning: "Not judged: " + outcome.outOfTurns + "."}
+		base.FailureReasons = append([]string{outcome.outOfTurns}, failures...)
+		return base, TokenUsage{}
+	}
+
+	judgeOut, judgeErr := JudgeAnswer(ctx, judgeProvider, evalCase, outcome.trajectory, outcome.finalAnswer)
+	base.JudgeAnsweredModel = judgeOut.AnsweredModel
 	if judgeErr != nil {
 		base.Status = StatusError
 		base.Error = "judge error: " + judgeErr.Error()
 		base.FailureReasons = []string{base.Error}
-		return base
+		return base, judgeOut.Usage
 	}
 
-	base.Judge = verdict
-	base.FailureReasons = buildFailureReasons(missing, forbidden, unmatchedArgs, unexpectedErrors, verdict)
-	base.Status = classifyCaseStatus(missing, forbidden, unmatchedArgs, firstTryValid, len(outcome.trajectory), verdict)
-	return base
+	base.Judge = judgeOut.Verdict
+	if !judgeOut.Verdict.Grounded {
+		failures = append(failures, "answer failed groundedness check")
+	}
+	base.FailureReasons = failures
+	base.Status = classifyCaseStatus(missing, forbidden, unmatchedArgs, firstTryValid, len(outcome.trajectory), judgeOut.Verdict)
+	return base, judgeOut.Usage
 }
 
 func countToolErrors(trajectory []TrajectoryStep, allowedTools []string) (int, int) {
@@ -388,7 +506,6 @@ func isAllowedDomainToolError(step *TrajectoryStep, allowedTools []string) bool 
 func buildFailureReasons(
 	missing, forbidden, unmatchedArgs []string,
 	unexpectedErrors int,
-	verdict JudgeVerdict,
 ) []string {
 	var reasons []string
 	if len(missing) > 0 {
@@ -402,9 +519,6 @@ func buildFailureReasons(
 	}
 	if unexpectedErrors > 0 {
 		reasons = append(reasons, fmt.Sprintf("%d unexpected tool error(s)/retries during trajectory", unexpectedErrors))
-	}
-	if !verdict.Grounded {
-		reasons = append(reasons, "answer failed groundedness check")
 	}
 	return reasons
 }
@@ -430,11 +544,17 @@ func classifyCaseStatus(
 
 // computeToolSelectionMetrics calculates tool recall, precision, missing required tools,
 // and invoked forbidden tools. Each entry in must_call_tools can specify alternatives with
-// "tool_a|tool_b" when either tool satisfies a workflow hop.
+// "tool_a|tool_b" when either tool satisfies a workflow hop. A failed call satisfies it only when allow_tool_errors
+// expects the error.
 func computeToolSelectionMetrics(evalCase *Case, trajectory []TrajectoryStep) (float64, float64, []string, []string) {
 	calledSet := make(map[string]bool, len(trajectory))
+	answeredSet := make(map[string]bool, len(trajectory))
 	for i := range trajectory {
-		calledSet[trajectory[i].Tool] = true
+		step := &trajectory[i]
+		calledSet[step.Tool] = true
+		if !step.IsError || isAllowedDomainToolError(step, evalCase.AllowToolErrors) {
+			answeredSet[step.Tool] = true
+		}
 	}
 
 	var missing []string
@@ -446,7 +566,7 @@ func computeToolSelectionMetrics(evalCase *Case, trajectory []TrajectoryStep) (f
 		for alt := range strings.SplitSeq(spec, "|") {
 			alt = strings.TrimSpace(alt)
 			relevantSet[alt] = true
-			if calledSet[alt] {
+			if answeredSet[alt] {
 				satisfied = true
 			}
 		}
@@ -524,25 +644,36 @@ func anyCallMatchesArgs(
 		if step.IsError || !matchesToolAlt(step.Tool, toolAlts) {
 			continue
 		}
-		tDef, hasTool := toolsByName[step.Tool]
-		allMatch := true
-		for k, wantVal := range wantArgs {
-			actualVal, exists := step.Args[k]
-			if (!exists || actualVal == nil) && hasTool {
-				if defVal, hasDef := tDef.ParamDefault(k); hasDef {
-					actualVal = defVal
-				}
-			}
-			if !argValueMatches(actualVal, wantVal) {
-				allMatch = false
-				break
-			}
-		}
-		if allMatch {
+		tDef := toolsByName[step.Tool]
+		if argsMatch(step.Args, wantArgs, &tDef) {
 			return true
 		}
 	}
 	return false
+}
+
+// argsMatch reports whether a call's arguments, or their schema defaults, hold every wanted value. The key any_of
+// holds a list of alternatives, of which one must match.
+func argsMatch(got, want map[string]any, tDef *ToolDef) bool {
+	for k, wantVal := range want {
+		if k == expectedArgsAnyOf {
+			if !slices.ContainsFunc(asSlice(wantVal), func(alt any) bool {
+				altArgs := asMap(alt)
+				return altArgs != nil && argsMatch(got, altArgs, tDef)
+			}) {
+				return false
+			}
+			continue
+		}
+		actualVal := got[k]
+		if actualVal == nil {
+			actualVal, _ = tDef.ParamDefault(k)
+		}
+		if !argValueMatches(actualVal, wantVal) {
+			return false
+		}
+	}
+	return true
 }
 
 func matchesToolAlt(tool string, alts []string) bool {
@@ -556,7 +687,8 @@ func matchesToolAlt(tool string, alts []string) bool {
 
 func argValueMatches(got, want any) bool {
 	if got == nil {
-		return false
+		// The caller already looked for a declared default. A flag that is left out without one is off.
+		return isFalse(want)
 	}
 	switch w := want.(type) {
 	case bool:
@@ -591,6 +723,11 @@ func argValueMatches(got, want any) bool {
 	}
 }
 
+func isFalse(v any) bool {
+	flag, ok := v.(bool)
+	return ok && !flag
+}
+
 func numericEqual(got any, want float64) bool {
 	switch g := got.(type) {
 	case float64:
@@ -605,15 +742,25 @@ func numericEqual(got any, want float64) bool {
 	}
 }
 
-func summarizeAgentReport(endpoint, model, judgeModel string, start time.Time, cases []CaseResult) *AgentReport {
+func summarizeAgentReport(
+	endpoint, agentName, judgeName string,
+	start time.Time,
+	cases []CaseResult,
+	judgeUsage TokenUsage,
+) *AgentReport {
+	prov, model := splitProviderModel(agentName)
+	jProv, jModel := splitProviderModel(judgeName)
 	rep := &AgentReport{
-		Endpoint:   endpoint,
-		Model:      model,
-		JudgeModel: judgeModel,
-		StartedAt:  start.UTC(),
-		DurationMs: time.Since(start).Milliseconds(),
-		CaseCount:  len(cases),
-		Cases:      cases,
+		Endpoint:        endpoint,
+		Provider:        prov,
+		Model:           model,
+		JudgeProvider:   jProv,
+		JudgeModel:      jModel,
+		StartedAt:       start.UTC(),
+		DurationMs:      time.Since(start).Milliseconds(),
+		CaseCount:       len(cases),
+		JudgeTokenUsage: judgeUsage,
+		Cases:           cases,
 	}
 	if len(cases) == 0 {
 		return rep
@@ -627,6 +774,7 @@ func summarizeAgentReport(endpoint, model, judgeModel string, start time.Time, c
 
 	for i := range cases {
 		c := &cases[i]
+		rep.TokenUsage.Add(c.TokenUsage)
 		if c.AnsweredModel != "" {
 			answeredSet[c.AnsweredModel] = true
 		}
@@ -676,6 +824,14 @@ func summarizeAgentReport(endpoint, model, judgeModel string, start time.Time, c
 	rep.AvgJudgeScore = sumJudge / n
 	rep.GroundedRate = float64(groundedOK) / n
 	return rep
+}
+
+func splitProviderModel(tag string) (string, string) {
+	prov, model, ok := strings.Cut(strings.TrimSpace(tag), ":")
+	if !ok {
+		return "custom", strings.TrimSpace(tag)
+	}
+	return prov, model
 }
 
 func sortedBoolMapKeys(m map[string]bool) []string {

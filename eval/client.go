@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -18,6 +19,8 @@ const (
 	defaultClientTimeout = 45 * time.Second
 	maxMCPResponseBytes  = 16 << 20 // 16 MiB cap on MCP response reads
 	localProbeTimeout    = 400 * time.Millisecond
+
+	methodToolsList = "tools/list"
 )
 
 var (
@@ -27,6 +30,8 @@ var (
 	ErrMCPRPC = errors.New("mcp json-rpc error")
 	// ErrUnexpectedResult indicates a malformed MCP result payload.
 	ErrUnexpectedResult = errors.New("unexpected mcp result format")
+	// ErrInvalidEndpoint indicates an MCP endpoint that is not a valid URL.
+	ErrInvalidEndpoint = errors.New("mcp endpoint is not a valid URL")
 )
 
 // Client speaks MCP JSON-RPC 2.0 over Streamable HTTP.
@@ -76,9 +81,28 @@ func NewClient(endpoint, authToken string, timeout time.Duration) *Client {
 	}
 }
 
-// Endpoint returns the configured MCP Streamable HTTP URL.
+// Endpoint returns the configured MCP Streamable HTTP URL for display: without credentials and query values.
 func (c *Client) Endpoint() string {
-	return c.endpoint
+	parsed, err := url.Parse(c.endpoint)
+	if err != nil || parsed.Host == "" {
+		return "(invalid URL)"
+	}
+	if parsed.User != nil {
+		parsed.User = url.User("REDACTED")
+	}
+	if parsed.RawQuery != "" {
+		parsed.RawQuery = "REDACTED"
+	}
+	parsed.Fragment = ""
+	return parsed.String()
+}
+
+// withoutURL takes off the request URL that net/http puts into its errors, because it can hold credentials.
+func withoutURL(err error) error {
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
+		return urlErr.Err
+	}
+	return err
 }
 
 // ResolveEndpoint selects an MCP endpoint from explicit flag, MCP_ENDPOINT env var,
@@ -152,7 +176,7 @@ func (c *Client) Initialize(ctx context.Context) (*InitializeResult, error) {
 		"protocolVersion": "2025-03-26",
 		"capabilities":    map[string]any{},
 		"clientInfo": map[string]any{
-			"name":    "ff-engine-mcp-eval",
+			keyName:   "ff-engine-mcp-eval",
 			"version": "1.0.0",
 		},
 	}
@@ -181,7 +205,7 @@ func (c *Client) Initialize(ctx context.Context) (*InitializeResult, error) {
 
 // ListTools fetches all exposed tool schemas from tools/list.
 func (c *Client) ListTools(ctx context.Context) ([]ToolDef, int, int64, error) {
-	raw, payloadBytes, latencyMs, err := c.callRPC(ctx, "tools/list", map[string]any{})
+	raw, payloadBytes, latencyMs, err := c.callRPC(ctx, methodToolsList, map[string]any{})
 	if err != nil {
 		return nil, payloadBytes, latencyMs, err
 	}
@@ -200,7 +224,7 @@ func (c *Client) CallTool(ctx context.Context, toolName string, args map[string]
 		args = map[string]any{}
 	}
 	params := map[string]any{
-		"name":      toolName,
+		keyName:     toolName,
 		"arguments": args,
 	}
 	raw, payloadBytes, latencyMs, err := c.callRPC(ctx, "tools/call", params)
@@ -292,7 +316,8 @@ func (c *Client) callRPC(ctx context.Context, method string, params any) (json.R
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(payload))
 	if err != nil {
-		return nil, 0, 0, fmt.Errorf("build rpc request %s: %w", method, err)
+		// The parse error quotes the URL, which can hold credentials.
+		return nil, 0, 0, fmt.Errorf("build rpc request %s: %w", method, ErrInvalidEndpoint)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -303,7 +328,7 @@ func (c *Client) callRPC(ctx context.Context, method string, params any) (json.R
 	start := time.Now()
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, 0, time.Since(start).Milliseconds(), fmt.Errorf("post %s to %s: %w", method, c.endpoint, err)
+		return nil, 0, time.Since(start).Milliseconds(), fmt.Errorf("post %s to %s: %w", method, c.Endpoint(), withoutURL(err))
 	}
 	defer resp.Body.Close()
 

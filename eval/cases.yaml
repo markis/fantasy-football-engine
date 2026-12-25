@@ -67,6 +67,10 @@ cases:
     expected_args:
       get_rankings:
         superflex: true
+        any_of: # the server defaults to Dynasty Daddy; market 0 is KeepTradeCut
+          - source: KeepTradeCut
+          - source: ktc
+          - market: 0
     rubric: >
       Returns the top 10 Superflex dynasty assets and their KeepTradeCut trade
       values/ranks without inventing values or using 1QB values.
@@ -159,9 +163,10 @@ cases:
       evaluate_trade:
         superflex: false
     rubric: >
-      Evaluates Ja'Marr Chase vs Ladd McConkey in 1QB (superflex=false),
-      accounts for the unvalued 2027 1st pick instead of taking the raw delta
-      literally, and cites real trade comps from player_trade_value.
+      Evaluates Ja'Marr Chase vs Ladd McConkey in 1QB (superflex false, or
+      omitted, which means false without a league_id), accounts for the
+      unvalued 2027 1st pick instead of taking the raw delta literally, and
+      cites real trade comps from player_trade_value.
 
   - id: multihop_trade_partner_scouting
     category: multi_hop

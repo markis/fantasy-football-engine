@@ -3,15 +3,20 @@ package eval
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
+
+// ErrInvalidVerdict indicates judge output that is JSON but not a usable verdict.
+var ErrInvalidVerdict = errors.New("invalid judge verdict")
 
 const (
 	// maxJudgeStepRunes is only a runaway safety ceiling (512 KiB of runes); normal MCP
 	// tool outputs (including 50 KB leaguemate_overlap payloads) are passed in full so
 	// the judge sees the exact same evidence the agent received.
 	maxJudgeStepRunes = 512 * 1024
+	maxJudgeScore     = 5
 	judgeSystemPrompt = "You are an impartial evaluator grading a fantasy football AI assistant's answer.\n" +
 		"Evaluate ONLY against:\n" +
 		"1. Groundedness (faithfulness): Every specific player, team, stat, ranking, trade value, roster holding, " +
@@ -27,22 +32,30 @@ const (
 		"}"
 )
 
+// JudgeOutcome pairs a parsed JudgeVerdict with the answering model version and token usage.
+type JudgeOutcome struct {
+	Verdict       JudgeVerdict
+	AnsweredModel string
+	Usage         TokenUsage
+}
+
 // JudgeAnswer runs an LLM-as-a-Judge pass comparing finalAnswer against the case rubric and full tool outputs.
-// It returns the verdict, the modelVersion reported by the judge provider, and any infrastructure/parse error.
 func JudgeAnswer(
 	ctx context.Context,
 	judge Provider,
 	evalCase *Case,
 	trajectory []TrajectoryStep,
 	finalAnswer string,
-) (JudgeVerdict, string, error) {
+) (JudgeOutcome, error) {
 	if strings.TrimSpace(finalAnswer) == "" {
-		return JudgeVerdict{
-			Score:     1,
-			Grounded:  false,
-			Complete:  false,
-			Reasoning: "Agent produced an empty final answer.",
-		}, "", nil
+		return JudgeOutcome{
+			Verdict: JudgeVerdict{
+				Score:     1,
+				Grounded:  false,
+				Complete:  false,
+				Reasoning: "Agent produced an empty final answer.",
+			},
+		}, nil
 	}
 
 	userPayload := buildJudgePrompt(evalCase, trajectory, finalAnswer)
@@ -55,14 +68,21 @@ func JudgeAnswer(
 		JSONMode:    true,
 	})
 	if err != nil {
-		return JudgeVerdict{}, "", fmt.Errorf("judge model call failed: %w", err)
+		return JudgeOutcome{}, fmt.Errorf("judge model call failed: %w", err)
 	}
 
 	verdict, err := parseJudgeJSON(resp.Text)
 	if err != nil {
-		return JudgeVerdict{}, resp.ModelVersion, fmt.Errorf("parse judge JSON (%q): %w", truncateStr(resp.Text, 180), err)
+		return JudgeOutcome{
+			AnsweredModel: resp.ModelVersion,
+			Usage:         resp.Usage,
+		}, fmt.Errorf("parse judge JSON (%q): %w", truncateStr(resp.Text, 180), err)
 	}
-	return verdict, resp.ModelVersion, nil
+	return JudgeOutcome{
+		Verdict:       verdict,
+		AnsweredModel: resp.ModelVersion,
+		Usage:         resp.Usage,
+	}, nil
 }
 
 func buildJudgePrompt(evalCase *Case, trajectory []TrajectoryStep, finalAnswer string) string {
@@ -113,15 +133,27 @@ func parseJudgeJSON(raw string) (JudgeVerdict, error) {
 		}
 	}
 
-	var verdict JudgeVerdict
+	// Pointers tell a missing field from a zero one: without a score or a flag there is no verdict to count.
+	var verdict struct {
+		Score     *float64 `json:"score"`
+		Grounded  *bool    `json:"grounded"`
+		Complete  *bool    `json:"complete"`
+		Reasoning string   `json:"reasoning"`
+	}
 	if err := json.Unmarshal([]byte(cleaned), &verdict); err != nil {
 		return JudgeVerdict{}, fmt.Errorf("unmarshal judge verdict: %w", err)
 	}
-	if verdict.Score < 1 {
-		verdict.Score = 1
+	if verdict.Score == nil || verdict.Grounded == nil || verdict.Complete == nil {
+		return JudgeVerdict{}, fmt.Errorf("%w: score, grounded and complete are required", ErrInvalidVerdict)
 	}
-	if verdict.Score > 5 {
-		verdict.Score = 5
+	if *verdict.Score > maxJudgeScore {
+		// Another scale: 8 may mean 8 of 10, so it can't be read as a perfect score.
+		return JudgeVerdict{}, fmt.Errorf("%w: score %g is above %d", ErrInvalidVerdict, *verdict.Score, maxJudgeScore)
 	}
-	return verdict, nil
+	return JudgeVerdict{
+		Score:     max(int(*verdict.Score), 1),
+		Grounded:  *verdict.Grounded,
+		Complete:  *verdict.Complete,
+		Reasoning: verdict.Reasoning,
+	}, nil
 }

@@ -38,8 +38,17 @@ type ComparisonDiff struct {
 	CurrEndpoint      string         `json:"currEndpoint"`
 	PrevEngineVersion string         `json:"prevEngineVersion,omitempty"`
 	CurrEngineVersion string         `json:"currEngineVersion,omitempty"`
+	PrevProvider      string         `json:"prevProvider,omitempty"`
+	CurrProvider      string         `json:"currProvider,omitempty"`
+	PrevModel         string         `json:"prevModel,omitempty"`
+	CurrModel         string         `json:"currModel,omitempty"`
+	PrevJudgeProvider string         `json:"prevJudgeProvider,omitempty"`
+	CurrJudgeProvider string         `json:"currJudgeProvider,omitempty"`
+	PrevJudgeModel    string         `json:"prevJudgeModel,omitempty"`
+	CurrJudgeModel    string         `json:"currJudgeModel,omitempty"`
 	Regressions       []StatusChange `json:"regressions"`
 	Improvements      []StatusChange `json:"improvements"`
+	OtherChanges      []StatusChange `json:"otherChanges,omitempty"` // between FAIL and ERROR, neither better nor worse
 	MissingFromCurr   []string       `json:"missingFromCurr,omitempty"`
 	AddedInCurr       []string       `json:"addedInCurr,omitempty"`
 	MetricDeltas      []MetricDelta  `json:"metricDeltas"`
@@ -177,13 +186,23 @@ func writeAgentScorecard(w io.Writer, a *AgentReport) error {
 	if len(a.AnsweredModels) > 0 {
 		answeredInfo = fmt.Sprintf(" (answered: %s)", strings.Join(a.AnsweredModels, ", "))
 	}
+	candLabel := formatProviderModel(a.Provider, a.Model)
+	judgeLabel := formatProviderModel(a.JudgeProvider, a.JudgeModel)
+	tokenLine := ""
+	if a.TokenUsage.TotalTokens > 0 || a.JudgeTokenUsage.TotalTokens > 0 {
+		tokenLine = fmt.Sprintf("Tokens: agent=%d (prompt=%d, completion=%d) | judge=%d\n",
+			a.TokenUsage.TotalTokens, a.TokenUsage.PromptTokens, a.TokenUsage.CompletionTokens,
+			a.JudgeTokenUsage.TotalTokens)
+	}
 	if _, err := fmt.Fprintf(w,
 		"\n--- Layer 2: Agent Trajectory & Groundedness Suite ---\n"+
-			"Model: %s%s | Judge: %s | Duration: %.1fs\n"+
+			"Provider/Model: %s%s | Judge: %s | Duration: %.1fs\n"+
+			"%s"+
 			"Cases: %d total (%d PASS, %d WARN, %d FAIL, %d ERROR; %d scored)\n"+
 			"Metrics: Recall=%.1f%% | Precision=%.1f%% | First-Try Arg Valid=%.1f%% | "+
 			"Avg Calls=%.2f | Avg Latency=%.0fms | Judge=%.2f/5 | Grounded=%.1f%%\n\n",
-		a.Model, answeredInfo, a.JudgeModel, float64(a.DurationMs)/1000.0,
+		candLabel, answeredInfo, judgeLabel, float64(a.DurationMs)/1000.0,
+		tokenLine,
 		a.CaseCount, a.PassCount, a.WarnCount, a.FailCount, a.ErrorCount, a.ScoredCount,
 		a.AvgRecall*100, a.AvgPrecision*100, a.FirstTryValidRate*100,
 		a.AvgToolCalls, a.AvgLatencyMs, a.AvgJudgeScore, a.GroundedRate*100,
@@ -199,15 +218,29 @@ func writeAgentScorecard(w io.Writer, a *AgentReport) error {
 	return nil
 }
 
+func formatProviderModel(provider, model string) string {
+	if provider == "" {
+		return model
+	}
+	if model == "" || strings.HasPrefix(model, provider+":") {
+		return model
+	}
+	return provider + "/" + model
+}
+
 func writeAgentCaseRow(w io.Writer, c *CaseResult) error {
 	judgeCol := fmt.Sprintf("%d/5", c.Judge.Score)
 	if c.Status == StatusError {
 		judgeCol = "n/a"
 	}
+	tokSuffix := ""
+	if c.TokenUsage.TotalTokens > 0 {
+		tokSuffix = fmt.Sprintf(" tok=%d", c.TokenUsage.TotalTokens)
+	}
 	if _, err := fmt.Fprintf(w,
-		"  [%-5s] %-36s [%-11s] calls=%2d errs=%d(%d) recall=%.0f%% judge=%s (%dms)\n",
+		"  [%-5s] %-36s [%-11s] calls=%2d errs=%d(%d) recall=%.0f%% judge=%s (%dms%s)\n",
 		strings.ToUpper(string(c.Status)), c.ID, c.Category,
-		c.ToolCalls, c.UnexpectedToolErrors, c.ToolErrors, c.Recall*100, judgeCol, c.LatencyMs); err != nil {
+		c.ToolCalls, c.UnexpectedToolErrors, c.ToolErrors, c.Recall*100, judgeCol, c.LatencyMs, tokSuffix); err != nil {
 		return fmt.Errorf("write case row: %w", err)
 	}
 	if c.Status != StatusPass {
@@ -280,6 +313,18 @@ func compareContractSection(prev, curr *ContractReport, diff *ComparisonDiff) {
 }
 
 func compareAgentSection(prev, curr *AgentReport, diff *ComparisonDiff) {
+	if prev != nil {
+		diff.PrevProvider = prev.Provider
+		diff.PrevModel = prev.Model
+		diff.PrevJudgeProvider = prev.JudgeProvider
+		diff.PrevJudgeModel = prev.JudgeModel
+	}
+	if curr != nil {
+		diff.CurrProvider = curr.Provider
+		diff.CurrModel = curr.Model
+		diff.CurrJudgeProvider = curr.JudgeProvider
+		diff.CurrJudgeModel = curr.JudgeModel
+	}
 	if prev != nil && curr == nil {
 		for i := range prev.Cases {
 			diff.MissingFromCurr = append(diff.MissingFromCurr, "agent:"+prev.Cases[i].ID)
@@ -289,6 +334,8 @@ func compareAgentSection(prev, curr *AgentReport, diff *ComparisonDiff) {
 	if prev == nil || curr == nil {
 		return
 	}
+
+	prev = selectBaselineCases(prev, curr.CaseFilter, curr.CategoryFilter)
 
 	prevByID := make(map[string]Status, len(prev.Cases))
 	prevScores := make(map[string]int, len(prev.Cases))
@@ -321,6 +368,26 @@ func compareAgentSection(prev, curr *AgentReport, diff *ComparisonDiff) {
 		newDelta("agent.grounded_rate", prev.GroundedRate, curr.GroundedRate),
 		newDelta("agent.avg_latency_ms", prev.AvgLatencyMs, curr.AvgLatencyMs),
 	)
+	if prev.TokenUsage.TotalTokens > 0 || curr.TokenUsage.TotalTokens > 0 {
+		diff.MetricDeltas = append(diff.MetricDeltas,
+			newDelta("agent.total_tokens", float64(prev.TokenUsage.TotalTokens), float64(curr.TokenUsage.TotalTokens)),
+		)
+	}
+}
+
+// selectBaselineCases reduces a baseline to the cases that the new run's filters select, and its averages with them.
+// The others were left out on purpose, so they are not missing.
+func selectBaselineCases(prev *AgentReport, caseFilter, categoryFilter string) *AgentReport {
+	if caseFilter == "" && categoryFilter == "" {
+		return prev
+	}
+	var selected []CaseResult
+	for i := range prev.Cases {
+		if c := &prev.Cases[i]; matchesCaseFilter(c.ID, c.Category, caseFilter, categoryFilter) {
+			selected = append(selected, *c)
+		}
+	}
+	return summarizeAgentReport(prev.Endpoint, prev.Provider, prev.JudgeProvider, prev.StartedAt, selected, TokenUsage{})
 }
 
 func recordStatusTransition(layer, id string, oldStatus, currStatus Status, note string, diff *ComparisonDiff) {
@@ -334,10 +401,13 @@ func recordStatusTransition(layer, id string, oldStatus, currStatus Status, note
 		CurrStatus: currStatus,
 		Note:       note,
 	}
-	if statusRank(currStatus) < statusRank(oldStatus) {
+	switch oldRank, currRank := statusRank(oldStatus), statusRank(currStatus); {
+	case currRank < oldRank:
 		diff.Regressions = append(diff.Regressions, change)
-	} else if statusRank(currStatus) > statusRank(oldStatus) {
+	case currRank > oldRank:
 		diff.Improvements = append(diff.Improvements, change)
+	default:
+		diff.OtherChanges = append(diff.OtherChanges, change)
 	}
 }
 
@@ -367,10 +437,7 @@ func statusRank(s Status) int {
 
 // WriteComparison renders a human-readable regression/improvement/missing diff to w.
 func WriteComparison(w io.Writer, diff *ComparisonDiff) error {
-	verLine := ""
-	if diff.PrevEngineVersion != "" || diff.CurrEngineVersion != "" {
-		verLine = fmt.Sprintf("Engine: %s -> %s | ", diff.PrevEngineVersion, diff.CurrEngineVersion)
-	}
+	verLine := buildComparisonSubtitle(diff)
 	if _, err := fmt.Fprintf(w, "\n=== Comparison vs Baseline (%s -> %s) ===\n"+
 		"%sRegressions: %d | Improvements: %d | Missing: %d | Added: %d\n",
 		diff.PrevTimestamp.Format(time.RFC3339),
@@ -392,6 +459,12 @@ func WriteComparison(w io.Writer, diff *ComparisonDiff) error {
 			return fmt.Errorf("write improvement row: %w", err)
 		}
 	}
+	for _, c := range diff.OtherChanges {
+		if _, err := fmt.Fprintf(w, "  [CHANGED]     (%s) %-36s %s -> %s  (%s)\n",
+			c.Layer, c.ID, c.PrevStatus, c.CurrStatus, c.Note); err != nil {
+			return fmt.Errorf("write changed row: %w", err)
+		}
+	}
 	for _, m := range diff.MissingFromCurr {
 		if _, err := fmt.Fprintf(w, "  [MISSING]     %s (present in baseline, absent from new run)\n", m); err != nil {
 			return fmt.Errorf("write missing row: %w", err)
@@ -403,6 +476,31 @@ func WriteComparison(w io.Writer, diff *ComparisonDiff) error {
 		}
 	}
 	return writeMetricDeltas(w, diff.MetricDeltas)
+}
+
+func buildComparisonSubtitle(diff *ComparisonDiff) string {
+	var parts []string
+	if diff.PrevEngineVersion != "" || diff.CurrEngineVersion != "" {
+		parts = append(parts, fmt.Sprintf("Engine: %s -> %s", diff.PrevEngineVersion, diff.CurrEngineVersion))
+	}
+	prevCand := formatProviderModel(diff.PrevProvider, diff.PrevModel)
+	currCand := formatProviderModel(diff.CurrProvider, diff.CurrModel)
+	if prevCand != "" || currCand != "" {
+		parts = append(parts, fmt.Sprintf("Candidate: %s -> %s", prevCand, currCand))
+	}
+	currJudge := formatProviderModel(diff.CurrJudgeProvider, diff.CurrJudgeModel)
+	prevJudge := formatProviderModel(diff.PrevJudgeProvider, diff.PrevJudgeModel)
+	switch {
+	case currJudge == "":
+	case prevJudge != "" && prevJudge != currJudge:
+		parts = append(parts, fmt.Sprintf("Judge: %s -> %s", prevJudge, currJudge))
+	default:
+		parts = append(parts, "Judge: "+currJudge)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(parts, " | ") + "\n"
 }
 
 func writeMetricDeltas(w io.Writer, deltas []MetricDelta) error {

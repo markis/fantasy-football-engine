@@ -8,22 +8,36 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"strings"
 	"time"
 )
 
 const (
+	// ProviderNameGemini identifies the direct Google Gemini REST provider.
+	ProviderNameGemini = "gemini"
+	// ProviderNameAgentGateway identifies the OpenAI-compatible Agent Gateway provider.
+	ProviderNameAgentGateway = "agentgateway"
+
 	// DefaultGeminiBaseURL is the Google Generative Language REST API v1beta base URL.
 	DefaultGeminiBaseURL = "https://generativelanguage.googleapis.com/v1beta"
 	// DefaultGeminiModel is the active Gemini 3 Flash model (gemini-2.5-flash passed its 2026-12-01 shutdown date).
 	DefaultGeminiModel = "gemini-3-flash-preview"
 
+	roleSystem    = "system"
 	roleUser      = "user"
+	roleAssistant = "assistant"
 	roleModel     = "model"
 	roleTool      = "tool"
 	maxLLMBodyCap = 16 << 20
 	maxRetryCount = 3
+	maxRedirects  = 10
+
+	// statusOverloaded is Anthropic's non-standard answer when the API is overloaded.
+	statusOverloaded = 529
+
+	geminiFinishStop = "STOP"
 )
 
 var (
@@ -31,8 +45,12 @@ var (
 	ErrMissingAPIKey = errors.New("missing LLM API key")
 	// ErrLLMHTTP indicates a non-200 HTTP response from the LLM provider.
 	ErrLLMHTTP = errors.New("llm http error")
+	// ErrLLMConnection indicates a connection to the LLM provider that failed or broke off before the full reply.
+	ErrLLMConnection = errors.New("llm connection error")
 	// ErrEmptyCandidates indicates the LLM returned zero completion candidates.
 	ErrEmptyCandidates = errors.New("llm returned no candidates")
+	// ErrIncompleteResponse indicates a reply that the provider blocked, cut off, or failed to finish.
+	ErrIncompleteResponse = errors.New("llm response is incomplete")
 )
 
 // Provider abstracts a tool-calling chat model so Gemini or alternative providers can run Layer 2.
@@ -42,10 +60,17 @@ type Provider interface {
 }
 
 // ToolCall represents a single model-requested tool invocation.
+// When a model emits invalid/non-JSON tool arguments, ArgParseError is populated
+// so the agent loop records a first-try argument error and feeds it back for self-correction.
 type ToolCall struct {
-	ID   string         `json:"id,omitempty"`
-	Name string         `json:"name"`
-	Args map[string]any `json:"args"`
+	ID            string         `json:"id,omitempty"`
+	Name          string         `json:"name"`
+	Args          map[string]any `json:"args,omitempty"`
+	RawArgs       string         `json:"rawArgs,omitempty"`
+	ArgParseError string         `json:"argParseError,omitempty"`
+	// ExtraContent is provider state that must come back unchanged with the call on the next turn, such as the
+	// thought signature that Gemini 3 requires.
+	ExtraContent map[string]any `json:"extraContent,omitempty"`
 }
 
 // ToolResponseItem represents the output of one executed tool call returned to the model.
@@ -57,11 +82,12 @@ type ToolResponseItem struct {
 
 // ConversationMessage represents one turn in a multi-step tool-calling conversation.
 type ConversationMessage struct {
-	Role            string             `json:"role"`
-	Text            string             `json:"text,omitempty"`
-	ToolCalls       []ToolCall         `json:"toolCalls,omitempty"`
-	ToolResponses   []ToolResponseItem `json:"toolResponses,omitempty"`
-	RawModelContent json.RawMessage    `json:"rawModelContent,omitempty"`
+	Role             string             `json:"role"`
+	Text             string             `json:"text,omitempty"`
+	ReasoningContent string             `json:"reasoningContent,omitempty"`
+	ToolCalls        []ToolCall         `json:"toolCalls,omitempty"`
+	ToolResponses    []ToolResponseItem `json:"toolResponses,omitempty"`
+	RawModelContent  json.RawMessage    `json:"rawModelContent,omitempty"`
 }
 
 // TurnRequest holds the inputs for one model generation step.
@@ -73,12 +99,14 @@ type TurnRequest struct {
 	JSONMode     bool
 }
 
-// TurnResponse holds the parsed assistant text, tool calls, answered model version, and raw content.
+// TurnResponse holds the parsed assistant text, tool calls, answered model version, token usage, and raw content.
 type TurnResponse struct {
-	Text            string
-	ToolCalls       []ToolCall
-	ModelVersion    string
-	RawModelContent json.RawMessage
+	Text             string
+	ReasoningContent string
+	ToolCalls        []ToolCall
+	ModelVersion     string
+	Usage            TokenUsage
+	RawModelContent  json.RawMessage
 }
 
 // GeminiProvider implements Provider over the Gemini generateContent REST API.
@@ -138,9 +166,16 @@ type geminiFuncResponse struct {
 }
 
 type geminiResponse struct {
-	ModelVersion string `json:"modelVersion"`
-	Candidates   []struct {
-		Content json.RawMessage `json:"content"`
+	ModelVersion  string `json:"modelVersion"`
+	UsageMetadata struct {
+		PromptTokenCount     int `json:"promptTokenCount"`
+		CandidatesTokenCount int `json:"candidatesTokenCount"`
+		TotalTokenCount      int `json:"totalTokenCount"`
+	} `json:"usageMetadata"`
+	Candidates []struct {
+		Content       json.RawMessage `json:"content"`
+		FinishReason  string          `json:"finishReason"`
+		FinishMessage string          `json:"finishMessage"`
 	} `json:"candidates"`
 }
 
@@ -163,8 +198,23 @@ func NewGeminiProvider(apiKey, model, baseURL string, timeout time.Duration) (*G
 		baseURL:    strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		model:      strings.TrimSpace(model),
 		apiKey:     key,
-		httpClient: &http.Client{Timeout: timeout},
+		httpClient: &http.Client{Timeout: timeout, CheckRedirect: keepConfiguredHost},
 	}, nil
+}
+
+// keepConfiguredHost stops at a redirect that leaves the configured host or drops https, so that the caller gets the
+// 3xx answer. net/http takes only Authorization and cookies off such a request: API keys in other headers, and on a
+// 307 or 308 the prompts, would go to the new host.
+func keepConfiguredHost(req *http.Request, via []*http.Request) error {
+	from, to := via[0].URL, req.URL
+	sameOrigin := from.Scheme == to.Scheme && strings.EqualFold(from.Host, to.Host)
+	// A server may send its plain http URL to https on the default ports.
+	upgraded := from.Scheme == "http" && to.Scheme == "https" && from.Port() == "" && to.Port() == "" &&
+		strings.EqualFold(from.Hostname(), to.Hostname())
+	if (!sameOrigin && !upgraded) || len(via) >= maxRedirects {
+		return http.ErrUseLastResponse
+	}
+	return nil
 }
 
 // Name returns the provider and requested model identifier.
@@ -213,7 +263,7 @@ func (g *GeminiProvider) doGenerate(ctx context.Context, req *TurnRequest, useRa
 		}
 		lastErr = callErr
 		lastStatus = status
-		if !isRetryableStatus(status) {
+		if !isRetryable(status, callErr) {
 			return nil, status, callErr
 		}
 	}
@@ -230,13 +280,13 @@ func (g *GeminiProvider) postGenerate(ctx context.Context, endpoint string, payl
 
 	resp, err := g.httpClient.Do(httpReq)
 	if err != nil {
-		return nil, 0, fmt.Errorf("post gemini generateContent: %w", err)
+		return nil, 0, llmConnectionError(ctx, "post gemini generateContent", err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxLLMBodyCap))
 	if err != nil {
-		return nil, resp.StatusCode, fmt.Errorf("read gemini response: %w", err)
+		return nil, resp.StatusCode, llmConnectionError(ctx, "read gemini response", err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, resp.StatusCode, fmt.Errorf("%w (%d): %s",
@@ -254,6 +304,11 @@ func decodeGeminiResponse(body []byte) (*TurnResponse, error) {
 	}
 	if len(wireResp.Candidates) == 0 || len(wireResp.Candidates[0].Content) == 0 {
 		return nil, fmt.Errorf("%w: %s", ErrEmptyCandidates, truncateStr(string(body), 300))
+	}
+	// Any other reason (SAFETY, MAX_TOKENS, MALFORMED_FUNCTION_CALL, ...) leaves an empty or partial answer.
+	if reason := wireResp.Candidates[0].FinishReason; reason != "" && reason != geminiFinishStop {
+		return nil, fmt.Errorf("%w: finishReason=%s %s",
+			ErrIncompleteResponse, reason, truncateStr(wireResp.Candidates[0].FinishMessage, 300))
 	}
 
 	rawContent := wireResp.Candidates[0].Content
@@ -281,9 +336,14 @@ func decodeGeminiResponse(body []byte) (*TurnResponse, error) {
 		}
 	}
 	return &TurnResponse{
-		Text:            strings.TrimSpace(strings.Join(textParts, "\n")),
-		ToolCalls:       calls,
-		ModelVersion:    strings.TrimSpace(wireResp.ModelVersion),
+		Text:         strings.TrimSpace(strings.Join(textParts, "\n")),
+		ToolCalls:    calls,
+		ModelVersion: strings.TrimSpace(wireResp.ModelVersion),
+		Usage: TokenUsage{
+			PromptTokens:     wireResp.UsageMetadata.PromptTokenCount,
+			CompletionTokens: wireResp.UsageMetadata.CandidatesTokenCount,
+			TotalTokens:      wireResp.UsageMetadata.TotalTokenCount,
+		},
 		RawModelContent: rawContent,
 	}, nil
 }
@@ -430,8 +490,21 @@ func sanitizeOpenAPISchema(in map[string]any) map[string]any {
 	return out
 }
 
-func isRetryableStatus(status int) bool {
-	return status == http.StatusTooManyRequests ||
+// llmConnectionError marks err as ErrLLMConnection when another attempt makes sense. After a timeout it doesn't: the
+// provider may still be working on the request, and each attempt costs the full wait.
+func llmConnectionError(ctx context.Context, action string, err error) error {
+	cause := withoutURL(err)
+	var netErr net.Error
+	if ctx.Err() != nil || (errors.As(err, &netErr) && netErr.Timeout()) {
+		return fmt.Errorf("%s: %w", action, cause)
+	}
+	return fmt.Errorf("%s: %w: %w", action, ErrLLMConnection, cause)
+}
+
+func isRetryable(status int, err error) bool {
+	return errors.Is(err, ErrLLMConnection) ||
+		status == statusOverloaded ||
+		status == http.StatusTooManyRequests ||
 		status == http.StatusInternalServerError ||
 		status == http.StatusBadGateway ||
 		status == http.StatusServiceUnavailable ||
