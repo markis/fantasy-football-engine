@@ -3,6 +3,7 @@ package query
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -41,6 +42,10 @@ const (
 	srcFantasyPros    = "FantasyPros ECR"
 	srcDynastyDaddy   = "Dynasty Daddy"
 	statusFound       = "found"
+
+	// dynastyDaddyMarket is the value market Dynasty Daddy publishes, and the
+	// one a league without a configured FantasyCalc market is priced with.
+	dynastyDaddyMarket = 14
 
 	// Ranking column qualifiers used in SQL fragments.
 	rankColTradeValue = "r.trade_value"
@@ -992,19 +997,10 @@ func (s *Service) EvaluateRoster(ctx context.Context, leagueID, userID string, s
 	}
 
 	players := myRoster.Players
-	lf, hasLF := s.leagueFormats[leagueID]
-	source := srcDynastyDaddy
-	market := 14
-	if hasLF && lf.Market != nil {
-		source = srcFantasyCalc
-		market = *lf.Market
-	}
-
-	useSF, err := s.leagueSuperflex(ctx, leagueID, superflex)
+	source, market, valueCol, err := s.rosterValueSource(ctx, leagueID, superflex)
 	if err != nil {
 		return nil, err
 	}
-	valueCol := tradeValueColumn(source, useSF)
 
 	found, err := s.fetchRosterValues(ctx, players, source, market, valueCol)
 	if err != nil {
@@ -1019,21 +1015,8 @@ func (s *Service) EvaluateRoster(ctx context.Context, leagueID, userID string, s
 			rosterItems = append(rosterItems, map[string]any{colPlayerID: sid, statusFound: false})
 			continue
 		}
-		val := 0
-		if r.tradeValue != nil {
-			val = *r.tradeValue
-			totalValue += val
-		}
-		item := map[string]any{
-			colPlayerID:   sid,
-			"full_name":   util.StrOrEmpty(r.fullName),
-			colPosition:   util.StrOrEmpty(r.pos),
-			colTeam:       util.StrOrEmpty(r.team),
-			"trade_value": val,
-		}
-		if r.age != nil {
-			item["age"] = *r.age
-		}
+		val, item := rosterPlayerItem(sid, r)
+		totalValue += val
 		rosterItems = append(rosterItems, item)
 	}
 
@@ -1044,6 +1027,99 @@ func (s *Service) EvaluateRoster(ctx context.Context, leagueID, userID string, s
 		"total_value":  totalValue,
 		"player_count": len(rosterItems),
 	}, nil
+}
+
+// rosterValueSource returns the ranking source, market and trade-value column
+// that price a league's rosters. A nil superflex is looked up, see
+// leagueSuperflex.
+func (s *Service) rosterValueSource(ctx context.Context, leagueID string, superflex *bool) (string, int, string, error) {
+	source := srcDynastyDaddy
+	market := dynastyDaddyMarket
+	if lf, ok := s.leagueFormats[leagueID]; ok && lf.Market != nil {
+		source = srcFantasyCalc
+		market = *lf.Market
+	}
+	useSF, err := s.leagueSuperflex(ctx, leagueID, superflex)
+	if err != nil {
+		return "", 0, "", err
+	}
+	return source, market, tradeValueColumn(source, useSF), nil
+}
+
+// rosterPlayerItem returns the trade value and the tool-facing fields of one
+// roster player.
+func rosterPlayerItem(sid string, r rosterRow) (int, map[string]any) {
+	val := 0
+	if r.tradeValue != nil {
+		val = *r.tradeValue
+	}
+	item := map[string]any{
+		colPlayerID:   sid,
+		"full_name":   util.StrOrEmpty(r.fullName),
+		colPosition:   util.StrOrEmpty(r.pos),
+		colTeam:       util.StrOrEmpty(r.team),
+		"trade_value": val,
+	}
+	if r.age != nil {
+		item["age"] = *r.age
+	}
+	return val, item
+}
+
+// rosterPlayerSlots is the capacity hint for the player IDs of a league: a
+// Sleeper roster has at most this many slots.
+const rosterPlayerSlots = 40
+
+// GetLeagueRostersWithPlayers returns every roster in a league with its players
+// resolved to names, positions and trade values. The player IDs stay in players
+// and starters, so a caller can still tell starters from bench, and
+// player_details holds one entry per player in the same order, with found=false
+// for an ID the player table does not know.
+func (s *Service) GetLeagueRostersWithPlayers(ctx context.Context, leagueID string) ([]map[string]any, error) {
+	rosters, err := s.sleeper.GetLeagueRosters(ctx, leagueID)
+	if err != nil {
+		return nil, err
+	}
+
+	all := make([]string, 0, len(rosters)*rosterPlayerSlots)
+	for i := range rosters {
+		all = append(all, rosters[i].Players...)
+	}
+
+	source, market, valueCol, err := s.rosterValueSource(ctx, leagueID, nil)
+	if err != nil {
+		return nil, err
+	}
+	found, err := s.fetchRosterValues(ctx, all, source, market, valueCol)
+	if err != nil {
+		return nil, err
+	}
+
+	// The rosters go out as Sleeper sent them, settings and metadata included,
+	// so encode them the way the tool will and add the resolved players to that.
+	encoded, err := json.Marshal(rosters)
+	if err != nil {
+		return nil, fmt.Errorf("encode rosters: %w", err)
+	}
+	items := make([]map[string]any, 0, len(rosters))
+	if err := json.Unmarshal(encoded, &items); err != nil {
+		return nil, fmt.Errorf("decode rosters: %w", err)
+	}
+
+	for i := range rosters {
+		details := make([]map[string]any, 0, len(rosters[i].Players))
+		for _, sid := range rosters[i].Players {
+			row, ok := found[sid]
+			if !ok {
+				details = append(details, map[string]any{colPlayerID: sid, statusFound: false})
+				continue
+			}
+			_, item := rosterPlayerItem(sid, row)
+			details = append(details, item)
+		}
+		items[i]["player_details"] = details
+	}
+	return items, nil
 }
 
 // findRoster returns the roster that the user owns, else one that they

@@ -79,7 +79,7 @@ The tools that list rows from the database return at most 500 of them.
 - `get_user_info` — a Sleeper user by username or id
 - `get_user_leagues` — a user's leagues for a season
 - `get_league_info` — a league's settings, roster positions and scoring
-- `get_league_rosters` — every roster in a league
+- `get_league_rosters` — every roster in a league; `include_players` resolves IDs to names and values
 - `get_league_users` — the managers of a league
 - `get_league_matchups` — a week's matchups
 - `get_league_transactions` — a week's trades, waiver claims and free agent moves
