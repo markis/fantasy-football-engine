@@ -8,7 +8,7 @@ MISE_EXEC := $(if $(shell command -v mise 2>/dev/null),mise exec --)
 GO := $(MISE_EXEC) go
 HK := $(MISE_EXEC) hk
 
-.PHONY: help build test test-integration test-coverage docker clean fmt lint lint-fix install-tools install-hooks check-all setup-dev deps run version
+.PHONY: help build test test-integration test-coverage docker clean fmt lint lint-fix install-tools install-hooks check-all setup-dev deps run version eval eval-agent
 
 .DEFAULT_GOAL := help
 
@@ -40,7 +40,7 @@ docker: ## Build Docker image
 	docker build -t $(BINARY_NAME):$(VERSION) -t $(BINARY_NAME):latest -f Containerfile .
 
 clean: ## Clean build artifacts
-	rm -f $(BINARY_NAME) coverage.out coverage.html
+	rm -f $(BINARY_NAME) mcp-eval coverage.out coverage.html
 
 fmt: ## Format code
 	$(HK) fix --all --step golangci-lint-fmt
@@ -69,6 +69,12 @@ deps: ## Tidy and download dependencies
 
 run: ## Run the application with config.yaml
 	$(GO) run ./cmd/fantasy-football-engine -config config.yaml
+
+eval: ## Run Layer 1 MCP contract, edge-case & budget evaluation
+	$(GO) run ./cmd/mcp-eval --mode=contract $(EVAL_ARGS)
+
+eval-agent: ## Run Layer 1 + Layer 2 LLM trajectory evaluation (requires GEMINI_API_KEY)
+	$(GO) run ./cmd/mcp-eval --mode=all $(EVAL_ARGS)
 
 version: ## Show version
 	@echo $(VERSION)

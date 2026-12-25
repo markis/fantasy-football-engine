@@ -187,6 +187,7 @@ make build       # build the binary
 make run         # run with config.yaml
 make check-all   # format, then lint and test
 make test-integration  # the tests, with those that need Postgres (uses Docker)
+make eval        # run the Layer 1 MCP evaluation suite (see eval/README.md)
 make             # list all targets
 ```
 

@@ -1,5 +1,9 @@
 # Binary
 /fantasy-football-engine
+/mcp-eval
+
+# Eval run artifacts
+/eval/results/
 
 # Config (contains secrets)
 config.yaml
