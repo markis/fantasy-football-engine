@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -20,11 +21,14 @@ const (
 
 	freshnessMaxAgeDays = 45
 	sleeperTypeDynasty  = 2
+	finalPostseasonWeek = 4 // Sleeper counts postseason weeks from 1; the last is the Super Bowl
 
 	checkIDUserLeagues       = "health.get_user_leagues"
 	checkNameUserLeagues     = "Core health: get_user_leagues"
 	checkIDSearchPlayers     = "health.search_players"
 	checkNameSearchPlayers   = "Core health: search_players"
+	checkIDSleeperScores     = "health.sleeper_scores"
+	checkNameSleeperScores   = "Core health: sleeper_scores"
 	checkIDRankingsKTC       = "regression.rankings_ktc_alias"
 	checkNameRankingsKTC     = "Error ergonomics: get_rankings({'source':'ktc'})"
 	checkIDDraftPickTrade    = "regression.evaluate_trade_draft_pick"
@@ -57,14 +61,19 @@ type contractRunner struct {
 }
 
 // RunContractSuite executes all Layer 1 schema, health, edge-case, freshness, and budget checks.
+// A run that is canceled half-way returns no report.
 func RunContractSuite(ctx context.Context, client *Client, opts *ContractOptions) (*ContractReport, error) {
 	start := time.Now()
 	resolved := ContractOptions{}
 	if opts != nil {
 		resolved = *opts
 	}
+	defaults := DefaultBudgets()
 	if resolved.Budgets.MaxLatencyMs <= 0 {
-		resolved.Budgets = DefaultBudgets()
+		resolved.Budgets.WarnLatencyMs, resolved.Budgets.MaxLatencyMs = defaults.WarnLatencyMs, defaults.MaxLatencyMs
+	}
+	if resolved.Budgets.MaxPayloadBytes <= 0 {
+		resolved.Budgets.WarnPayloadBytes, resolved.Budgets.MaxPayloadBytes = defaults.WarnPayloadBytes, defaults.MaxPayloadBytes
 	}
 	if resolved.ReferenceNow.IsZero() {
 		resolved.ReferenceNow = time.Now().UTC()
@@ -95,7 +104,7 @@ func RunContractSuite(ctx context.Context, client *Client, opts *ContractOptions
 		return nil, fmt.Errorf("mcp tools/list failed: %w", err)
 	}
 	r.tools = tools
-	r.recordMetric("tools/list", categorySchema, listLatency, listBytes, false, false, "")
+	r.recordMetric(methodToolsList, categorySchema, listLatency, listBytes, false, false, "")
 
 	// 1. Schema & Description Audit.
 	r.checks = append(r.checks, AuditToolSchemas(ctx, client, tools)...)
@@ -115,6 +124,11 @@ func RunContractSuite(ctx context.Context, client *Client, opts *ContractOptions
 	// 3. Latency & Payload Budgets.
 	r.runPayloadBudgetProbes(ctx)
 	r.checks = append(r.checks, r.evaluateBudgetsCheck())
+
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		// The checks since then failed because the run was canceled, which says nothing about the server.
+		return nil, fmt.Errorf("interrupted: %w", ctxErr)
+	}
 
 	report := &ContractReport{
 		Endpoint:          client.Endpoint(),
@@ -203,6 +217,11 @@ func DiscoverContext(
 	r.disc.UserID = DiscoverUserID(explicitUserID, tools)
 	r.runCoreHealthChecks(ctx)
 	r.discoverLeaguemateContext(ctx)
+	for i := range r.metrics {
+		if m := &r.metrics[i]; m.IsError {
+			r.disc.failedCalls = append(r.disc.failedCalls, m.Tool+" failed: "+truncateStr(m.ErrorText, 200))
+		}
+	}
 	return r.disc, tools, initRes.ServerVersion, nil
 }
 
@@ -240,6 +259,22 @@ func (r *contractRunner) probeTool(ctx context.Context, tool, label string, args
 	}
 }
 
+// budgetStatus compares one call with the budgets. tools/list has no payload budget: its size grows with the number of
+// tools, not with what one call returns.
+func (r *contractRunner) budgetStatus(tool string, latencyMs int64, payloadBytes int) Status {
+	if tool == methodToolsList {
+		payloadBytes = 0
+	}
+	switch {
+	case latencyMs > r.opts.Budgets.MaxLatencyMs || payloadBytes > r.opts.Budgets.MaxPayloadBytes:
+		return StatusFail
+	case latencyMs > r.opts.Budgets.WarnLatencyMs || payloadBytes > r.opts.Budgets.WarnPayloadBytes:
+		return StatusWarn
+	default:
+		return StatusPass
+	}
+}
+
 func (r *contractRunner) recordMetric(
 	tool, label string,
 	latencyMs int64,
@@ -247,14 +282,9 @@ func (r *contractRunner) recordMetric(
 	isErr, expectedErr bool,
 	errText string,
 ) {
-	status := StatusPass
-	switch {
-	case isErr && !expectedErr:
+	status := r.budgetStatus(tool, latencyMs, payloadBytes)
+	if isErr && !expectedErr {
 		status = StatusFail
-	case latencyMs > r.opts.Budgets.MaxLatencyMs || payloadBytes > r.opts.Budgets.MaxPayloadBytes:
-		status = StatusFail
-	case latencyMs > r.opts.Budgets.WarnLatencyMs || payloadBytes > r.opts.Budgets.WarnPayloadBytes:
-		status = StatusWarn
 	}
 	r.metrics = append(r.metrics, ToolMetricSummary{
 		Tool:         tool,
@@ -563,21 +593,32 @@ func (r *contractRunner) checkSleeperScores(ctx context.Context) {
 	m, err := r.callAndRecord(ctx, toolSleeperScores, "core_health", args)
 	if err != nil || m.IsError {
 		r.checks = append(r.checks, failToolCheck(
-			"health.sleeper_scores", categoryHealth, "Core health: sleeper_scores", toolSleeperScores, m, err))
+			checkIDSleeperScores, categoryHealth, checkNameSleeperScores, toolSleeperScores, m, err))
 		return
 	}
 	var games []map[string]any
 	if unmarshalErr := json.Unmarshal([]byte(m.Output), &games); unmarshalErr != nil || len(games) == 0 {
 		r.checks = append(r.checks, CheckResult{
-			ID: "health.sleeper_scores", Category: categoryHealth, Name: "Core health: sleeper_scores",
+			ID: checkIDSleeperScores, Category: categoryHealth, Name: checkNameSleeperScores,
 			Status: StatusFail, Tool: toolSleeperScores, LatencyMs: m.LatencyMs, PayloadBytes: m.PayloadBytes,
 			Message: "sleeper_scores returned 0 games",
 		})
 		return
 	}
+	for _, game := range games {
+		if mapStr(game, "away_team") == "" || mapStr(game, "home_team") == "" {
+			r.checks = append(r.checks, CheckResult{
+				ID: checkIDSleeperScores, Category: categoryHealth, Name: checkNameSleeperScores,
+				Status: StatusFail, Tool: toolSleeperScores, LatencyMs: m.LatencyMs, PayloadBytes: m.PayloadBytes,
+				Message: fmt.Sprintf("game %q lacks a team: away=%q home=%q",
+					mapStr(game, "game_id"), mapStr(game, "away_team"), mapStr(game, "home_team")),
+			})
+			return
+		}
+	}
 	first := games[0]
 	r.checks = append(r.checks, CheckResult{
-		ID: "health.sleeper_scores", Category: categoryHealth, Name: "Core health: sleeper_scores",
+		ID: checkIDSleeperScores, Category: categoryHealth, Name: checkNameSleeperScores,
 		Status: StatusPass, Tool: toolSleeperScores, LatencyMs: m.LatencyMs, PayloadBytes: m.PayloadBytes,
 		Message: fmt.Sprintf("Returned %d NFL games (sample: %s @ %s, status=%s)",
 			len(games), mapStr(first, "away_team"), mapStr(first, "home_team"), mapStr(first, "status")),
@@ -743,8 +784,10 @@ func hasUnfoundItem(side any, targetName string) bool {
 }
 
 func (r *contractRunner) runWeeklyStatsCheck(ctx context.Context) {
-	mDefault, err := r.callAndRecord(ctx, toolSleeperWeeklyStats, "default_current_week", map[string]any{paramLimit: 15})
-	if err != nil || mDefault.IsError {
+	// Before kickoff and between seasons the current week has no stats, and the server may say so in an error.
+	mDefault, err := r.callAndRecordExpectedErr(ctx, toolSleeperWeeklyStats, "default_current_week", map[string]any{paramLimit: 15})
+	hinted := err == nil && (hasPreKickoffHint(mDefault.Output) || hasPreKickoffHint(mDefault.ErrorText))
+	if err != nil || (mDefault.IsError && !hinted) {
 		r.checks = append(r.checks, failToolCheck(
 			checkIDWeeklyStats, categoryRegression, checkNameWeeklyStats, toolSleeperWeeklyStats, mDefault, err))
 		return
@@ -756,7 +799,7 @@ func (r *contractRunner) runWeeklyStatsCheck(ctx context.Context) {
 		issues = append(issues, "default sleeper_weekly_stats returned TEAM_* / non-player rows in top 15: "+
 			strings.Join(teamRowsDefault, ", "))
 	}
-	if defaultCount == 0 || zeroPtsDefault {
+	if (defaultCount == 0 || zeroPtsDefault) && !hinted {
 		issues = append(issues, fmt.Sprintf(
 			"default sleeper_weekly_stats returned %d rows (allZeroPts=%v) without falling back to week-1 or returning a pre-kickoff hint",
 			defaultCount, zeroPtsDefault))
@@ -787,8 +830,19 @@ func (r *contractRunner) runWeeklyStatsCheck(ctx context.Context) {
 	})
 }
 
-func (r *contractRunner) probeCompletedWeekStats(ctx context.Context, alreadyFlaggedTeams bool) string {
+// latestCompletedWeek1Season returns the current season once its week 1 is over, and the previous one until then.
+func (r *contractRunner) latestCompletedWeek1Season() string {
 	season := r.currentSeasonOrFallback()
+	week1Over := r.disc.CurrentSeasonType == seasonPost ||
+		(r.disc.CurrentSeasonType == seasonRegular && r.disc.CurrentWeek > 1)
+	if year, err := strconv.Atoi(season); err == nil && !week1Over {
+		return strconv.Itoa(year - 1)
+	}
+	return season
+}
+
+func (r *contractRunner) probeCompletedWeekStats(ctx context.Context, alreadyFlaggedTeams bool) string {
+	season := r.latestCompletedWeek1Season()
 	mWk1, err := r.callAndRecord(ctx, toolSleeperWeeklyStats, "completed_week1", map[string]any{
 		"season":        season,
 		paramSeasonType: seasonRegular,
@@ -812,9 +866,12 @@ func (r *contractRunner) probeUnplayedWeekStats(ctx context.Context) string {
 	season := r.currentSeasonOrFallback()
 	unplayedWeek := 18
 	unplayedSeasonType := seasonRegular
-	if r.disc.CurrentSeasonType == seasonRegular && r.disc.CurrentWeek >= 18 {
-		unplayedSeasonType = "post"
-		unplayedWeek = 4
+	if r.disc.CurrentSeasonType == seasonPost || (r.disc.CurrentSeasonType == seasonRegular && r.disc.CurrentWeek >= 18) {
+		unplayedSeasonType = seasonPost
+		unplayedWeek = finalPostseasonWeek
+	}
+	if r.disc.CurrentSeasonType == seasonPost && r.disc.CurrentWeek >= finalPostseasonWeek {
+		return "" // no week of this season is certain to be unplayed
 	}
 	// If the server chooses to reject an unplayed week with an actionable pre-kickoff hint error,
 	// allow expectedErr on the metric and inspect the error message explicitly below.
@@ -848,7 +905,8 @@ func hasPreKickoffHint(text string) bool {
 		strings.Contains(lower, "not started") ||
 		strings.Contains(lower, "has not been played") ||
 		strings.Contains(lower, "kickoff") ||
-		strings.Contains(lower, "previous week")
+		strings.Contains(lower, "previous week") ||
+		strings.Contains(lower, "no current week")
 }
 
 func (r *contractRunner) currentSeasonOrFallback() string {
@@ -1195,16 +1253,16 @@ func (r *contractRunner) evaluateBudgetsCheck() CheckResult {
 			maxLat = m.LatencyMs
 			slowestTool = m.Tool
 		}
-		if m.PayloadBytes > maxBytes {
+		if m.Tool != methodToolsList && m.PayloadBytes > maxBytes {
 			maxBytes = m.PayloadBytes
 			largestTool = m.Tool
 		}
 		entry := fmt.Sprintf("%s (%s): %dms, %d bytes (%.1f KB)",
 			m.Tool, m.Label, m.LatencyMs, m.PayloadBytes, float64(m.PayloadBytes)/1024.0)
-		switch {
-		case m.LatencyMs > r.opts.Budgets.MaxLatencyMs || m.PayloadBytes > r.opts.Budgets.MaxPayloadBytes:
+		switch r.budgetStatus(m.Tool, m.LatencyMs, m.PayloadBytes) { //nolint:exhaustive // it returns only these and pass
+		case StatusFail:
 			fails = append(fails, entry)
-		case m.LatencyMs > r.opts.Budgets.WarnLatencyMs || m.PayloadBytes > r.opts.Budgets.WarnPayloadBytes:
+		case StatusWarn:
 			warns = append(warns, entry)
 		}
 	}

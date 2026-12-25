@@ -21,7 +21,10 @@ const (
 	modeAll      = "all"
 )
 
-var errInvalidMode = errors.New("invalid --mode (want contract, agent, or all)")
+var (
+	errInvalidMode     = errors.New("invalid --mode (want contract, agent, or all)")
+	errInvalidProvider = errors.New("invalid provider (want gemini or agentgateway)")
+)
 
 type cliConfig struct {
 	mode            string
@@ -31,8 +34,14 @@ type cliConfig struct {
 	casesPath       string
 	caseFilter      string
 	category        string
+	provider        string
 	model           string
+	judgeProvider   string
 	judgeModel      string
+	gatewayURL      string
+	gatewayURLFlag  bool // --gateway-url was given, rather than AGENT_GATEWAY_URL
+	gatewayAPIKey   string
+	gatewayHeaders  string
 	geminiURL       string
 	userID          string
 	leagueID        string
@@ -47,9 +56,13 @@ type cliConfig struct {
 }
 
 type preparedAgentLayer struct {
-	agentProvider eval.Provider
-	judgeProvider eval.Provider
-	cases         []eval.Case
+	providerName      string
+	modelName         string
+	judgeProviderName string
+	judgeModelName    string
+	agentProvider     eval.Provider
+	judgeProvider     eval.Provider
+	cases             []eval.Case
 }
 
 func main() {
@@ -62,6 +75,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 
+	// Open the baseline first: a bad --compare path must not cost a finished run.
+	var baseline *eval.Report
+	if cfg.comparePath != "" {
+		var loadErr error
+		if baseline, loadErr = eval.LoadReport(cfg.comparePath); loadErr != nil {
+			_, _ = fmt.Fprintf(stderr, "load --compare report: %v\n", loadErr)
+			return 1
+		}
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -71,33 +94,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	// Even when --mode=all fails mid-way after completing Layer 1, emit and save
-	// the completed Layer 1 report so its results are not lost.
-	if err := eval.WriteScorecard(stdout, report); err != nil {
-		_, _ = fmt.Fprintf(stderr, "write scorecard: %v\n", err)
+	// Even when a run fails mid-way, emit and save the part that finished so its results are not lost:
+	// Layer 1 before a failed Layer 2, or the cases before an interrupt. Save before printing, because
+	// a closed stdout pipe ends the process.
+	savedPath, saveErr := saveReport(&cfg, report, execErr != nil)
+	diff, printErr := printResults(stdout, report, baseline)
+	if printErr != nil {
+		_, _ = fmt.Fprintln(stderr, printErr)
 		return 1
 	}
-
-	var diff *eval.ComparisonDiff
-	if cfg.comparePath != "" {
-		prev, loadErr := eval.LoadReport(cfg.comparePath)
-		if loadErr != nil {
-			_, _ = fmt.Fprintf(stderr, "load --compare report: %v\n", loadErr)
-			return 1
-		}
-		diff = eval.CompareReports(prev, report)
-		if writeErr := eval.WriteComparison(stdout, diff); writeErr != nil {
-			_, _ = fmt.Fprintf(stderr, "write comparison: %v\n", writeErr)
-			return 1
-		}
+	if saveErr != nil {
+		_, _ = fmt.Fprintf(stderr, "save report: %v\n", saveErr)
+		return 1
 	}
-
-	if !cfg.noSave {
-		savedPath, saveErr := eval.SaveReport(cfg.outDir, cfg.outPath, report)
-		if saveErr != nil {
-			_, _ = fmt.Fprintf(stderr, "save report: %v\n", saveErr)
-			return 1
-		}
+	if savedPath != "" {
 		_, _ = fmt.Fprintf(stdout, "\nSaved JSON report: %s\n", savedPath)
 	}
 
@@ -111,13 +121,42 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// saveReport writes the report unless --no-save is set. An incomplete one goes to --out-dir, because --out may name a
+// baseline that it must not replace.
+func saveReport(cfg *cliConfig, report *eval.Report, incomplete bool) (string, error) {
+	if cfg.noSave {
+		return "", nil
+	}
+	outPath := cfg.outPath
+	if incomplete {
+		outPath = ""
+	}
+	savedPath, err := eval.SaveReport(cfg.outDir, outPath, report)
+	if err != nil {
+		return "", fmt.Errorf("write json: %w", err)
+	}
+	return savedPath, nil
+}
+
+// printResults writes the scorecard and, with a baseline, the comparison that it returns.
+func printResults(stdout io.Writer, report, baseline *eval.Report) (*eval.ComparisonDiff, error) {
+	if err := eval.WriteScorecard(stdout, report); err != nil {
+		return nil, fmt.Errorf("write scorecard: %w", err)
+	}
+	var diff *eval.ComparisonDiff
+	if baseline != nil {
+		diff = eval.CompareReports(baseline, report)
+		if err := eval.WriteComparison(stdout, diff); err != nil {
+			return nil, fmt.Errorf("write comparison: %w", err)
+		}
+	}
+	return diff, nil
+}
+
 func parseFlags(args []string, stderr io.Writer) (cliConfig, int, bool) {
 	var cfg cliConfig
 	fs := flag.NewFlagSet("mcp-eval", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-
-	defaultModel := envOr("EVAL_MODEL", eval.DefaultGeminiModel)
-	defaultJudge := envOr("EVAL_JUDGE_MODEL", "")
 
 	fs.StringVar(&cfg.mode, "mode", modeContract, "Evaluation mode: contract, agent, or all")
 	fs.StringVar(&cfg.endpoint, "endpoint", "", "MCP Streamable HTTP endpoint (defaults to MCP_ENDPOINT, local dev, or remote)")
@@ -126,8 +165,16 @@ func parseFlags(args []string, stderr io.Writer) (cliConfig, int, bool) {
 	fs.StringVar(&cfg.casesPath, "cases", "eval/cases.yaml", "Path to Layer 2 YAML evaluation cases")
 	fs.StringVar(&cfg.caseFilter, "case", "", "Optional substring filter on case ID")
 	fs.StringVar(&cfg.category, "category", "", "Optional category filter (single_tool, multi_hop, edge_case)")
-	fs.StringVar(&cfg.model, "model", defaultModel, "Gemini model for Layer 2 agent loop")
-	fs.StringVar(&cfg.judgeModel, "judge-model", defaultJudge, "Gemini model for LLM-as-a-Judge (defaults to --model)")
+	fs.StringVar(&cfg.provider, "provider", "",
+		"LLM provider: gemini or agentgateway (auto-selects agentgateway with --gateway-url, "+
+			"or when AGENT_GATEWAY_URL is set without GEMINI_API_KEY)")
+	fs.StringVar(&cfg.model, "model", "", "Model name for Layer 2 agent loop (or AGENT_GATEWAY_MODEL / EVAL_MODEL)")
+	fs.StringVar(&cfg.judgeProvider, "judge-provider", "", "LLM provider for LLM-as-a-Judge (defaults to --provider)")
+	fs.StringVar(&cfg.judgeModel, "judge-model", "", "Model name for LLM-as-a-Judge (defaults to --model or EVAL_JUDGE_MODEL)")
+	fs.StringVar(&cfg.gatewayURL, "gateway-url", "", "Agent Gateway base or /chat/completions URL (or AGENT_GATEWAY_URL)")
+	fs.StringVar(&cfg.gatewayAPIKey, "gateway-api-key", "", "Optional Bearer API key for Agent Gateway (or AGENT_GATEWAY_API_KEY)")
+	fs.StringVar(&cfg.gatewayHeaders, "gateway-headers", "",
+		"Optional custom headers for Agent Gateway as Key=Val,... or JSON (or AGENT_GATEWAY_HEADERS)")
 	fs.StringVar(&cfg.geminiURL, "gemini-url", eval.DefaultGeminiBaseURL, "Gemini API base URL")
 	fs.StringVar(&cfg.userID, "user-id", "", "Optional Sleeper user_id override")
 	fs.StringVar(&cfg.leagueID, "league-id", "", "Optional Sleeper league_id override")
@@ -147,6 +194,18 @@ func parseFlags(args []string, stderr io.Writer) (cliConfig, int, bool) {
 		return cfg, 2, false
 	}
 
+	if fs.NArg() > 0 {
+		// Parsing stops there, so any flag after it would be ignored.
+		_, _ = fmt.Fprintf(stderr, "unexpected argument %q: mcp-eval takes only flags, such as --mode=contract\n", fs.Arg(0))
+		return cfg, 2, false
+	}
+
+	// Not flag defaults: the usage text would print these, and they can hold secrets.
+	cfg.gatewayURLFlag = strings.TrimSpace(cfg.gatewayURL) != ""
+	cfg.gatewayURL = firstNonEmpty(cfg.gatewayURL, os.Getenv("AGENT_GATEWAY_URL"))
+	cfg.gatewayAPIKey = firstNonEmpty(cfg.gatewayAPIKey, os.Getenv("AGENT_GATEWAY_API_KEY"))
+	cfg.gatewayHeaders = firstNonEmpty(cfg.gatewayHeaders, os.Getenv("AGENT_GATEWAY_HEADERS"))
+
 	cfg.mode = strings.ToLower(strings.TrimSpace(cfg.mode))
 	switch cfg.mode {
 	case modeContract, modeAgent, modeAll:
@@ -158,8 +217,8 @@ func parseFlags(args []string, stderr io.Writer) (cliConfig, int, bool) {
 }
 
 func executeEval(ctx context.Context, cfg *cliConfig) (*eval.Report, error) {
-	// Preflight Layer 2 configuration (API key, cases.yaml, non-empty filter) BEFORE running Layer 1
-	// so --mode=all fails fast on missing GEMINI_API_KEY or bad --case filter instead of wasting work.
+	// Preflight Layer 2 configuration (provider, URL/key, cases.yaml, non-empty filter) BEFORE running Layer 1
+	// so --mode=all fails fast on missing config instead of wasting work.
 	var prep *preparedAgentLayer
 	if cfg.mode == modeAgent || cfg.mode == modeAll {
 		var prepErr error
@@ -176,8 +235,14 @@ func executeEval(ctx context.Context, cfg *cliConfig) (*eval.Report, error) {
 	report := &eval.Report{
 		Mode:          cfg.mode,
 		Timestamp:     time.Now().UTC(),
-		Endpoint:      endpoint,
+		Endpoint:      client.Endpoint(),
 		EngineVersion: eval.ResolveEngineVersion(cfg.engineVersion, ""),
+	}
+	if prep != nil {
+		report.Provider = prep.providerName
+		report.Model = prep.modelName
+		report.JudgeProvider = prep.judgeProviderName
+		report.JudgeModel = prep.judgeModelName
 	}
 
 	if cfg.mode == modeContract || cfg.mode == modeAll {
@@ -208,32 +273,46 @@ func executeEval(ctx context.Context, cfg *cliConfig) (*eval.Report, error) {
 			Category:   cfg.category,
 			MaxTurns:   cfg.maxTurns,
 		})
-		if err != nil {
-			if report.Contract != nil {
-				report.Mode = modeContract
-				return report, fmt.Errorf("run agent suite: %w", err)
-			}
-			return nil, fmt.Errorf("run agent suite: %w", err)
+		// An interrupted suite still returns the cases that finished.
+		if agentRep != nil && agentRep.CaseCount > 0 {
+			report.Agent = agentRep
 		}
-		report.Agent = agentRep
+		if err != nil {
+			err = fmt.Errorf("run agent suite: %w", err)
+			switch {
+			case report.Agent != nil:
+				return report, err
+			case report.Contract != nil:
+				report.Mode = modeContract
+				return report, err
+			default:
+				return nil, err
+			}
+		}
 	}
 
 	return report, nil
 }
 
 func prepareAgentLayer(cfg *cliConfig) (*preparedAgentLayer, error) {
-	apiKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
-	agentProvider, err := eval.NewGeminiProvider(apiKey, cfg.model, cfg.geminiURL, 90*time.Second)
+	provName, err := resolveAgentProviderName(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("init agent provider: %w", err)
+		return nil, err
 	}
-	judgeModel := cfg.judgeModel
-	if strings.TrimSpace(judgeModel) == "" {
-		judgeModel = cfg.model
-	}
-	judgeProvider, err := eval.NewGeminiProvider(apiKey, judgeModel, cfg.geminiURL, 90*time.Second)
+	modelName := resolveAgentModelName(provName, cfg.model)
+	agentProvider, err := buildLLMProvider(provName, modelName, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("init judge provider: %w", err)
+		return nil, fmt.Errorf("init agent provider (%s): %w", provName, err)
+	}
+
+	judgeProvName, err := resolveJudgeProviderName(cfg, provName)
+	if err != nil {
+		return nil, err
+	}
+	judgeModelName := resolveJudgeModelName(judgeProvName, provName, modelName, cfg.judgeModel)
+	judgeProvider, err := buildLLMProvider(judgeProvName, judgeModelName, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("init judge provider (%s): %w", judgeProvName, err)
 	}
 
 	cases, err := eval.LoadCases(cfg.casesPath)
@@ -246,10 +325,93 @@ func prepareAgentLayer(cfg *cliConfig) (*preparedAgentLayer, error) {
 	}
 
 	return &preparedAgentLayer{
-		agentProvider: agentProvider,
-		judgeProvider: judgeProvider,
-		cases:         filtered,
+		providerName:      provName,
+		modelName:         modelName,
+		judgeProviderName: judgeProvName,
+		judgeModelName:    judgeModelName,
+		agentProvider:     agentProvider,
+		judgeProvider:     judgeProvider,
+		cases:             filtered,
 	}, nil
+}
+
+func resolveAgentProviderName(cfg *cliConfig) (string, error) {
+	raw := strings.ToLower(strings.TrimSpace(firstNonEmpty(cfg.provider, os.Getenv("EVAL_PROVIDER"))))
+	if raw == "" {
+		// --gateway-url names the provider, unless only the judge is meant to use the gateway. AGENT_GATEWAY_URL can
+		// simply be left over in the environment, so there GEMINI_API_KEY comes first.
+		judge := strings.ToLower(firstNonEmpty(cfg.judgeProvider, os.Getenv("EVAL_JUDGE_PROVIDER")))
+		explicit := cfg.gatewayURLFlag && judge != eval.ProviderNameAgentGateway
+		if explicit || (cfg.gatewayURL != "" && strings.TrimSpace(os.Getenv("GEMINI_API_KEY")) == "") {
+			return eval.ProviderNameAgentGateway, nil
+		}
+		return eval.ProviderNameGemini, nil
+	}
+	if raw != eval.ProviderNameGemini && raw != eval.ProviderNameAgentGateway {
+		return "", fmt.Errorf("%w: %q", errInvalidProvider, raw)
+	}
+	return raw, nil
+}
+
+func resolveJudgeProviderName(cfg *cliConfig, agentProv string) (string, error) {
+	raw := strings.ToLower(strings.TrimSpace(firstNonEmpty(cfg.judgeProvider, os.Getenv("EVAL_JUDGE_PROVIDER"))))
+	if raw == "" {
+		return agentProv, nil
+	}
+	if raw != eval.ProviderNameGemini && raw != eval.ProviderNameAgentGateway {
+		return "", fmt.Errorf("judge %w: %q", errInvalidProvider, raw)
+	}
+	return raw, nil
+}
+
+func resolveAgentModelName(provName, explicitModel string) string {
+	if provName == eval.ProviderNameAgentGateway {
+		return firstNonEmpty(explicitModel, os.Getenv("AGENT_GATEWAY_MODEL"), os.Getenv("EVAL_MODEL"))
+	}
+	return firstNonEmpty(explicitModel, os.Getenv("EVAL_MODEL"), eval.DefaultGeminiModel)
+}
+
+func resolveJudgeModelName(judgeProv, agentProv, agentModel, explicitJudgeModel string) string {
+	if m := firstNonEmpty(explicitJudgeModel, os.Getenv("EVAL_JUDGE_MODEL")); m != "" {
+		return m
+	}
+	if judgeProv == agentProv {
+		return agentModel
+	}
+	if judgeProv == eval.ProviderNameGemini {
+		return eval.DefaultGeminiModel
+	}
+	return firstNonEmpty(os.Getenv("AGENT_GATEWAY_MODEL"), os.Getenv("EVAL_MODEL"))
+}
+
+func buildLLMProvider(provName, modelName string, cfg *cliConfig) (eval.Provider, error) {
+	switch provName {
+	case eval.ProviderNameGemini:
+		apiKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
+		p, err := eval.NewGeminiProvider(apiKey, modelName, cfg.geminiURL, 90*time.Second)
+		if err != nil {
+			return nil, fmt.Errorf("gemini provider: %w", err)
+		}
+		return p, nil
+	case eval.ProviderNameAgentGateway:
+		headers, err := eval.ParseGatewayHeaders(cfg.gatewayHeaders)
+		if err != nil {
+			return nil, fmt.Errorf("parse gateway headers: %w", err)
+		}
+		p, err := eval.NewAgentGatewayProvider(eval.AgentGatewayConfig{
+			BaseURL: cfg.gatewayURL,
+			APIKey:  cfg.gatewayAPIKey,
+			Model:   modelName,
+			Headers: headers,
+			Timeout: 90 * time.Second,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("agentgateway provider: %w", err)
+		}
+		return p, nil
+	default:
+		return nil, fmt.Errorf("%w: %q", errInvalidProvider, provName)
+	}
 }
 
 func hasFailures(rep *eval.Report, diff *eval.ComparisonDiff) bool {
@@ -265,9 +427,11 @@ func hasFailures(rep *eval.Report, diff *eval.ComparisonDiff) bool {
 	return false
 }
 
-func envOr(key, fallback string) string {
-	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-		return v
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
 	}
-	return fallback
+	return ""
 }

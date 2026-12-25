@@ -23,13 +23,13 @@ func TestLiveMCPContractSuite(t *testing.T) {
 		Budgets: DefaultBudgets(),
 	})
 	if err != nil {
-		t.Fatalf("RunContractSuite(%s) failed: %v", endpoint, err)
+		t.Fatalf("RunContractSuite(%s) failed: %v", client.Endpoint(), err)
 	}
 
 	fullReport := &Report{
 		Mode:              "contract",
 		Timestamp:         time.Now().UTC(),
-		Endpoint:          endpoint,
+		Endpoint:          client.Endpoint(),
 		ServerInfoVersion: contractRep.ServerInfoVersion,
 		EngineVersion:     ResolveEngineVersion("", contractRep.ServerInfoVersion),
 		Contract:          contractRep,
