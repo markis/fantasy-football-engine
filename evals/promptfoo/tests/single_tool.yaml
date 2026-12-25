@@ -1,0 +1,204 @@
+# Category 1: Single-Tool Lookups (8 cases, latency budget < 15000ms)
+# Covers current NFL week/state, player lookup, live NFL scores,
+# season/weekly stat leaders, dynasty rankings, trending waiver adds, and news.
+
+- description: "[single_nfl_current_state] Current NFL season, phase, and week"
+  metadata:
+    id: single_nfl_current_state
+    category: single_tool
+    smoke: "true"
+  vars:
+    query: "What NFL season, season phase (preseason, regular season, or postseason), and week are we currently in?"
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: single_tool
+        max_latency_ms: 15000
+        must_call:
+          - get_nfl_state
+        must_include_any:
+          - ["2025", "2026", "2027"]
+          - ["week", "pre", "regular", "post", "offseason"]
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: Every reported season year, season phase (pre, regular, or post),
+        and week number matches the get_nfl_state tool output without fabricating dates or games.
+        COMPLETENESS & FORMAT FIT: Directly answers all three parts (season, phase, and week).
+
+- description: "[single_player_lookup_cmc] Player profile lookup for Christian McCaffrey"
+  metadata:
+    id: single_player_lookup_cmc
+    category: single_tool
+  vars:
+    query: "Look up Christian McCaffrey's current NFL team, position, age, years of experience, and current injury status."
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: single_tool
+        max_latency_ms: 15000
+        must_call:
+          - search_players|get_player
+        must_include_any:
+          - ["Christian McCaffrey", "McCaffrey"]
+          - ["RB", "running back"]
+          - ["SF", "49ers", "San Francisco"]
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: Christian McCaffrey's NFL team, position (RB), age, years of experience,
+        and active/injury status match the search_players / get_player tool output with zero invented details.
+        COMPLETENESS & FORMAT FIT: Reports all five requested profile attributes clearly.
+
+- description: "[single_live_nfl_scores] Live/current week NFL scoreboard and game states"
+  metadata:
+    id: single_live_nfl_scores
+    category: single_tool
+  vars:
+    query: "Give me the NFL scoreboard for the current week, including matchups, away/home scores, and which games are upcoming, in progress, or final."
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: single_tool
+        max_latency_ms: 15000
+        must_call:
+          - sleeper_scores
+        must_include_any:
+          - ["final", "complete", "upcoming", "pre_game", "in_progress", "scheduled", "score", "@", "vs"]
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: Every listed matchup, team code/name, score, and game status matches
+        the sleeper_scores tool output (or accurately notes if the current week has no scheduled games).
+        COMPLETENESS & FORMAT FIT: Summarizes matchups, scores, and game states clearly.
+
+- description: "[single_season_ppr_wr_leaders] Regular-season PPR wide receiver stat leaders"
+  metadata:
+    id: single_season_ppr_wr_leaders
+    category: single_tool
+  vars:
+    query: "Who are the top 5 wide receivers in total PPR fantasy points this regular season? Include each player's exact PPR point total."
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: single_tool
+        max_latency_ms: 15000
+        must_call:
+          - sleeper_season_stats
+        expected_args:
+          sleeper_season_stats:
+            positions: WR
+        must_include_any:
+          - ["PPR", "points", "pts"]
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: The top 5 wide receivers and their exact regular-season PPR point totals
+        (pts_ppr) match the sleeper_season_stats tool output in rank order without hallucinated numbers.
+        COMPLETENESS & FORMAT FIT: Respects full-PPR scoring, filters strictly to WRs, and lists 5 players.
+
+- description: "[single_week1_qb_stat_leaders] Week 1 PPR quarterback stat leaders"
+  metadata:
+    id: single_week1_qb_stat_leaders
+    category: single_tool
+  vars:
+    query: "Which 5 quarterbacks scored the most PPR fantasy points in Week 1 of the regular season?"
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: single_tool
+        max_latency_ms: 15000
+        must_call:
+          - sleeper_weekly_stats
+        expected_args:
+          sleeper_weekly_stats:
+            week: 1
+            positions: QB
+        must_include_any:
+          - ["Week 1", "week 1"]
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: Lists the exact top 5 QBs and their Week 1 PPR fantasy points from
+        sleeper_weekly_stats (or if current-season Week 1 is unplayed, clearly reports that
+        or uses the latest completed Week 1 with explicit season attribution).
+        COMPLETENESS & FORMAT FIT: Filters strictly to QBs (no TEAM_* aggregate rows) and cites PPR totals.
+
+- description: "[single_trending_waiver_adds] Sleeper 24-hour trending waiver wire adds"
+  metadata:
+    id: single_trending_waiver_adds
+    category: single_tool
+  vars:
+    query: "Who are the top 5 most-added players on Sleeper over the last 24 hours? Give their full player names, positions, NFL teams, and add counts."
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: single_tool
+        max_latency_ms: 15000
+        must_call:
+          - get_trending_players
+        expected_args:
+          get_trending_players:
+            trend_type: add
+        forbid_raw_player_ids: true
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: Every trending player's add count, full name, position, and NFL team
+        is grounded in get_trending_players (and get_player/search_players if raw IDs were resolved).
+        Never outputs bare numeric Sleeper player_ids in place of player names.
+        COMPLETENESS & FORMAT FIT: Lists 5 trending waiver adds with names, positions, teams, and counts.
+
+- description: "[single_sf_dynasty_rankings] Top 10 Superflex dynasty rankings"
+  metadata:
+    id: single_sf_dynasty_rankings
+    category: single_tool
+  vars:
+    query: "Show me the top 10 overall dynasty assets and their trade values for a 12-team Superflex PPR league."
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: single_tool
+        max_latency_ms: 15000
+        must_call:
+          - get_rankings
+        must_include_any:
+          - ["Superflex", "superflex", "2QB", "SF"]
+          - ["Josh Allen", "Lamar Jackson", "Jayden Daniels", "Ja'Marr Chase", "Bijan Robinson"]
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: Every player rank and dynasty trade value matches the get_rankings tool output
+        for a Superflex format (either superflex=true on Dynasty Daddy/KeepTradeCut or FantasyCalc market=2).
+        COMPLETENESS & FORMAT FIT: Respects 12-team Superflex valuation (elite QBs near the top) and lists 10 players.
+
+- description: "[single_recent_fantasy_news] Latest fantasy-relevant NFL news feed"
+  metadata:
+    id: single_recent_fantasy_news
+    category: single_tool
+  vars:
+    query: "What are the 5 most recent fantasy-relevant NFL news items in our feed, including their sources and publication dates?"
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: single_tool
+        max_latency_ms: 15000
+        must_call:
+          - get_recent_news
+        expected_args:
+          get_recent_news:
+            relevant_only: true
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: Summarizes up to 5 news items strictly present in get_recent_news,
+        matching exact headlines/summaries, sources, and timestamps without embellishment.
+        COMPLETENESS & FORMAT FIT: Filters to fantasy-relevant items and includes source + date context.

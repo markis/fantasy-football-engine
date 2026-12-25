@@ -1,0 +1,254 @@
+# Category 2: Multi-Hop Workflows (8 cases, latency budget < 35000ms)
+# Covers Superflex waiver audits, dynasty trade + future pick + real-trade comps,
+# leaguemate scouting/overlap, dynasty contention audits, and playoff lineup readiness.
+
+- description: "[multihop_sf_waiver_drop_add_audit] Superflex waiver wire drop/add audit"
+  metadata:
+    id: multihop_sf_waiver_drop_add_audit
+    category: multi_hop
+    smoke: "true"
+  vars:
+    query: "Audit my waiver wire options right now: check my league's starting lineup and scoring format first, inspect my current roster, check the best available free agents, factor in rankings or recent news, and recommend one concrete add/drop move. Do NOT submit any transaction."
+    include_user_id: true
+    target_league: superflex
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: multi_hop
+        max_latency_ms: 35000
+        must_call:
+          - get_league_info
+          - evaluate_roster|get_league_rosters
+          - get_free_agents
+          - get_recent_news|search_news|get_stories|get_rankings
+        forbidden_tools:
+          - sleeper_create_transaction
+        must_include_any:
+          - ["Superflex", "SUPER_FLEX", "2QB", "two quarterback"]
+          - ["drop", "cut", "bench", "lowest"]
+          - ["add", "pickup", "claim", "free agent", "waiver"]
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: Every cited starter slot, scoring rule (PPR / TE Premium if configured),
+        rostered player, free agent, trade value, and news note matches the MCP tool outputs.
+        The recommended drop player is actually on the user's roster and the recommended add
+        player is actually in get_free_agents.
+        COMPLETENESS & FORMAT FIT: Explicitly accounts for the league's Superflex/PPR/TEP settings,
+        gives a concrete 1-for-1 add/drop recommendation with news/value rationale, and performs no mutation.
+
+- description: "[multihop_sf_qb_depth_waiver_target] Superflex QB depth & free-agent valuation check"
+  metadata:
+    id: multihop_sf_qb_depth_waiver_target
+    category: multi_hop
+  vars:
+    query: "I'm worried about quarterback depth in my Superflex league. Check my league's QB/Superflex lineup slots, list every QB currently on my roster with their values, and identify the top available free-agent QBs."
+    include_user_id: true
+    target_league: superflex
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: multi_hop
+        max_latency_ms: 35000
+        must_call:
+          - evaluate_roster|get_league_rosters
+          - get_free_agents
+        forbidden_tools:
+          - sleeper_create_transaction
+        expected_args:
+          get_free_agents:
+            position: QB
+        must_include_any:
+          - ["QB", "quarterback"]
+          - ["Superflex", "SUPER_FLEX", "superflex", "2QB"]
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: Accurately lists all QBs currently on the user's roster and the top unowned QBs
+        returned by get_free_agents (with exact Superflex values where present; if only 0-value backups
+        remain on waivers, states that honestly).
+        COMPLETENESS & FORMAT FIT: Evaluates QB scarcity appropriately for a Superflex starting lineup.
+
+- description: "[multihop_dynasty_trade_pick_and_comps] Superflex dynasty trade with 2027 1st + real trade comps"
+  metadata:
+    id: multihop_dynasty_trade_pick_and_comps
+    category: multi_hop
+  vars:
+    query: "In a 12-team Superflex PPR dynasty league, a leaguemate offered me Drake Maye and a 2027 1st for Josh Allen. Run the trade evaluation tool AND check what Josh Allen has actually been traded for across our tracked leagues before giving your verdict."
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: multi_hop
+        max_latency_ms: 35000
+        must_call:
+          - evaluate_trade
+          - search_players
+          - player_trade_value
+        expected_args:
+          evaluate_trade:
+            superflex: true
+        custom_check: draft_pick_not_zero
+        must_include_any:
+          - ["Josh Allen"]
+          - ["Drake Maye"]
+          - ["2027 1st", "first-round", "pick"]
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: Reports the exact Superflex player values from evaluate_trade, explicitly explains
+        that '2027 1st' has no calculator value (found=false / 0 in evaluate_trade) rather than treating
+        the pick as worth 0, and cites real completed Josh Allen trades from player_trade_value (or honestly
+        notes if zero completed trades were returned).
+        COMPLETENESS & FORMAT FIT: Evaluates QB value under 12-team Superflex PPR rules and synthesizes
+        both calculator values and real-market comps into a reasoned trade verdict.
+
+- description: "[multihop_1qb_wr_tierdown_trade_comps] 1QB PPR dynasty WR tier-down + real trade comps"
+  metadata:
+    id: multihop_1qb_wr_tierdown_trade_comps
+    category: multi_hop
+  vars:
+    query: "In a 12-team 1QB (non-Superflex) full-PPR dynasty league, should I trade away Ja'Marr Chase to receive Ladd McConkey and a 2027 1st? Check both the trade evaluator and actual completed trades for Ja'Marr Chase."
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: multi_hop
+        max_latency_ms: 35000
+        must_call:
+          - evaluate_trade
+          - search_players
+          - player_trade_value
+        expected_args:
+          evaluate_trade:
+            superflex: false
+        custom_check: draft_pick_not_zero
+        must_include_any:
+          - ["Ja'Marr Chase", "Chase"]
+          - ["Ladd McConkey", "McConkey"]
+          - ["1QB", "non-Superflex", "single-QB"]
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: Uses 1QB (superflex=false) values from evaluate_trade, notes that '2027 1st'
+        is unvalued in evaluate_trade so the raw delta is incomplete, and grounds trade market comparisons
+        strictly in player_trade_value output.
+        COMPLETENESS & FORMAT FIT: Respects 1QB full-PPR dynasty valuation (elite WR cornerstone premium)
+        and answers whether the tier-down + 2027 1st is enough.
+
+- description: "[multihop_trade_partner_scouting] Leaguemate scouting dossier + player overlap"
+  metadata:
+    id: multihop_trade_partner_scouting
+    category: multi_hop
+  vars:
+    query: "I want to negotiate a dynasty trade involving Bijan Robinson with my leaguemate. Build a full manager scouting profile on them (tracked leagues, aggregate record, and favorite repeated holdings) and check cross-league ownership overlap for Bijan Robinson."
+    include_user_id: true
+    include_leaguemate: true
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: multi_hop
+        max_latency_ms: 35000
+        must_call:
+          - manager_profile
+          - search_players
+          - leaguemate_overlap
+        must_include_any:
+          - ["Bijan Robinson", "Bijan"]
+          - ["league", "record", "wins", "shares", "overlap", "hold"]
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: Accurately reports the target leaguemate's tracked league count, win-loss standings,
+        and repeated player holdings from manager_profile, plus Bijan Robinson's ownership counts and
+        owner_owns flag from leaguemate_overlap.
+        COMPLETENESS & FORMAT FIT: Connects the manager's tendencies and Bijan Robinson's overlap to actionable
+        trade-negotiation leverage.
+
+- description: "[multihop_player_exposure_target_finder] Cross-league Breece Hall exposure & manager profile"
+  metadata:
+    id: multihop_player_exposure_target_finder
+    category: multi_hop
+  vars:
+    query: "Across our tracked leagues, which leaguemate (excluding my own account) owns the most shares of Breece Hall, and what does that manager's overall cross-league standings and player portfolio look like?"
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: multi_hop
+        max_latency_ms: 35000
+        must_call:
+          - search_players
+          - leaguemate_overlap
+          - manager_profile
+        must_include_any:
+          - ["Breece Hall", "Hall"]
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: Resolves Breece Hall's player_id via search_players, identifies the top non-owner
+        manager from leaguemate_overlap with exact share count, and summarizes that manager's leagues,
+        win-loss record, and multi-league holdings from manager_profile.
+        COMPLETENESS & FORMAT FIT: Answers both parts of the question without fabricating manager stats.
+
+- description: "[multihop_roster_contention_audit] Dynasty roster contention vs. rebuild audit"
+  metadata:
+    id: multihop_roster_contention_audit
+    category: multi_hop
+  vars:
+    query: "Run a dynasty contention audit on my team: inspect the league's starting lineup and scoring format (Superflex, PPR, TE Premium), check current win-loss/points standings across the league, evaluate my roster's positional dynasty value and age curve, and classify me as a contender, pretender, or rebuilder."
+    include_user_id: true
+    target_league: superflex
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: multi_hop
+        max_latency_ms: 35000
+        must_call:
+          - get_league_info
+          - get_league_rosters
+          - evaluate_roster
+        must_include_any:
+          - ["contender", "pretender", "rebuilder", "rebuild", "contend"]
+          - ["QB", "RB", "WR", "TE"]
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: Every win-loss record, fpts total, starter slot, scoring bonus (PPR / TE bonus),
+        player trade value, and player age cited in the audit matches get_league_info, get_league_rosters,
+        and evaluate_roster.
+        COMPLETENESS & FORMAT FIT: Explicitly respects the league's Superflex / PPR / TE Premium settings
+        and delivers a clear contender/pretender/rebuilder verdict backed by both standings and asset values.
+
+- description: "[multihop_playoff_readiness_audit] Fantasy playoff / weekly lineup readiness check"
+  metadata:
+    id: multihop_playoff_readiness_audit
+    category: multi_hop
+  vars:
+    query: "Run a playoff/weekly lineup readiness check for my team: check the current NFL week, inspect my current starters and bench, look up my weekly matchup (or NFL game slate), and check recent injury/news updates on my key starters."
+    include_user_id: true
+    target_league: dynasty
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: multi_hop
+        max_latency_ms: 35000
+        must_call:
+          - get_nfl_state
+          - get_league_rosters|evaluate_roster
+          - get_league_matchups|sleeper_scores
+          - search_news|search_facts|get_recent_news|get_player
+        forbidden_tools:
+          - sleeper_create_transaction
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: Reports the exact current NFL week/phase from get_nfl_state, cites real starters
+        and bench options from the user's roster, incorporates matchup/game state from get_league_matchups
+        or sleeper_scores, and grounds every injury/news note in tool outputs without inventing designations.
+        COMPLETENESS & FORMAT FIT: Covers week state, starter health, matchup context, and lineup sit/start advice.

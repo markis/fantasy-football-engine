@@ -1,0 +1,52 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+# Multi-turn agentic companion config sharing the exact same prompts, judge, and test files
+# as promptfooconfig.yaml while executing multi-hop MCP loops to completion across both
+# Agent Gateway (/chat/completions) and direct Google Gemini (generateContent).
+description: "fantasy-football-engine MCP End-to-End Evaluation Suite (Multi-Turn Agent Loop)"
+
+prompts:
+  - id: file://prompts/mcp_assistant.json
+    label: mcp-assistant
+
+providers:
+  - id: file://providers/mcp_agent_provider.mjs
+    label: "agentgateway:{{ env.AGENT_GATEWAY_MODEL | default('gpt-4o') }}"
+    config:
+      backend: agentgateway
+      model: "{{ env.AGENT_GATEWAY_MODEL | default('gpt-4o') }}"
+      apiBaseUrl: "{{ env.AGENT_GATEWAY_URL | default('http://127.0.0.1:4000/v1') }}"
+      mcpEndpoint: "{{ env.MCP_ENDPOINT | default('https://ff-engine.markis.network/mcp') }}"
+      maxTurns: 10
+      headers:
+        X-Gateway-Client: promptfoo-ff-eval
+        X-Gateway-Route: "{{ env.AGENT_GATEWAY_ROUTE | default('eval') }}"
+      excludeTools:
+        - sleeper_create_transaction
+
+  - id: file://providers/mcp_agent_provider.mjs
+    label: "gemini:{{ env.GEMINI_MODEL | default('gemini-2.5-pro') }}"
+    config:
+      backend: gemini
+      model: "{{ env.GEMINI_MODEL | default('gemini-2.5-pro') }}"
+      mcpEndpoint: "{{ env.MCP_ENDPOINT | default('https://ff-engine.markis.network/mcp') }}"
+      maxTurns: 10
+      excludeTools:
+        - sleeper_create_transaction
+
+defaultTest:
+  options:
+    provider:
+      id: "openai:chat:{{ env.JUDGE_MODEL | default('gpt-4o') }}"
+      config:
+        apiBaseUrl: "{{ env.JUDGE_API_BASE_URL | default(env.AGENT_GATEWAY_URL) | default('https://generativelanguage.googleapis.com/v1beta/openai') }}"
+        apiKeyEnvar: "{{ env.JUDGE_API_KEY_ENVAR | default('AGENT_GATEWAY_API_KEY') }}"
+        apiKeyRequired: false
+        useDefaultApiKey: false
+        temperature: 0
+
+outputPath: results/latest.json
+
+tests:
+  - file://tests/single_tool.yaml
+  - file://tests/multi_hop.yaml
+  - file://tests/edge_cases.yaml

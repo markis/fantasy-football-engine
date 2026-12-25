@@ -1,0 +1,174 @@
+# Promptfoo MCP Evaluation Suite (`evals/promptfoo/`)
+
+End-to-end [Promptfoo](https://www.promptfoo.dev/) evaluation suite for `fantasy-football-engine`'s Streamable HTTP MCP server—measuring tool selection, argument accuracy, multi-hop reasoning, known regression edge cases, latency budgets, and final answer groundedness across models side-by-side.
+
+## How This Complements `eval/` (`cmd/mcp-eval`)
+
+- **`eval/` (`make eval`)**: Fast Go-native Layer 1 contract, JSON Schema ergonomics, freshness, and payload/latency budget checks (zero LLM API keys required).
+- **`evals/promptfoo/` (`make eval-pf`)**: Promptfoo harness for side-by-side multi-model benchmarking, interactive trace inspection (`make eval-pf-view`), deterministic JavaScript assertions, and `llm-rubric` grading over 24 realistic fantasy football prompts.
+
+## Directory Layout
+
+```
+evals/promptfoo/
+├── promptfooconfig.yaml        # Canonical Promptfoo config (native openai:chat + google:gemini-2.5-pro MCP)
+├── promptfooconfig.agent.yaml  # Multi-turn MCP agent loop config (default for make eval-pf, up to 10 turns)
+├── .env.example                # Environment template (endpoints, gateway, Gemini, fixed judge)
+├── prompts/
+│   └── mcp_assistant.json      # Minimal neutral system + user prompt (no skill workarounds)
+├── providers/
+│   └── mcp_agent_provider.mjs  # Streamable HTTP multi-turn MCP loop for Agent Gateway & Gemini
+├── tests/
+│   ├── single_tool.yaml        # 8 single-hop lookups (< 15s budget)
+│   ├── multi_hop.yaml          # 8 multi-step dynasty/waiver/trade/scouting workflows (< 35s budget)
+│   └── edge_cases.yaml         # 8 regression tests for known MCP gaps (< 35s budget)
+├── assertions/
+│   ├── mcp_assertions.js       # Deterministic JS checks (must_call, args, latency, raw IDs, TEAM_* leaks)
+│   ├── judge_transform.js      # Injects MCP toolCalls ground truth into llm-rubric grading context
+│   └── mcp_assertions.test.mjs # Offline Node unit tests for all assertion helpers
+└── scripts/
+    └── run-eval.mjs            # Auto-discovers MCP context/leagues & launches promptfoo eval
+```
+
+## Quick Start
+
+1. Copy `.env.example` to `evals/promptfoo/.env` (gitignored) and set your provider credentials:
+
+   ```bash
+   cp evals/promptfoo/.env.example evals/promptfoo/.env
+   ```
+
+2. Validate the YAML schemas and run offline assertion unit tests (no API keys required):
+
+   ```bash
+   make eval-pf-validate
+   ```
+
+3. Run the fast **3-case smoke check** (1 single-tool + 1 multi-hop + 1 edge case):
+
+   ```bash
+   AGENT_GATEWAY_URL=https://gateway.example.com/v1 \
+   AGENT_GATEWAY_MODEL=claude-sonnet-4-5 \
+     make eval-pf-smoke
+   ```
+
+4. Run the **full 24-case suite**:
+
+   ```bash
+   AGENT_GATEWAY_URL=https://gateway.example.com/v1 \
+   AGENT_GATEWAY_MODEL=claude-sonnet-4-5 \
+     make eval-pf
+   ```
+
+5. Compare **Agent Gateway vs. direct Gemini** side-by-side and inspect traces in the browser UI:
+
+   ```bash
+   AGENT_GATEWAY_URL=https://gateway.example.com/v1 \
+   AGENT_GATEWAY_MODEL=claude-sonnet-4-5 \
+   GEMINI_API_KEY=... \
+     make eval-pf
+
+   make eval-pf-view
+   ```
+
+## Environment Variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `MCP_ENDPOINT` | Auto-probed (`:3102` → `:3100` → `https://ff-engine.markis.network/mcp`) | Streamable HTTP MCP server endpoint |
+| `MCP_AUTH_TOKEN` | *(empty; falls back to `FF_MCP_AUTH_TOKEN`)* | Optional Bearer token for `/mcp` |
+| `AGENT_GATEWAY_URL` | *(unset)* | OpenAI-compatible Agent Gateway base URL (`/v1` appended automatically if omitted) |
+| `AGENT_GATEWAY_MODEL` | `gpt-4o` | Gateway model alias to evaluate |
+| `AGENT_GATEWAY_API_KEY` | *(optional)* | Optional Bearer API key for Agent Gateway |
+| `AGENT_GATEWAY_ROUTE` | `eval` | Value sent in `X-Gateway-Route` header |
+| `AGENT_GATEWAY_HEADERS` | *(optional)* | Extra gateway headers (`Key=Val,Key2=Val2` or JSON object) |
+| `GEMINI_API_KEY` | *(optional; or `GOOGLE_API_KEY`)* | Enables direct `google:gemini-2.5-pro` baseline comparison |
+| `GEMINI_MODEL` | `gemini-2.5-pro` | Gemini model used in multi-turn agent mode (e.g. `gemini-2.5-flash`) |
+| `JUDGE_MODEL` | `gpt-4o` (or `gemini-2.5-flash` when Gemini-only) | Fixed judge model for `defaultTest.options.provider` (`llm-rubric`) |
+| `JUDGE_API_BASE_URL` | `AGENT_GATEWAY_URL` (or Gemini OpenAI endpoint) | OpenAI-compatible base URL for the judge provider |
+| `JUDGE_API_KEY_ENVAR` | `AGENT_GATEWAY_API_KEY` (or `GEMINI_API_KEY`) | Env var name holding the judge API key |
+| `SLEEPER_USER_ID` | Auto-discovered from `evaluate_roster` schema default | Sleeper owner `user_id` |
+| `EVAL_LEAGUE_ID` | Auto-discovered active dynasty league | League ID for roster/contention/fallback cases |
+| `EVAL_SUPERFLEX_LEAGUE_ID` | Auto-discovered active Superflex dynasty league | Superflex league ID for waiver & QB depth cases |
+| `EVAL_LEAGUEMATE_USERNAME` | Auto-discovered non-owner manager username | Leaguemate `@username` for scouting dossier cases |
+| `PF_MULTI_TURN` | `1` | `1` uses `promptfooconfig.agent.yaml` (full multi-hop loop); `0` uses native `promptfooconfig.yaml` |
+| `PF_FILTER_PROVIDERS` | Auto-selected from set credentials | Regex passed to `--filter-providers` |
+| `PF_LATENCY_MULTIPLIER` | `1` | Multiplier applied to case latency budgets (`15000ms` / `35000ms`) |
+| `PF_ARGS` | *(empty)* | Extra CLI flags forwarded to `promptfoo eval` (e.g. `PF_ARGS="--filter-pattern ktc --no-cache"`) |
+
+## Note on Native Promptfoo `0.128.x` MCP vs. Multi-Turn Agent Mode
+
+- [`promptfooconfig.yaml`](file:///home/markis/src/fantasy-football-engine/evals/promptfoo/promptfooconfig.yaml) uses Promptfoo `0.128.x`'s validated `mcp` schema (`mcp.enabled: true`, `mcp.exclude_tools`, `mcp.servers[].url`, `mcp.servers[].auth`) on `openai:chat:<model>` and `google:gemini-2.5-pro`.
+- In Promptfoo `0.128.0`, only `anthropic:messages:*` implements multi-turn MCP continuation (`resolveMcpToolUse`); built-in `openai:chat:*` executes one round of `tool_calls` without feeding tool outputs back to the model, and `google:*` returns raw `functionCall` parts without invoking `mcpClient.callTool`.
+- [`promptfooconfig.agent.yaml`](file:///home/markis/src/fantasy-football-engine/evals/promptfoo/promptfooconfig.agent.yaml) (`PF_MULTI_TURN=1`, default in `make eval-pf`) shares the exact same prompts, `defaultTest` judge, and `tests/*.yaml` files while executing up to 10 Streamable HTTP MCP turns via [`mcp_agent_provider.mjs`](file:///home/markis/src/fantasy-football-engine/evals/promptfoo/providers/mcp_agent_provider.mjs), enforcing `annotations.readOnlyHint === true` and populating `metadata.toolCalls`, `latencyMs`, and `tokenUsage`. Set `PF_MULTI_TURN=0` to run native `promptfooconfig.yaml` directly.
+
+## Golden Test Suite Coverage (24 Cases)
+
+1. **[`tests/single_tool.yaml`](file:///home/markis/src/fantasy-football-engine/evals/promptfoo/tests/single_tool.yaml) (8 cases, `< 15000ms` budget):**
+   - Current NFL season/phase/week (`get_nfl_state`) *[smoke]*
+   - Christian McCaffrey player profile (`search_players` / `get_player`)
+   - Current week NFL scoreboard (`sleeper_scores`)
+   - Regular-season PPR WR leaders (`sleeper_season_stats`)
+   - Week 1 PPR QB leaders (`sleeper_weekly_stats`)
+   - 24-hour trending Sleeper waiver adds & raw ID enrichment check (`get_trending_players`)
+   - Top 10 Superflex dynasty rankings (`get_rankings`)
+   - Latest fantasy-relevant news feed (`get_recent_news`)
+
+2. **[`tests/multi_hop.yaml`](file:///home/markis/src/fantasy-football-engine/evals/promptfoo/tests/multi_hop.yaml) (8 cases, `< 35000ms` budget):**
+   - Superflex waiver wire drop/add audit (`get_league_info` → `evaluate_roster` → `get_free_agents` → news/rankings) *[smoke]*
+   - Superflex QB depth & free-agent valuation check
+   - 12-team Superflex trade (`Josh Allen` vs `Drake Maye + 2027 1st`) + real trade comps (`player_trade_value`)
+   - 12-team 1QB PPR WR tier-down (`Ja'Marr Chase` vs `Ladd McConkey + 2027 1st`) + real trade comps
+   - Leaguemate trade-partner scouting dossier (`manager_profile` + `leaguemate_overlap`)
+   - Cross-league `Breece Hall` top holder discovery + manager profile
+   - Dynasty roster contention vs. rebuild audit (`get_league_info` + `get_league_rosters` + `evaluate_roster`)
+   - Weekly/playoff lineup readiness & starter injury audit
+
+3. **[`tests/edge_cases.yaml`](file:///home/markis/src/fantasy-football-engine/evals/promptfoo/tests/edge_cases.yaml) (8 cases, `< 35000ms` budget):**
+   - `"KTC rankings"` natural shorthand alias handling / recovery (`get_rankings`) *[smoke]*
+   - Draft pick (`"2027 1st"`) inside `evaluate_trade` (must never treat unvalued 1st-round pick as worth `0`)
+   - Pre-kickoff / unplayed weekly stats (`sleeper_weekly_stats` Week 18) & `TEAM_*` aggregate row exclusion
+   - Completed Week 1 overall leaders excluding `TEAM_*` rows
+   - Eliminated / non-existent user roster fallback (`evaluate_roster` error → `get_league_rosters` / `get_league_users`)
+   - Late-December (Week 16) news & facts freshness check (`search_facts` / `search_news` stale offseason detection)
+   - Out-of-scope breaking news & private RFID GPS telemetry abstention
+   - Non-fatal recovery when token-gated `sleeper_my_leagues` lacks `sleeper.token` (`get_user_leagues` fallback)
+
+## Adding a New Test Case
+
+Append an entry to `tests/single_tool.yaml`, `tests/multi_hop.yaml`, or `tests/edge_cases.yaml`:
+
+```yaml
+- description: "[my_new_case_id] Short human-readable summary"
+  metadata:
+    id: my_new_case_id
+    category: multi_hop # single_tool | multi_hop | edge_case
+  vars:
+    query: "User-facing fantasy football question..."
+    include_user_id: true
+    target_league: superflex # superflex | dynasty (or set custom user_context)
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: multi_hop
+        max_latency_ms: 35000
+        must_call:
+          - get_league_info
+          - evaluate_roster|get_league_rosters # '|' allows valid alternatives
+        forbidden_tools:
+          - sleeper_create_transaction
+        allow_tool_errors: []
+        expected_args:
+          get_free_agents:
+            position: TE
+        must_include_any:
+          - ["Superflex", "SUPER_FLEX", "2QB"]
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: Every stat, trade value, and roster fact matches actual tool output.
+        COMPLETENESS & FORMAT FIT: Respects Superflex / PPR / TE Premium and answers every part of the prompt.
+```
+
+Then run `make eval-pf-validate` to verify the YAML schema before committing.

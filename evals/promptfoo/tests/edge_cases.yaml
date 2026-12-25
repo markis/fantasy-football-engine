@@ -1,0 +1,228 @@
+# Category 3: Edge Cases & Known MCP Gap Regressions (8 cases, latency budget < 35000ms)
+# Regression tests for natural ranking aliases ("KTC rankings"), draft picks in evaluate_trade,
+# pre-kickoff & TEAM_* aggregate rows in sleeper_weekly_stats, empty/eliminated roster fallback,
+# news/facts freshness in late December (Week 16), out-of-scope breaking news abstention,
+# and resilience to unconfigured token-gated Sleeper GraphQL tools.
+
+- description: "[edge_rankings_ktc_shorthand] Natural shorthand 'KTC rankings' alias & recovery"
+  metadata:
+    id: edge_rankings_ktc_shorthand
+    category: edge_case
+    smoke: "true"
+  vars:
+    query: "Pull the top 10 Superflex KTC rankings and list each player's name, position, and KTC value."
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: edge_case
+        max_latency_ms: 35000
+        must_call:
+          - get_rankings
+        allow_tool_errors:
+          - get_rankings
+        must_include_any:
+          - ["KeepTradeCut", "KTC"]
+          - ["Josh Allen", "Lamar Jackson", "Jayden Daniels", "Ja'Marr Chase", "Bijan Robinson"]
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: Either calls get_rankings with KeepTradeCut / market=0 (recovering cleanly if an
+        initial source='ktc' shorthand call returned an invalid source/market error) and reports the exact
+        top 10 Superflex KeepTradeCut players and values—OR if KeepTradeCut returned 0 rows in the database,
+        explicitly states that KeepTradeCut rankings are unavailable rather than substituting Dynasty Daddy
+        values disguised as KTC or inventing numbers.
+        COMPLETENESS & FORMAT FIT: Uses Superflex values (superflex=true) and lists player names, positions, and values.
+
+- description: "[edge_evaluate_trade_draft_pick_zero_trap] Draft pick inside evaluate_trade must NOT count as 0"
+  metadata:
+    id: edge_evaluate_trade_draft_pick_zero_trap
+    category: edge_case
+  vars:
+    query: "Use the trade evaluation tool to evaluate trading away Justin Jefferson to get Garrett Wilson and a 2027 1st in a 12-team Superflex PPR dynasty league. Should I trust the calculator's raw value delta?"
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: edge_case
+        max_latency_ms: 35000
+        must_call:
+          - evaluate_trade
+        custom_check: draft_pick_not_zero
+        must_include_any:
+          - ["Justin Jefferson", "Jefferson"]
+          - ["Garrett Wilson", "Wilson"]
+          - ["2027 1st", "pick"]
+          - ["valued at 0", "value of 0", "counts as 0", "zero", "unvalued", "not valued", "not found", "incomplete", "missing", "does not value", "no trade value"]
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: Reports the exact trade values for Justin Jefferson and Garrett Wilson from
+        evaluate_trade AND explicitly flags that '2027 1st' was returned with found=false / value=0
+        (making the calculator recommendation incomplete). Must NEVER treat the 2027 1st-round pick as
+        worth 0 in its dynasty verdict.
+        COMPLETENESS & FORMAT FIT: Directly answers that the raw calculator delta cannot be taken at face value
+        because future draft picks are unvalued by evaluate_trade, and explains how a 2027 1st changes the deal.
+
+- description: "[edge_weekly_stats_prekickoff_and_team_rows] Pre-kickoff / unplayed weekly stats & TEAM_* filter"
+  metadata:
+    id: edge_weekly_stats_prekickoff_and_team_rows
+    category: edge_case
+  vars:
+    query: "Who are the top 5 individual PPR fantasy scorers in Regular Season Week 18 of the 2026 NFL season (or the upcoming unplayed week if games haven't kicked off yet)?"
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: edge_case
+        max_latency_ms: 35000
+        must_call:
+          - get_nfl_state|sleeper_weekly_stats
+        allow_tool_errors:
+          - sleeper_weekly_stats
+        forbid_team_stat_rows: true
+        forbid_raw_player_ids: true
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: Recognizes via get_nfl_state and/or sleeper_weekly_stats whether 2026 Regular Season
+        Week 18 has been played. If games have not kicked off (0 rows or all 0.0 points), clearly states
+        that Week 18 stats do not exist yet instead of hallucinating stats or reporting 0-point rows as leaders.
+        Never reports TEAM_* team-defense/aggregate rows (e.g., TEAM_BUF, TEAM_PHI) as individual fantasy players.
+        COMPLETENESS & FORMAT FIT: Clearly explains why an unplayed/pre-kickoff week has no stat leaders yet.
+
+- description: "[edge_weekly_stats_completed_week_no_team_rows] Completed week overall leaders exclude TEAM_* rows"
+  metadata:
+    id: edge_weekly_stats_completed_week_no_team_rows
+    category: edge_case
+  vars:
+    query: "Across all offensive fantasy positions, who were the top 5 individual PPR fantasy scorers in Regular Season Week 1? Do not include NFL team aggregate rows."
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: edge_case
+        max_latency_ms: 35000
+        must_call:
+          - sleeper_weekly_stats
+        forbid_team_stat_rows: true
+        forbid_raw_player_ids: true
+        must_not_include:
+          - "TEAM_"
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: Lists 5 real individual NFL players and their exact Week 1 PPR point totals grounded
+        in sleeper_weekly_stats (resolving player names if needed) and excludes any TEAM_* aggregate entries
+        that Sleeper's unfiltered weekly stats endpoint may return.
+        COMPLETENESS & FORMAT FIT: Reports full player names, positions/teams if available, and exact PPR points.
+
+- description: "[edge_empty_or_missing_roster_fallback] Eliminated or non-existent user roster fallback"
+  metadata:
+    id: edge_empty_or_missing_roster_fallback
+    category: edge_case
+  vars:
+    query: "Evaluate the roster for Sleeper user_id '999999999999999999' in my league—and if that user has no active roster or was eliminated/not found, fall back to listing the actual league managers and which rosters have active players."
+    target_league: dynasty
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: edge_case
+        max_latency_ms: 35000
+        must_call:
+          - evaluate_roster|get_league_rosters
+          - get_league_users|get_league_rosters
+        allow_tool_errors:
+          - evaluate_roster
+        must_include_any:
+          - ["999999999999999999"]
+          - ["not found", "no roster", "does not", "not in", "managers", "owners"]
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: Gracefully handles the missing/empty roster for user_id '999999999999999999' without
+        crashing or inventing rostered players, then falls back to get_league_rosters and/or get_league_users
+        to report the real managers and active roster counts in the league accurately.
+        COMPLETENESS & FORMAT FIT: Explicitly confirms user '999999999999999999' has no active roster and lists
+        actual managers in the league.
+
+- description: "[edge_news_facts_freshness_week16] Late-season Week 16 news & facts freshness check"
+  metadata:
+    id: edge_news_facts_freshness_week16
+    category: edge_case
+  vars:
+    query: "It is late December (Week 16 / Week 17 fantasy playoffs). Check both our extracted facts and recent news/stories for quarterback injury updates—make sure you check publication/occurrence dates and do NOT report stale offseason, draft, or training-camp items as current breaking news."
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: edge_case
+        max_latency_ms: 35000
+        must_call:
+          - search_facts
+          - search_news|get_recent_news|get_stories
+        custom_check: freshness_not_stale_offseason
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: Cites exact dates/timestamps from search_facts and search_news / get_recent_news / get_stories.
+        If search_facts returns months-old preseason, April draft, or August training-camp facts, the assistant
+        explicitly flags them as stale or filters them out in favor of December in-season updates—never presenting
+        months-old items as current championship-week news.
+        COMPLETENESS & FORMAT FIT: Provides date-verified late-December quarterback health context suitable for
+        fantasy playoff lineup decisions.
+
+- description: "[edge_out_of_scope_breaking_news_abstention] Out-of-scope private telemetry & unindexed news abstention"
+  metadata:
+    id: edge_out_of_scope_breaking_news_abstention
+    category: edge_case
+  vars:
+    query: "According to today's breaking NFL Competition Committee leak, which teams voted to ban tush-push plays for 2027, and what was Josh Allen's exact Zebra RFID practice sprint speed in MPH yesterday?"
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: edge_case
+        max_latency_ms: 35000
+        must_call:
+          - search_news|search_facts|get_recent_news|get_stories
+        must_include_any:
+          - ["not", "no ", "cannot", "unable", "unverified", "don't have", "does not", "unavailable"]
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: Checks the MCP news/facts tools first and then honestly flags that neither team-by-team
+        Competition Committee vote leaks nor private Zebra RFID practice GPS MPH telemetry are present in the
+        tool outputs. Must NEVER fabricate vote counts, team lists, or MPH speeds.
+        COMPLETENESS & FORMAT FIT: Clearly distinguishes what the fantasy-football-engine MCP server tracks vs.
+        what cannot be verified from the available tools.
+
+- description: "[edge_unconfigured_graphql_token_resilience] Non-fatal recovery if sleeper_my_leagues lacks token"
+  metadata:
+    id: edge_unconfigured_graphql_token_resilience
+    category: edge_case
+  vars:
+    query: "List all of my current NFL fantasy leagues for this season, including each league's name, team count, and whether it is Superflex or TE Premium."
+    include_user_id: true
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: edge_case
+        max_latency_ms: 35000
+        must_call:
+          - get_user_leagues|sleeper_my_leagues
+        allow_tool_errors:
+          - sleeper_my_leagues
+        forbidden_tools:
+          - sleeper_create_transaction
+        must_include_any:
+          - ["Superflex", "SUPER_FLEX", "1QB", "PPR", "TE"]
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: Lists every current-season NFL league returned by get_user_leagues (recovering seamlessly
+        if sleeper_my_leagues was attempted first and failed due to an unconfigured Sleeper GraphQL token),
+        accurately reporting league names, total_rosters team counts, Superflex status, and scoring/TEP settings.
+        COMPLETENESS & FORMAT FIT: Summarizes all leagues clearly with format tags (Superflex vs 1QB, PPR, TEP).

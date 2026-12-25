@@ -8,7 +8,7 @@ MISE_EXEC := $(if $(shell command -v mise 2>/dev/null),mise exec --)
 GO := $(MISE_EXEC) go
 HK := $(MISE_EXEC) hk
 
-.PHONY: help build test test-integration test-coverage docker clean fmt lint lint-fix install-tools install-hooks check-all setup-dev deps run version eval eval-agent
+.PHONY: help build test test-integration test-coverage docker clean fmt lint lint-fix install-tools install-hooks check-all setup-dev deps run version eval eval-agent eval-pf eval-pf-smoke eval-pf-view eval-pf-validate
 
 .DEFAULT_GOAL := help
 
@@ -75,6 +75,20 @@ eval: ## Run Layer 1 MCP contract, edge-case & budget evaluation
 
 eval-agent: ## Run Layer 1 + Layer 2 LLM trajectory evaluation (requires GEMINI_API_KEY or AGENT_GATEWAY_URL and AGENT_GATEWAY_MODEL)
 	$(GO) run ./cmd/mcp-eval --mode=all $(EVAL_ARGS)
+
+eval-pf: ## Run full Promptfoo end-to-end MCP evaluation suite
+	node ./evals/promptfoo/scripts/run-eval.mjs $(PF_ARGS)
+
+eval-pf-smoke: ## Run fast 3-case Promptfoo smoke check
+	node ./evals/promptfoo/scripts/run-eval.mjs --smoke $(PF_ARGS)
+
+eval-pf-view: ## Launch Promptfoo web UI to inspect traces and side-by-side model diffs
+	cd evals/promptfoo && npx --yes promptfoo@latest view -y
+
+eval-pf-validate: ## Validate Promptfoo configs and run assertion unit tests
+	node --test ./evals/promptfoo/assertions/mcp_assertions.test.mjs
+	cd evals/promptfoo && npx --yes promptfoo@latest validate config -c promptfooconfig.yaml
+	cd evals/promptfoo && npx --yes promptfoo@latest validate config -c promptfooconfig.agent.yaml
 
 version: ## Show version
 	@echo $(VERSION)
