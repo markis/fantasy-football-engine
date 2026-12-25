@@ -334,10 +334,48 @@ func (s *Service) GetPlayerNews(
 		result = append(result, map[string]any{
 			colPlayerID: playerID,
 			colFullName: name,
-			"items":     items,
+			"items":     newsAboutPlayer(items, name),
 		})
 	}
 	return result, nil
+}
+
+// newsAboutPlayer drops the items that do not name the player. A semantic search
+// for a bench player otherwise returns the nearest articles, which are often
+// about somebody else entirely, and the caller cannot tell "no news" from
+// "unrelated news". A shared surname alone is not enough: "Washington" in an
+// article about Parker Washington says nothing about Malik Washington.
+func newsAboutPlayer(items []map[string]any, fullName string) []map[string]any {
+	normalized := normalizeForName(fullName)
+	fields := strings.Fields(normalized)
+	if len(fields) == 0 {
+		return items
+	}
+	surname := fields[len(fields)-1]
+	given := ""
+	if len(fields) > 1 {
+		given = fields[0]
+	}
+
+	kept := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		text := normalizeForName(strField(item, colTitle) + " " + strField(item, "story"))
+		named := strings.Contains(text, normalized)
+		if !named && given != "" {
+			named = strings.Contains(text, surname) && strings.Contains(text, given)
+		}
+		if named {
+			kept = append(kept, item)
+		}
+	}
+	return kept
+}
+
+// normalizeForName folds a name or a text into the form both sides match on:
+// lower case, with the punctuation that splits a name turned into spaces.
+func normalizeForName(s string) string {
+	folded := strings.ToLower(s)
+	return strings.NewReplacer("-", " ", "'", "", ".", " ", ",", " ").Replace(folded)
 }
 
 // SearchFacts performs semantic search over extracted facts.
