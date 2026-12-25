@@ -63,4 +63,31 @@ func (s *Server) registerTeamTools() {
 			return s.query.EvaluateTrade(ctx, give, get, leagueID, superflex)
 		},
 	})
+
+	s.registerTool(Tool{
+		Name: "evaluate_league",
+		Description: "Evaluate every roster in a league with trade values in one call, instead of " +
+			"calling evaluate_roster once per team. Pass user_ids to price only those managers; a manager " +
+			"without a roster reports found=false. Each entry is the shape evaluate_roster returns, plus " +
+			"roster_id. A whole league is a large response.",
+		InputSchema: map[string]any{
+			schemaType: schemaTypeObject,
+			schemaProperties: map[string]any{
+				paramLeagueID: map[string]any{schemaType: schemaTypeString},
+				paramUserIDs: map[string]any{
+					schemaType:        schemaTypeArray,
+					schemaItems:       map[string]any{schemaType: schemaTypeString},
+					schemaDescription: "Sleeper user IDs to price; omit for every team in the league",
+					"maxItems":        maxLeagueUsers,
+				},
+				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDescription: descLeagueSuperflex},
+			},
+			schemaRequired: []string{paramLeagueID},
+		},
+		Annotations: map[string]any{readOnlyHint: true},
+		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			return s.query.EvaluateLeague(ctx, getStr(args, paramLeagueID),
+				toStrSlice(args[paramUserIDs]), optionalSuperflex(args))
+		},
+	})
 }

@@ -308,3 +308,55 @@ func TestGetLeagueRostersKeepsRawSleeperPayloadByDefault(t *testing.T) {
 		}
 	}
 }
+
+// A league-wide roster audit is one call and one values query.
+func TestEvaluateLeaguePricesTheLeagueInOneCall(t *testing.T) {
+	rosters := `[{"roster_id": 1, "owner_id": "u1", "players": ["4046"]},` +
+		`{"roster_id": 2, "owner_id": "u2", "players": ["8136"]}]`
+	backends := newToolBackends(t, rosters)
+
+	text, failed := callToolOverHTTP(t, backends.server, "evaluate_league", `{"league_id":"lg-fc"}`)
+	if failed {
+		t.Fatalf("evaluate_league failed: %s", text)
+	}
+	var teams []map[string]any
+	if err := json.Unmarshal([]byte(text), &teams); err != nil {
+		t.Fatalf("decode %s: %v", text, err)
+	}
+	if len(teams) != 2 {
+		t.Fatalf("got %d teams, want every roster", len(teams))
+	}
+
+	var valueQueries int
+	for _, s := range backends.take() {
+		if strings.Contains(s, "ANY(") {
+			valueQueries++
+		}
+	}
+	if valueQueries != 1 {
+		t.Errorf("issued %d value queries, want 1 for the league", valueQueries)
+	}
+}
+
+// The user_ids filter keeps the requested order and reports a missing manager.
+func TestEvaluateLeagueHonoursUserIDs(t *testing.T) {
+	rosters := `[{"roster_id": 1, "owner_id": "u1", "players": ["4046"]},` +
+		`{"roster_id": 2, "owner_id": "u2", "players": ["8136"]}]`
+	backends := newToolBackends(t, rosters)
+
+	text, failed := callToolOverHTTP(t, backends.server, "evaluate_league",
+		`{"league_id":"lg-fc","user_ids":["u2","ghost"]}`)
+	if failed {
+		t.Fatalf("evaluate_league failed: %s", text)
+	}
+	var teams []map[string]any
+	if err := json.Unmarshal([]byte(text), &teams); err != nil {
+		t.Fatalf("decode %s: %v", text, err)
+	}
+	if len(teams) != 2 || teams[0]["user_id"] != "u2" {
+		t.Fatalf("teams = %v, want u2 first", teams)
+	}
+	if teams[1]["user_id"] != "ghost" || teams[1]["found"] != false {
+		t.Errorf("missing manager = %v, want found=false", teams[1])
+	}
+}
