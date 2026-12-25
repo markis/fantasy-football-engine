@@ -3,7 +3,7 @@ import http from 'node:http';
 import test from 'node:test';
 
 import JudgeProvider from './judge_provider.mjs';
-import McpAgentProvider from './mcp_agent_provider.mjs';
+import McpAgentProvider, { resolveMaxTurns } from './mcp_agent_provider.mjs';
 
 const TOOLS = [
   { name: 'get_nfl_state', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } },
@@ -139,4 +139,26 @@ test('the judge throws when it has no verdict, so the case is not graded', async
   const { origin } = await startServer(t, { chat: () => say({ content: 'I cannot grade this.' }) });
   const judge = new JudgeProvider({ config: { model: 'j', apiBaseUrl: origin } });
   await assert.rejects(judge.callApi('q'), /no parsable verdict/);
+});
+
+test('resolveMaxTurns: config wins over env, and a bad value falls back to 10', () => {
+  const original = process.env.PF_MAX_TURNS;
+  try {
+    delete process.env.PF_MAX_TURNS;
+    assert.equal(resolveMaxTurns(undefined), 10, 'no cap set: the default');
+    assert.equal(resolveMaxTurns(4), 4, 'the provider config wins');
+
+    process.env.PF_MAX_TURNS = '6';
+    assert.equal(resolveMaxTurns(undefined), 6, 'PF_MAX_TURNS raises the cap');
+    assert.equal(resolveMaxTurns(''), 6, 'a blank config value leaves the env in charge');
+    assert.equal(resolveMaxTurns(4), 4, 'an explicit config value still wins');
+
+    for (const bad of ['', '  ', 'many', '0', '-3']) {
+      process.env.PF_MAX_TURNS = bad;
+      assert.equal(resolveMaxTurns(undefined), 10, `PF_MAX_TURNS=${JSON.stringify(bad)} is ignored`);
+    }
+  } finally {
+    if (original === undefined) delete process.env.PF_MAX_TURNS;
+    else process.env.PF_MAX_TURNS = original;
+  }
 });

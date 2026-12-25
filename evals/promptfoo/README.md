@@ -130,13 +130,14 @@ Notes for gateway-only runs:
 | `PF_MULTI_TURN` | `1` | `1` uses `promptfooconfig.agent.yaml` (full multi-hop loop); `0` uses native `promptfooconfig.yaml` |
 | `PF_FILTER_PROVIDERS` | Auto-selected from set credentials | Regex passed to `--filter-providers` |
 | `PF_LATENCY_MULTIPLIER` | `1` | Multiplier applied to case latency budgets (`15000ms` / `35000ms`) |
+| `PF_MAX_TURNS` | `10` | Turns the multi-turn agent loop may take before the case errors |
 | `PF_ARGS` | *(empty)* | Extra CLI flags forwarded to `promptfoo eval` (e.g. `PF_ARGS="--filter-pattern ktc --no-cache"`) |
 
 ## Note on Native Promptfoo `0.128.x` MCP vs. Multi-Turn Agent Mode
 
 - [`promptfooconfig.yaml`](file:///home/markis/src/fantasy-football-engine/evals/promptfoo/promptfooconfig.yaml) uses Promptfoo `0.128.x`'s validated `mcp` schema (`mcp.enabled: true`, `mcp.exclude_tools`, `mcp.servers[].url`, `mcp.servers[].auth`) on `openai:chat:<model>` and `google:gemini-3.8-flash`.
 - In Promptfoo `0.128.0`, only `anthropic:messages:*` implements multi-turn MCP continuation (`resolveMcpToolUse`); built-in `openai:chat:*` executes one round of `tool_calls` without feeding tool outputs back to the model, and `google:*` returns raw `functionCall` parts without invoking `mcpClient.callTool`.
-- [`promptfooconfig.agent.yaml`](file:///home/markis/src/fantasy-football-engine/evals/promptfoo/promptfooconfig.agent.yaml) (`PF_MULTI_TURN=1`, default in `make eval-pf`) shares the exact same prompts, `defaultTest` judge, and `tests/*.yaml` files while executing up to 10 Streamable HTTP MCP turns via [`mcp_agent_provider.mjs`](file:///home/markis/src/fantasy-football-engine/evals/promptfoo/providers/mcp_agent_provider.mjs), enforcing `annotations.readOnlyHint === true` and populating `metadata.toolCalls`, `latencyMs`, and `tokenUsage`. Set `PF_MULTI_TURN=0` to run native `promptfooconfig.yaml` directly.
+- [`promptfooconfig.agent.yaml`](file:///home/markis/src/fantasy-football-engine/evals/promptfoo/promptfooconfig.agent.yaml) (`PF_MULTI_TURN=1`, default in `make eval-pf`) shares the exact same prompts, `defaultTest` judge, and `tests/*.yaml` files while executing up to `PF_MAX_TURNS` (default 10) Streamable HTTP MCP turns via [`mcp_agent_provider.mjs`](file:///home/markis/src/fantasy-football-engine/evals/promptfoo/providers/mcp_agent_provider.mjs), enforcing `annotations.readOnlyHint === true` and populating `metadata.toolCalls` (each with the `turn` that made it, so a run can be read turn by turn), `latencyMs`, and `tokenUsage`. Set `PF_MULTI_TURN=0` to run native `promptfooconfig.yaml` directly.
 
 ## Golden Test Suite Coverage (24 Cases)
 

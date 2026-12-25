@@ -9,6 +9,8 @@ prompts:
     label: mcp-assistant
 
 providers:
+  # The agent loop stops after 10 turns unless PF_MAX_TURNS says otherwise; see
+  # resolveMaxTurns in providers/mcp_agent_provider.mjs.
   - id: file://providers/mcp_agent_provider.mjs
     label: "agentgateway:{{ env.AGENT_GATEWAY_MODEL | default('gpt-4o') }}"
     config:
@@ -16,7 +18,6 @@ providers:
       model: "{{ env.AGENT_GATEWAY_MODEL | default('gpt-4o') }}"
       apiBaseUrl: "{{ env.AGENT_GATEWAY_URL | default('http://127.0.0.1:4000/v1') }}"
       mcpEndpoint: "{{ env.MCP_ENDPOINT | default('https://ff-engine.markis.network/mcp') }}"
-      maxTurns: 10
       headers:
         X-Gateway-Client: promptfoo-ff-eval
         X-Gateway-Route: "{{ env.AGENT_GATEWAY_ROUTE | default('eval') }}"
@@ -29,7 +30,6 @@ providers:
       backend: gemini
       model: "{{ env.GEMINI_MODEL | default('gemini-3.8-flash') }}"
       mcpEndpoint: "{{ env.MCP_ENDPOINT | default('https://ff-engine.markis.network/mcp') }}"
-      maxTurns: 10
       excludeTools:
         - sleeper_create_transaction
 
