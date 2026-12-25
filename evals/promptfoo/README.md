@@ -11,21 +11,22 @@ End-to-end [Promptfoo](https://www.promptfoo.dev/) evaluation suite for `fantasy
 
 ```
 evals/promptfoo/
-├── promptfooconfig.yaml        # Canonical Promptfoo config (native openai:chat + google:gemini-2.5-pro MCP)
+├── promptfooconfig.yaml        # Canonical Promptfoo config (native openai:chat + google:gemini-3.8-flash MCP)
 ├── promptfooconfig.agent.yaml  # Multi-turn MCP agent loop config (default for make eval-pf, up to 10 turns)
-├── .env.example                # Environment template (endpoints, gateway, Gemini, fixed judge)
+├── .env.example                # Environment template (endpoints, gateway, Gemini, judge)
 ├── prompts/
 │   └── mcp_assistant.json      # Minimal neutral system + user prompt (no skill workarounds)
 ├── providers/
 │   ├── mcp_agent_provider.mjs  # Streamable HTTP multi-turn MCP loop for Agent Gateway & Gemini
-│   └── judge_provider.mjs      # JSON-verdict judge (response_format, reasoning fallback, fence stripping)
+│   ├── judge_provider.mjs      # JSON-verdict judge (response_format, reasoning fallback, fence stripping)
+│   └── mcp_agent_provider.test.mjs # Offline Node unit tests for both providers
 ├── tests/
 │   ├── single_tool.yaml        # 8 single-hop lookups (< 15s budget)
 │   ├── multi_hop.yaml          # 8 multi-step dynasty/waiver/trade/scouting workflows (< 35s budget)
 │   └── edge_cases.yaml         # 8 regression tests for known MCP gaps (< 35s budget)
 ├── assertions/
 │   ├── mcp_assertions.js       # Deterministic JS checks (must_call, args, latency, raw IDs, TEAM_* leaks)
-│   ├── judge_transform.js      # Injects MCP toolCalls ground truth into llm-rubric grading context
+│   ├── judge_transform.js      # Injects the question & MCP toolCalls ground truth into llm-rubric grading context
 │   └── mcp_assertions.test.mjs # Offline Node unit tests for all assertion helpers
 └── scripts/
     └── run-eval.mjs            # Auto-discovers MCP context/leagues & launches promptfoo eval
@@ -33,13 +34,13 @@ evals/promptfoo/
 
 ## Quick Start
 
-1. Copy `.env.example` to `evals/promptfoo/.env` (gitignored) and set your provider credentials:
+1. Copy `.env.example` to `evals/promptfoo/.env` (gitignored), then uncomment and set your provider credentials:
 
    ```bash
    cp evals/promptfoo/.env.example evals/promptfoo/.env
    ```
 
-2. Validate the YAML schemas and run offline assertion unit tests (no API keys required):
+2. Validate the YAML schemas and run the offline unit tests (no API keys required):
 
    ```bash
    make eval-pf-validate
@@ -49,7 +50,7 @@ evals/promptfoo/
 
    ```bash
    AGENT_GATEWAY_URL=https://gateway.example.com/v1 \
-   AGENT_GATEWAY_MODEL=claude-sonnet-4-5 \
+   AGENT_GATEWAY_MODEL=claude-sonnet-5-6 \
      make eval-pf-smoke
    ```
 
@@ -57,7 +58,7 @@ evals/promptfoo/
 
    ```bash
    AGENT_GATEWAY_URL=https://gateway.example.com/v1 \
-   AGENT_GATEWAY_MODEL=claude-sonnet-4-5 \
+   AGENT_GATEWAY_MODEL=claude-sonnet-5-6 \
      make eval-pf
    ```
 
@@ -65,7 +66,7 @@ evals/promptfoo/
 
    ```bash
    AGENT_GATEWAY_URL=https://gateway.example.com/v1 \
-   AGENT_GATEWAY_MODEL=claude-sonnet-4-5 \
+   AGENT_GATEWAY_MODEL=claude-sonnet-5-6 \
    GEMINI_API_KEY=... \
      make eval-pf
 
@@ -98,7 +99,7 @@ make eval-pf
 Notes for gateway-only runs:
 
 - `JUDGE_MODEL` must be an alias the gateway actually serves (`agent-default`, `glm-flash`, …). Avoid `reasoning`/`mistral-large-4` as judges: they spend the whole token budget in `message.reasoning` and return `finish_reason: length`.
-- The judge goes through `providers/judge_provider.mjs`, which requests `response_format: json_object` + `reasoning_effort: low`, degrades cleanly if the endpoint rejects either, falls back to `message.reasoning` when `content` is empty or `"[...]"`, and hands Promptfoo a normalised `{reason, pass, score}` object. If a thinking model still burns the whole budget without emitting a verdict, the wrapper retries once with a verdict-only prompt and extra headroom.
+- The judge goes through `providers/judge_provider.mjs`, which requests `response_format: json_object` + `reasoning_effort: low`, degrades cleanly if the endpoint rejects either or the temperature, falls back to `message.reasoning` when `content` is empty or `"[...]"`, and hands Promptfoo a normalised `{reason, pass, score}` object. If a thinking model still burns the whole budget without emitting a verdict, the wrapper retries once with a verdict-only prompt and extra headroom. Without a verdict after that, the case counts as an error, not as a failure.
 - Promptfoo is pinned to `0.128.0` in the `Makefile` (`PROMPTFOO_VERSION` to override) to match the config schema these files target.
 
 ## Environment Variables
@@ -111,10 +112,10 @@ Notes for gateway-only runs:
 | `AGENT_GATEWAY_MODEL` | `gpt-4o` | Gateway model alias to evaluate |
 | `AGENT_GATEWAY_API_KEY` | *(optional)* | Optional Bearer API key for Agent Gateway |
 | `AGENT_GATEWAY_ROUTE` | `eval` | Value sent in `X-Gateway-Route` header |
-| `AGENT_GATEWAY_HEADERS` | *(optional)* | Extra gateway headers (`Key=Val,Key2=Val2` or JSON object) |
-| `GEMINI_API_KEY` | *(optional; or `GOOGLE_API_KEY`)* | Enables direct `google:gemini-2.5-pro` baseline comparison |
-| `GEMINI_MODEL` | `gemini-2.5-pro` | Gemini model used in multi-turn agent mode (e.g. `gemini-2.5-flash`) |
-| `JUDGE_MODEL` | `AGENT_GATEWAY_MODEL` (or `agent-default`) | Judge alias for `llm-rubric`. Must exist on the judge endpoint — `gpt-4o` is not served by Agent Gateway |
+| `AGENT_GATEWAY_HEADERS` | *(optional)* | Extra gateway headers (`Key=Val,Key2=Val2` or JSON object) for the multi-turn runner and the judge |
+| `GEMINI_API_KEY` | *(optional; or `GOOGLE_API_KEY`)* | Enables direct `google:gemini-3.8-flash` baseline comparison |
+| `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini model used in multi-turn agent mode (e.g. `gemini-3.5-flash-lite`) |
+| `JUDGE_MODEL` | `AGENT_GATEWAY_MODEL` (or `agent-default`; `gemini-3.5-flash-lite` when Gemini-only) | Judge alias for `llm-rubric`. Must exist on the judge endpoint — `gpt-4o` is not served by Agent Gateway. The default changes with the candidate, so set one fixed judge when you compare gateway models |
 | `JUDGE_API_BASE_URL` | `AGENT_GATEWAY_URL` (or Gemini OpenAI endpoint) | OpenAI-compatible base URL for the judge provider |
 | `JUDGE_API_KEY_ENVAR` | `AGENT_GATEWAY_API_KEY` (or `GEMINI_API_KEY`) | Env var name holding the judge API key |
 | `JUDGE_MAX_TOKENS` | `2048` | `max_tokens` for the judge; too low and thinking models truncate before emitting the verdict |
@@ -133,7 +134,7 @@ Notes for gateway-only runs:
 
 ## Note on Native Promptfoo `0.128.x` MCP vs. Multi-Turn Agent Mode
 
-- [`promptfooconfig.yaml`](file:///home/markis/src/fantasy-football-engine/evals/promptfoo/promptfooconfig.yaml) uses Promptfoo `0.128.x`'s validated `mcp` schema (`mcp.enabled: true`, `mcp.exclude_tools`, `mcp.servers[].url`, `mcp.servers[].auth`) on `openai:chat:<model>` and `google:gemini-2.5-pro`.
+- [`promptfooconfig.yaml`](file:///home/markis/src/fantasy-football-engine/evals/promptfoo/promptfooconfig.yaml) uses Promptfoo `0.128.x`'s validated `mcp` schema (`mcp.enabled: true`, `mcp.exclude_tools`, `mcp.servers[].url`, `mcp.servers[].auth`) on `openai:chat:<model>` and `google:gemini-3.8-flash`.
 - In Promptfoo `0.128.0`, only `anthropic:messages:*` implements multi-turn MCP continuation (`resolveMcpToolUse`); built-in `openai:chat:*` executes one round of `tool_calls` without feeding tool outputs back to the model, and `google:*` returns raw `functionCall` parts without invoking `mcpClient.callTool`.
 - [`promptfooconfig.agent.yaml`](file:///home/markis/src/fantasy-football-engine/evals/promptfoo/promptfooconfig.agent.yaml) (`PF_MULTI_TURN=1`, default in `make eval-pf`) shares the exact same prompts, `defaultTest` judge, and `tests/*.yaml` files while executing up to 10 Streamable HTTP MCP turns via [`mcp_agent_provider.mjs`](file:///home/markis/src/fantasy-football-engine/evals/promptfoo/providers/mcp_agent_provider.mjs), enforcing `annotations.readOnlyHint === true` and populating `metadata.toolCalls`, `latencyMs`, and `tokenUsage`. Set `PF_MULTI_TURN=0` to run native `promptfooconfig.yaml` directly.
 

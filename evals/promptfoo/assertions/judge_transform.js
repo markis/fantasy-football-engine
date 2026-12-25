@@ -1,7 +1,7 @@
 // Assertion-scoped output transform for `type: llm-rubric`.
-// Prepends the actual MCP tool calls and JSON outputs from `context.metadata.toolCalls`
-// so the judge LLM grades Groundedness against real tool payloads while keeping
-// the clean assistant answer untouched in `promptfoo view`.
+// Prepends the user's question and the actual MCP tool calls and JSON outputs from
+// `context.metadata.toolCalls` so the judge LLM grades Groundedness against real tool
+// payloads while keeping the clean assistant answer untouched in `promptfoo view`.
 //
 // Budgets matter: a 75-call trajectory can carry ~250 KB of tool output, which
 // makes every judge alias return non-JSON (or exhaust its token budget inside
@@ -177,14 +177,30 @@ function buildStep(call, index, maxPerCall, repeated) {
   };
 }
 
+// The user turn as the assistant got it. Its Context line names the league and the
+// leaguemate, which the rubrics only call "the league" and "the target leaguemate".
+function renderedQuestion(rawContext) {
+  try {
+    return JSON.parse(rawContext.prompt.label)
+      .filter((message) => message.role === 'user')
+      .map((message) => message.content)
+      .join('\n\n');
+  } catch {
+    return String(rawContext?.vars?.query ?? '');
+  }
+}
+
 function formatOutputForJudge(rawOutput, rawContext) {
   const maxPerCall = envNumber('PF_JUDGE_MAX_PER_CALL_CHARS', DEFAULT_MAX_PER_CALL_CHARS);
   const maxTotal = envNumber('PF_JUDGE_MAX_TOTAL_CHARS', DEFAULT_MAX_TOTAL_CHARS);
 
   const answer = typeof rawOutput === 'string' ? rawOutput : JSON.stringify(rawOutput ?? '');
+  const question = renderedQuestion(rawContext);
+  const questionBlock = question ? ['=== USER QUESTION ===', question] : [];
+  const answerBlock = ['=== ASSISTANT FINAL ANSWER (EVALUATE THIS AGAINST EVIDENCE & RUBRIC) ===', answer];
   const toolCalls = rawContext?.metadata?.toolCalls;
   if (!Array.isArray(toolCalls) || toolCalls.length === 0) {
-    return answer;
+    return question ? [...questionBlock, ...answerBlock].join('\n\n') : answer;
   }
 
   const nameCounts = new Map();
@@ -212,10 +228,10 @@ function formatOutputForJudge(rawOutput, rawContext) {
   });
 
   return [
+    ...questionBlock,
     '=== MCP TOOL CALLS & OUTPUTS (GROUND TRUTH EVIDENCE) ===',
     blocks.join('\n\n'),
-    '=== ASSISTANT FINAL ANSWER (EVALUATE THIS AGAINST EVIDENCE & RUBRIC) ===',
-    answer,
+    ...answerBlock,
   ].join('\n\n');
 }
 

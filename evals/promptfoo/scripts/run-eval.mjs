@@ -10,6 +10,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { normalizeGatewayChatUrl } from '../providers/mcp_agent_provider.mjs';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PF_DIR = path.resolve(SCRIPT_DIR, '..');
@@ -40,10 +41,18 @@ function loadDotEnvFile(filePath, targetEnv) {
     ) {
       val = val.slice(1, -1);
     }
-    if (key && targetEnv[key] === undefined) {
+    // A blank value means "not set": it must not hide the same key in the other file.
+    if (key && val && targetEnv[key] === undefined) {
       targetEnv[key] = val;
     }
   }
+}
+
+// Base URL for clients that append only /chat/completions: the judge and Promptfoo's openai:chat.
+function gatewayBaseUrl(rawUrl) {
+  const url = new URL(normalizeGatewayChatUrl(rawUrl));
+  url.pathname = url.pathname.replace(/\/chat\/completions$/, '');
+  return url.toString();
 }
 
 async function isFfEngineHealthOk(baseOrigin) {
@@ -315,17 +324,17 @@ async function main() {
   env.JUDGE_REASONING_EFFORT = env.JUDGE_REASONING_EFFORT || 'low';
   if (!env.JUDGE_API_BASE_URL) {
     if (hasGateway) {
-      env.JUDGE_API_BASE_URL = env.AGENT_GATEWAY_URL;
+      env.JUDGE_API_BASE_URL = gatewayBaseUrl(env.AGENT_GATEWAY_URL);
       env.JUDGE_API_KEY_ENVAR = env.JUDGE_API_KEY_ENVAR || 'AGENT_GATEWAY_API_KEY';
       env.JUDGE_MODEL = env.JUDGE_MODEL || env.AGENT_GATEWAY_MODEL || 'agent-default';
     } else {
       env.JUDGE_API_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai';
       env.JUDGE_API_KEY_ENVAR = env.GEMINI_API_KEY ? 'GEMINI_API_KEY' : 'GOOGLE_API_KEY';
-      env.JUDGE_MODEL = env.JUDGE_MODEL || 'gemini-2.5-flash';
+      env.JUDGE_MODEL = env.JUDGE_MODEL || 'gemini-3.5-flash-lite';
     }
   }
   env.JUDGE_MODEL =
-    env.JUDGE_MODEL || (hasGateway ? env.AGENT_GATEWAY_MODEL || 'agent-default' : 'gemini-2.5-flash');
+    env.JUDGE_MODEL || (hasGateway ? env.AGENT_GATEWAY_MODEL || 'agent-default' : 'gemini-3.5-flash-lite');
 
   const toolCount = await assertMcpReachable(
     env.MCP_ENDPOINT,
@@ -337,6 +346,9 @@ async function main() {
 
   const useMultiTurn = (env.PF_MULTI_TURN ?? '1') !== '0';
   const configFile = useMultiTurn ? 'promptfooconfig.agent.yaml' : 'promptfooconfig.yaml';
+  if (!useMultiTurn && hasGateway) {
+    env.AGENT_GATEWAY_URL = gatewayBaseUrl(env.AGENT_GATEWAY_URL);
+  }
 
   let providerFilter = env.PF_FILTER_PROVIDERS?.trim() || '';
   if (!providerFilter && !(hasGateway && hasGemini)) {

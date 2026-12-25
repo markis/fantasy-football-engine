@@ -10,11 +10,15 @@
 // This provider makes grading independent of upstream formatting:
 //   1. asks for JSON (`response_format: json_object`), low reasoning effort and
 //      a token budget that leaves room for a complete verdict;
-//   2. degrades gracefully when the gateway rejects those knobs (400);
+//   2. degrades gracefully when the gateway rejects those knobs or the
+//      temperature (400), and sends the gateway the candidate's extra headers;
 //   3. falls back to `message.reasoning` / `message.reasoning_content` when
 //      `content` is empty or elided;
 //   4. returns the extracted `{reason, pass, score}` object as its output,
-//      which is exactly what Promptfoo's grader parses.
+//      which is exactly what Promptfoo's grader parses. Without a verdict it
+//      throws: Promptfoo counts a returned error as a failed answer.
+
+import { parseExtraHeaders } from './mcp_agent_provider.mjs';
 
 const DEFAULT_MAX_TOKENS = 2048;
 const DEFAULT_TIMEOUT_MS = 120000;
@@ -151,6 +155,15 @@ export function parseGraderMessages(prompt) {
   return [{ role: 'user', content: String(prompt ?? '') }];
 }
 
+// AGENT_GATEWAY_HEADERS can hold a credential, so these go to the gateway only.
+function gatewayHeaders(configHeaders, judgeBaseUrl) {
+  const gatewayUrl = process.env.AGENT_GATEWAY_URL?.trim();
+  if (!gatewayUrl || new URL(gatewayUrl).origin !== new URL(judgeBaseUrl).origin) {
+    return {};
+  }
+  return { ...configHeaders, ...parseExtraHeaders(process.env.AGENT_GATEWAY_HEADERS) };
+}
+
 const GRADER_SYSTEM_MESSAGE =
   'You are grading output against a rubric. Respond with ONLY a JSON object of the form ' +
   '{"reason": string, "pass": boolean, "score": number}. No prose, no markdown fences.';
@@ -171,6 +184,7 @@ export default class JsonJudgeProvider {
       (this.config.apiKeyEnvar ? process.env[this.config.apiKeyEnvar] : '') ||
       process.env.AGENT_GATEWAY_API_KEY ||
       '';
+    this.gatewayHeaders = gatewayHeaders(this.config.headers, this.apiBaseUrl);
     this.maxTokens = Number(
       this.config.maxTokens || process.env.JUDGE_MAX_TOKENS || DEFAULT_MAX_TOKENS,
     );
@@ -224,11 +238,11 @@ export default class JsonJudgeProvider {
     }
 
     if (!message) {
-      return { error: `Judge returned no choices: ${JSON.stringify(data).slice(0, 300)}` };
+      throw new Error(`Judge returned no choices: ${JSON.stringify(data).slice(0, 300)}`);
     }
     if (!verdict) {
       const seen = `${String(message.content ?? '')} ${String(message.reasoning ?? '')}`.trim();
-      return { error: `Judge produced no parsable verdict: ${seen.slice(0, 300)}` };
+      throw new Error(`Judge produced no parsable verdict: ${seen.slice(0, 300)}`);
     }
     const usage = data?.usage ?? {};
     return {
@@ -270,11 +284,13 @@ export default class JsonJudgeProvider {
     }
 
     let lastError = '';
-    for (const body of variants) {
+    while (variants.length > 0) {
+      const body = variants.shift();
       const res = await fetch(`${this.apiBaseUrl}/chat/completions`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          ...this.gatewayHeaders,
           ...(this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {}),
         },
         body: JSON.stringify(body),
@@ -285,6 +301,14 @@ export default class JsonJudgeProvider {
         return JSON.parse(text);
       }
       lastError = `HTTP ${res.status}: ${text.slice(0, 300)}`;
+      if ('temperature' in body && [400, 422].includes(res.status) && /temperature/i.test(text)) {
+        // The model takes no temperature: repeat this variant without it.
+        variants.unshift(body);
+        for (const variant of variants) {
+          delete variant.temperature;
+        }
+        continue;
+      }
       const retryable = res.status === 400 || res.status === 422 || res.status === 404;
       if (!retryable) {
         break;

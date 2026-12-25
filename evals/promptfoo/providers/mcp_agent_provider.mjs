@@ -11,7 +11,7 @@ const VERSION_SEGMENT_RE = /\/v\d+(?:(?:alpha|beta)\d*)?(?:\/|$)/;
 const DEFAULT_MAX_TURNS = 10;
 const DEFAULT_TIMEOUT_MS = 90000;
 
-function normalizeGatewayChatUrl(rawUrl) {
+export function normalizeGatewayChatUrl(rawUrl) {
   const trimmed = String(rawUrl || '').trim();
   if (!trimmed) {
     throw new Error('AGENT_GATEWAY_URL is required for the Agent Gateway provider');
@@ -28,7 +28,7 @@ function normalizeGatewayChatUrl(rawUrl) {
   return parsed.toString();
 }
 
-function parseExtraHeaders(raw) {
+export function parseExtraHeaders(raw) {
   const trimmed = String(raw || '').trim();
   if (!trimmed) {
     return {};
@@ -70,6 +70,24 @@ function parsePromptMessages(prompt) {
     }
   }
   return [{ role: 'user', content: String(prompt || '') }];
+}
+
+// Says why a chat completion is not an answer that can be graded, or returns ''. A refusal is an answer.
+function incompleteReply(data) {
+  const choice = data?.choices?.[0];
+  if (choice?.error) {
+    return JSON.stringify(choice.error).slice(0, 300);
+  }
+  if (['length', 'content_filter', 'error'].includes(choice?.finish_reason)) {
+    return `finish_reason=${choice.finish_reason}`;
+  }
+  return choice?.message ? '' : `no message in ${JSON.stringify(data).slice(0, 300)}`;
+}
+
+function answerText(msg) {
+  const parts = Array.isArray(msg.content) ? msg.content.map((part) => part?.text) : [msg.content];
+  const text = parts.filter((part) => typeof part === 'string').join('\n');
+  return text.trim() ? text : String(msg.refusal ?? '');
 }
 
 function sanitizeSchemaForGemini(schema) {
@@ -134,7 +152,9 @@ class StreamableHttpMcpClient {
     }
     const payload = JSON.parse(text);
     if (payload.error) {
-      throw new Error(`MCP RPC error (${payload.error.code}): ${payload.error.message}`);
+      const err = new Error(`MCP RPC error (${payload.error.code}): ${payload.error.message}`);
+      err.isRpcError = true;
+      throw err;
     }
     return payload.result;
   }
@@ -179,10 +199,11 @@ class StreamableHttpMcpClient {
         isError: Boolean(result?.isError),
       };
     } catch (err) {
-      return {
-        content: err instanceof Error ? err.message : String(err),
-        isError: true,
-      };
+      if (err?.isRpcError) {
+        return { content: err.message, isError: true, isRpcError: true };
+      }
+      // No JSON-RPC answer means the server is down. That says nothing about the model, so callApi reports an error.
+      throw new Error(`MCP server error (${name}): ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 }
@@ -194,7 +215,7 @@ export default class McpAgentProvider {
     this.modelName =
       this.config.model ||
       (this.backend === 'gemini'
-        ? process.env.GEMINI_MODEL || 'gemini-2.5-pro'
+        ? process.env.GEMINI_MODEL || 'gemini-3.8-flash'
         : process.env.AGENT_GATEWAY_MODEL || 'gpt-4o');
     this.providerId = options.id || `${this.backend}:${this.modelName}`;
     this.maxTurns = Number(this.config.maxTurns || DEFAULT_MAX_TURNS);
@@ -263,7 +284,8 @@ export default class McpAgentProvider {
       function: {
         name: tool.name,
         description: tool.description || '',
-        parameters: tool.inputSchema || { type: 'object', properties: {} },
+        // OpenAI rejects an object schema without `properties`, which is what tools without arguments publish.
+        parameters: { type: 'object', properties: {}, ...tool.inputSchema },
       },
     }));
 
@@ -282,21 +304,21 @@ export default class McpAgentProvider {
         answeredModel = data.model;
       }
 
-      const choice = data?.choices?.[0];
-      const msg = choice?.message;
-      if (!msg) {
+      const problem = incompleteReply(data);
+      if (problem) {
         return {
-          error: `Empty choices from ${endpoint}: ${JSON.stringify(data).slice(0, 300)}`,
+          error: `Incomplete reply from Agent Gateway: ${problem}`,
           latencyMs: Date.now() - startMs,
           tokenUsage: usage,
           metadata: { toolCalls: toolCallsMeta, answeredModel },
         };
       }
 
+      const msg = data.choices[0].message;
       const calls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
       if (calls.length === 0) {
         return {
-          output: typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content ?? ''),
+          output: answerText(msg),
           latencyMs: Date.now() - startMs,
           tokenUsage: usage,
           metadata: {
@@ -335,7 +357,7 @@ export default class McpAgentProvider {
 
         const stepStart = Date.now();
         const res = parseErr
-          ? { content: `Invalid JSON arguments: ${parseErr}`, isError: true }
+          ? { content: `Invalid JSON arguments: ${parseErr}`, isError: true, isRpcError: true }
           : await this.mcpClient.callTool(fnName, parsedArgs, toolsByName);
         const stepLatencyMs = Date.now() - stepStart;
 
@@ -345,6 +367,7 @@ export default class McpAgentProvider {
           input: parseErr ? rawArgs : parsedArgs,
           output: res.content,
           is_error: res.isError,
+          is_rpc_error: Boolean(res.isRpcError),
           latencyMs: stepLatencyMs,
         });
 
@@ -365,13 +388,14 @@ export default class McpAgentProvider {
   }
 
   async postOpenAiTurn(endpoint, headers, messages, tools) {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    let sendTemperature = !this.noTemperature;
+    for (;;) {
       const body = {
         model: this.modelName,
         messages,
         tools,
       };
-      if (!this.noTemperature) {
+      if (sendTemperature) {
         body.temperature = 0;
       }
       const res = await fetch(endpoint, {
@@ -382,15 +406,19 @@ export default class McpAgentProvider {
       });
       const text = await res.text();
       if (res.ok) {
+        // Concurrent cases share this object, so each request finds out for itself. The flag only spares later
+        // requests the detour.
+        if (!sendTemperature) {
+          this.noTemperature = true;
+        }
         return JSON.parse(text);
       }
-      if (!this.noTemperature && res.status === 400 && /temperature/i.test(text)) {
-        this.noTemperature = true;
+      if (sendTemperature && [400, 422].includes(res.status) && /temperature/i.test(text)) {
+        sendTemperature = false;
         continue;
       }
       throw new Error(`Agent Gateway HTTP ${res.status}: ${text.slice(0, 400)}`);
     }
-    throw new Error('Failed to call Agent Gateway');
   }
 
   async runGeminiLoop(prompt, tools, toolsByName, startMs) {
@@ -456,7 +484,17 @@ export default class McpAgentProvider {
       usage.total += Number(data?.usageMetadata?.totalTokenCount || 0);
 
       const candidate = data?.candidates?.[0];
-      const parts = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [];
+      const finish = candidate?.finishReason ?? 'STOP';
+      if (finish !== 'STOP' || !candidate?.content) {
+        const problem = finish === 'STOP' ? JSON.stringify(data).slice(0, 300) : `finishReason=${finish}`;
+        return {
+          error: `Incomplete reply from Gemini: ${problem}`,
+          latencyMs: Date.now() - startMs,
+          tokenUsage: usage,
+          metadata: { toolCalls: toolCallsMeta, answeredModel: data?.modelVersion || this.modelName },
+        };
+      }
+      const parts = Array.isArray(candidate.content.parts) ? candidate.content.parts : [];
       const fnCalls = parts.filter((part) => part?.functionCall?.name);
 
       if (fnCalls.length === 0) {
@@ -501,6 +539,7 @@ export default class McpAgentProvider {
           input: parsedArgs,
           output: toolRes.content,
           is_error: toolRes.isError,
+          is_rpc_error: Boolean(toolRes.isRpcError),
           latencyMs: stepLatencyMs,
         });
 
