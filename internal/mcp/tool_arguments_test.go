@@ -218,3 +218,28 @@ func TestRankingsToolRefusesUnknownPair(t *testing.T) {
 		t.Errorf("got requests %q, want none", sent)
 	}
 }
+
+// A roster's worth of IDs costs one statement, not one per player.
+func TestGetPlayersResolvesTheWholeListInOneStatement(t *testing.T) {
+	backends := newToolBackends(t, "")
+	text, failed := callToolOverHTTP(t, backends.server, "get_players", `{"ids":["4046","8136","9999"]}`)
+	if failed {
+		t.Fatalf("get_players failed: %s", text)
+	}
+	statements := backends.take()
+	if len(statements) != 1 || !strings.Contains(statements[0], "ANY(") {
+		t.Fatalf("sent %q, want one ANY() lookup for the whole list", statements)
+	}
+	for _, id := range []string{"4046", "8136", "9999"} {
+		if !strings.Contains(statements[0], id) {
+			t.Errorf("statement %q left out %s", statements[0], id)
+		}
+	}
+	var players []map[string]any
+	if err := json.Unmarshal([]byte(text), &players); err != nil {
+		t.Fatalf("decode %s: %v", text, err)
+	}
+	if len(players) != 3 {
+		t.Errorf("got %d profiles, want one per requested ID", len(players))
+	}
+}

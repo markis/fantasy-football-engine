@@ -497,6 +497,67 @@ func (s *Service) GetPlayer(ctx context.Context, playerID string) (map[string]an
 	return buildPlayerProfile(playerID, fullName, pos, team, status, active, age, yearsExp, injStatus, injBodyPart, injNotes), nil
 }
 
+// maxPlayerIDs bounds one GetPlayers request. A league is far smaller than
+// this, so the cap only guards against a client that pastes in every id it
+// knows.
+const maxPlayerIDs = 100
+
+// errTooManyPlayerIDs reports a GetPlayers request over maxPlayerIDs.
+var errTooManyPlayerIDs = errors.New("too many player ids")
+
+// GetPlayers returns a player profile for each Sleeper player ID, in one query
+// and in the order it asked for them. An ID with no player row reports
+// found=false; the fields of a found player are those of GetPlayer.
+func (s *Service) GetPlayers(ctx context.Context, playerIDs []string) ([]map[string]any, error) {
+	if len(playerIDs) == 0 {
+		return []map[string]any{}, nil
+	}
+	if len(playerIDs) > maxPlayerIDs {
+		return nil, fmt.Errorf("%w: %d requested, at most %d", errTooManyPlayerIDs, len(playerIDs), maxPlayerIDs)
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT p.sleeper_player_id, p.full_name, p.position,
+		       COALESCE(NULLIF(p.team_abbr, ''), p.team, '') AS team,
+		       p.status, p.active, p.age, p.years_exp,
+		       p.injury_status, p.injury_body_part, p.injury_notes
+		FROM player p WHERE p.sleeper_player_id = ANY($1)
+	`, playerIDs)
+	if err != nil {
+		return nil, fmt.Errorf("query players: %w", err)
+	}
+	defer rows.Close()
+
+	found := make(map[string]map[string]any, len(playerIDs))
+	for rows.Next() {
+		var sleeperID, fullName, pos, team, status, injStatus, injBodyPart, injNotes *string
+		var age, yearsExp *int
+		var active bool
+		if err := rows.Scan(&sleeperID, &fullName, &pos, &team, &status,
+			&active, &age, &yearsExp, &injStatus, &injBodyPart, &injNotes); err != nil {
+			continue
+		}
+		if sleeperID == nil {
+			continue
+		}
+		found[*sleeperID] = buildPlayerProfile(*sleeperID, fullName, pos, team, status,
+			active, age, yearsExp, injStatus, injBodyPart, injNotes)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read players: %w", err)
+	}
+
+	result := make([]map[string]any, 0, len(playerIDs))
+	for _, id := range playerIDs {
+		if item, ok := found[id]; ok {
+			result = append(result, item)
+			continue
+		}
+		result = append(result, map[string]any{colPlayerID: id, statusFound: false})
+	}
+	return result, nil
+}
+
 func buildPlayerProfile(
 	playerID string,
 	fullName, pos, team, status *string,
