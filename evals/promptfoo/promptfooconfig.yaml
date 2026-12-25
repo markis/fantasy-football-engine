@@ -1,0 +1,92 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: "fantasy-football-engine MCP End-to-End Evaluation Suite"
+
+prompts:
+  - id: file://prompts/mcp_assistant.json
+    label: mcp-assistant
+
+providers:
+  # 1. Agent Gateway (primary): OpenAI-compatible chat completions + Streamable HTTP MCP
+  - id: "openai:chat:{{ env.AGENT_GATEWAY_MODEL | default('gpt-4o') }}"
+    label: "agentgateway:{{ env.AGENT_GATEWAY_MODEL | default('gpt-4o') }}"
+    config:
+      apiBaseUrl: "{{ env.AGENT_GATEWAY_URL | default('http://127.0.0.1:4000/v1') }}"
+      apiKeyEnvar: AGENT_GATEWAY_API_KEY
+      apiKeyRequired: false
+      useDefaultApiKey: false
+      temperature: 0
+      headers:
+        X-Gateway-Client: promptfoo-ff-eval
+        X-Gateway-Route: "{{ env.AGENT_GATEWAY_ROUTE | default('eval') }}"
+      mcp:
+        enabled: true
+        timeout: 60000
+        exclude_tools:
+          - sleeper_create_transaction
+        servers:
+          - name: ff-engine
+            url: "{{ env.MCP_ENDPOINT | default('https://ff-engine.markis.network/mcp') }}"
+            auth:
+              type: bearer
+              token: "{{ env.MCP_AUTH_TOKEN | default(env.FF_MCP_AUTH_TOKEN) | default('') }}"
+
+  # 2. Direct Google Gemini baseline (optional side-by-side comparison via GEMINI_API_KEY)
+  - id: google:gemini-2.5-pro
+    label: gemini:gemini-2.5-pro
+    config:
+      temperature: 0
+      mcp:
+        enabled: true
+        timeout: 60000
+        exclude_tools:
+          - sleeper_create_transaction
+        servers:
+          - name: ff-engine
+            url: "{{ env.MCP_ENDPOINT | default('https://ff-engine.markis.network/mcp') }}"
+            auth:
+              type: bearer
+              token: "{{ env.MCP_AUTH_TOKEN | default(env.FF_MCP_AUTH_TOKEN) | default('') }}"
+
+  # Optional lighter Gemini baseline: uncomment or filter via --filter-providers
+  # - id: google:gemini-2.5-flash
+  #   label: gemini:gemini-2.5-flash
+  #   config:
+  #     temperature: 0
+  #     mcp:
+  #       enabled: true
+  #       timeout: 60000
+  #       exclude_tools:
+  #         - sleeper_create_transaction
+  #       servers:
+  #         - name: ff-engine
+  #           url: "{{ env.MCP_ENDPOINT | default('https://ff-engine.markis.network/mcp') }}"
+  #           auth:
+  #             type: bearer
+  #             token: "{{ env.MCP_AUTH_TOKEN | default(env.FF_MCP_AUTH_TOKEN) | default('') }}"
+
+# Consistent LLM-as-a-Judge configuration across candidate model runs.
+# Uses providers/judge_provider.mjs rather than the built-in `openai:chat` grading
+# provider: gateway thinking models often leave `message.content` empty (or as the
+# literal "[...]") with the verdict in `message.reasoning`, which makes llm-rubric
+# fail with "Could not extract JSON". The wrapper asks for JSON, falls back to the
+# reasoning field, and hands Promptfoo an already-normalised verdict object.
+defaultTest:
+  options:
+    provider:
+      id: file://providers/judge_provider.mjs
+      label: "judge:{{ env.JUDGE_MODEL | default('agent-default') }}"
+      config:
+        apiBaseUrl: "{{ env.JUDGE_API_BASE_URL | default(env.AGENT_GATEWAY_URL) | default('https://generativelanguage.googleapis.com/v1beta/openai') }}"
+        model: "{{ env.JUDGE_MODEL | default('agent-default') }}"
+        apiKeyEnvar: "{{ env.JUDGE_API_KEY_ENVAR | default('AGENT_GATEWAY_API_KEY') }}"
+        temperature: 0
+        maxTokens: "{{ env.JUDGE_MAX_TOKENS | default('2048') }}"
+        responseFormat: "{{ env.JUDGE_RESPONSE_FORMAT | default('json_object') }}"
+        reasoningEffort: "{{ env.JUDGE_REASONING_EFFORT | default('low') }}"
+
+outputPath: results/latest.json
+
+tests:
+  - file://tests/single_tool.yaml
+  - file://tests/multi_hop.yaml
+  - file://tests/edge_cases.yaml

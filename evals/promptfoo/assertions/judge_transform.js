@@ -1,0 +1,231 @@
+// Assertion-scoped output transform for `type: llm-rubric`.
+// Prepends the actual MCP tool calls and JSON outputs from `context.metadata.toolCalls`
+// so the judge LLM grades Groundedness against real tool payloads while keeping
+// the clean assistant answer untouched in `promptfoo view`.
+//
+// Budgets matter: a 75-call trajectory can carry ~250 KB of tool output, which
+// makes every judge alias return non-JSON (or exhaust its token budget inside
+// `message.reasoning`). So evidence is compacted and hard-capped:
+//   - repeated tools (>= 3 calls) are reduced to identity fields, headline stat
+//     numbers and a compacted `stats` block before truncation (numbers matter:
+//     rubrics ground on PPR points / games / snaps)
+//   - each call is truncated to PF_JUDGE_MAX_PER_CALL_CHARS (default 1500)
+//   - all evidence together is capped at PF_JUDGE_MAX_TOTAL_CHARS (default 18000)
+//
+// Dual-mode compatibility: Promptfoo loads `file://` strings inside external test YAML
+// files as inline function bodies (`new Function('output', 'context', code)`), whereas
+// Node unit tests load this file via CommonJS `require()`.
+
+const DEFAULT_MAX_PER_CALL_CHARS = 1500;
+const DEFAULT_MAX_TOTAL_CHARS = 18000;
+const REPEAT_COMPACTION_THRESHOLD = 3;
+const MAX_ARGS_CHARS = 160;
+const KEY_FIELDS = [
+  'full_name',
+  'player_name',
+  'name',
+  'position',
+  'team',
+  'injury_status',
+  'status',
+  'title',
+  'published_at',
+  'published',
+  'trade_value',
+  'value',
+];
+// Stat fields survive compaction: rubrics ground on numbers (PPR points, games,
+// snaps), so dropping them turns a passing case into a groundedness failure.
+const SCALAR_PRIORITY = [
+  'pts_ppr',
+  'pts_half_ppr',
+  'pts_std',
+  'fantasy_points',
+  'gp',
+  'gms_active',
+  'off_snp',
+  'rec',
+  'rec_tgt',
+  'tgt',
+  'carries',
+  'rush_yd',
+  'rec_yd',
+  'pass_yd',
+  'pass_td',
+  'rush_td',
+  'rec_td',
+  'week',
+  'season',
+];
+const MAX_FIELDS_PER_RECORD = 18;
+
+function envNumber(name, fallback) {
+  const raw = typeof process !== 'undefined' ? process.env?.[name] : undefined;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function truncate(text, maxChars) {
+  if (text.length <= maxChars) {
+    return text;
+  }
+  if (maxChars <= 0) {
+    return '';
+  }
+  const marker = `... [truncated ${text.length - maxChars} chars]`;
+  if (maxChars <= marker.length) {
+    return text.slice(0, maxChars);
+  }
+  const keep = maxChars - marker.length - 1;
+  return `${text.slice(0, keep)}\n${marker}`;
+}
+
+// Keeps the facts a grader actually needs from a record: identity fields, the
+// headline stat numbers, and a compacted `stats` block. Drops the bulk (full
+// stat lines, embedded projections, raw payloads).
+function pickKeyFields(item) {
+  if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+    return typeof item === 'string' ? item.slice(0, 120) : item;
+  }
+  const picked = {};
+  for (const field of KEY_FIELDS) {
+    if (item[field] !== undefined) {
+      picked[field] = item[field];
+    }
+  }
+  // Preferred stat scalars first, then remaining numbers, then nested `stats`.
+  for (const field of SCALAR_PRIORITY) {
+    if (Object.keys(picked).length >= MAX_FIELDS_PER_RECORD) {
+      break;
+    }
+    const value = item[field];
+    if (picked[field] === undefined && (typeof value === 'number' || typeof value === 'boolean')) {
+      picked[field] = value;
+    }
+  }
+  for (const [key, value] of Object.entries(item)) {
+    if (Object.keys(picked).length >= MAX_FIELDS_PER_RECORD) {
+      break;
+    }
+    if (picked[key] === undefined && typeof value === 'number') {
+      picked[key] = value;
+    }
+  }
+  if (item.stats && typeof item.stats === 'object' && !Array.isArray(item.stats)) {
+    const stats = pickStatNumbers(item.stats, 12);
+    if (Object.keys(stats).length > 0) {
+      picked.stats = stats;
+    }
+  }
+  if (Object.keys(picked).length === 0) {
+    for (const [key, value] of Object.entries(item)) {
+      if (Object.keys(picked).length >= 4) {
+        break;
+      }
+      if (value === null || ['string', 'number', 'boolean'].includes(typeof value)) {
+        picked[key] = value;
+      }
+    }
+  }
+  return picked;
+}
+
+function pickStatNumbers(stats, limit) {
+  const picked = {};
+  for (const field of [...SCALAR_PRIORITY, ...Object.keys(stats)]) {
+    if (Object.keys(picked).length >= limit) {
+      break;
+    }
+    const value = stats[field];
+    if (picked[field] === undefined && typeof value === 'number' && Number.isFinite(value)) {
+      picked[field] = value;
+    }
+  }
+  return picked;
+}
+
+function compactJsonOutput(text) {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('[') && !trimmed.startsWith('{')) {
+    return text;
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (Array.isArray(parsed)) {
+      return JSON.stringify(parsed.map((item) => pickKeyFields(item)));
+    }
+    if (parsed && typeof parsed === 'object') {
+      const picked = pickKeyFields(parsed);
+      return JSON.stringify(picked);
+    }
+  } catch {
+    // Not JSON — fall back to the raw text and let truncation handle it.
+  }
+  return text;
+}
+
+function buildStep(call, index, maxPerCall, repeated) {
+  const name = call?.name || call?.function?.name || 'unknown_tool';
+  const rawArgs = call?.input ?? call?.arguments ?? {};
+  const argsJson = truncate(JSON.stringify(rawArgs), MAX_ARGS_CHARS);
+  const status = call?.is_error || call?.isError ? 'ERROR' : 'OK';
+  const rawOutput = typeof call?.output === 'string' ? call.output : JSON.stringify(call?.output ?? '');
+  const body = repeated ? compactJsonOutput(rawOutput) : rawOutput;
+  return {
+    header: `[Step ${index + 1}] ${name}(${argsJson}) [${status}]${repeated ? ' [compacted]' : ''}`,
+    body: truncate(body, maxPerCall),
+  };
+}
+
+function formatOutputForJudge(rawOutput, rawContext) {
+  const maxPerCall = envNumber('PF_JUDGE_MAX_PER_CALL_CHARS', DEFAULT_MAX_PER_CALL_CHARS);
+  const maxTotal = envNumber('PF_JUDGE_MAX_TOTAL_CHARS', DEFAULT_MAX_TOTAL_CHARS);
+
+  const answer = typeof rawOutput === 'string' ? rawOutput : JSON.stringify(rawOutput ?? '');
+  const toolCalls = rawContext?.metadata?.toolCalls;
+  if (!Array.isArray(toolCalls) || toolCalls.length === 0) {
+    return answer;
+  }
+
+  const nameCounts = new Map();
+  for (const call of toolCalls) {
+    const name = call?.name || call?.function?.name || 'unknown_tool';
+    nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
+  }
+
+  const steps = toolCalls.map((call, index) => {
+    const name = call?.name || call?.function?.name || 'unknown_tool';
+    return buildStep(call, index, maxPerCall, (nameCounts.get(name) || 0) >= REPEAT_COMPACTION_THRESHOLD);
+  });
+
+  // Hard total budget: headers and separators are mandatory, so spread what is
+  // left evenly across every call. This keeps late steps (where the
+  // recommendation usually happens) represented instead of dropping them.
+  const headerTotal = steps.reduce((total, step) => total + step.header.length + 2, 0);
+  const perCallBudget = Math.max(
+    Math.min(maxPerCall, Math.floor((maxTotal - headerTotal) / steps.length)),
+    0,
+  );
+  const blocks = steps.map((step) => {
+    const body = truncate(step.body, perCallBudget);
+    return `${step.header}\n${body}`;
+  });
+
+  return [
+    '=== MCP TOOL CALLS & OUTPUTS (GROUND TRUTH EVIDENCE) ===',
+    blocks.join('\n\n'),
+    '=== ASSISTANT FINAL ANSWER (EVALUATE THIS AGAINST EVIDENCE & RUBRIC) ===',
+    answer,
+  ].join('\n\n');
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = formatOutputForJudge;
+  module.exports.DEFAULT_MAX_PER_CALL_CHARS = DEFAULT_MAX_PER_CALL_CHARS;
+  module.exports.DEFAULT_MAX_TOTAL_CHARS = DEFAULT_MAX_TOTAL_CHARS;
+  module.exports.REPEAT_COMPACTION_THRESHOLD = REPEAT_COMPACTION_THRESHOLD;
+} else if (typeof output !== 'undefined') {
+  // Executed inside Promptfoo's inline transform wrapper: (output, context) => { ... }
+  // eslint-disable-next-line no-undef
+  return formatOutputForJudge(output, typeof context !== 'undefined' ? context : undefined);
+}

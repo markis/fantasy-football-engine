@@ -4,6 +4,12 @@
 
 # Eval run artifacts
 /eval/results/
+/.promptfoo/
+/evals/promptfoo/.env
+/evals/promptfoo/.promptfoo/
+/evals/promptfoo/results/
+/evals/promptfoo/node_modules/
+/evals/promptfoo/promptfoo-output*
 
 # Config (contains secrets)
 config.yaml

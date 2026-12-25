@@ -1,0 +1,377 @@
+#!/usr/bin/env node
+// Launcher for Promptfoo MCP evaluations:
+// 1. Loads .env files (repo root + evals/promptfoo/.env) without overwriting exported env vars.
+// 2. Auto-resolves MCP_ENDPOINT (local dev :3102/:3100 -> https://ff-engine.markis.network/mcp).
+// 3. Auto-discovers SLEEPER_USER_ID, active dynasty/Superflex league IDs, and a leaguemate username
+//    from the live MCP server when omitted so private IDs never need to be committed.
+// 4. Selects active providers (--filter-providers) and judge defaults from configured credentials.
+
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const PF_DIR = path.resolve(SCRIPT_DIR, '..');
+const REPO_ROOT = path.resolve(PF_DIR, '..', '..');
+const DEFAULT_REMOTE_MCP = 'https://ff-engine.markis.network/mcp';
+// Pinned to match evals/promptfoo/README.md; override with PF_PROMPTFOO_VERSION.
+const PROMPTFOO_VERSION = process.env.PF_PROMPTFOO_VERSION || '0.128.0';
+
+function loadDotEnvFile(filePath, targetEnv) {
+  if (!fs.existsSync(filePath)) {
+    return;
+  }
+  const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) {
+      continue;
+    }
+    const eqIdx = line.indexOf('=');
+    if (eqIdx <= 0) {
+      continue;
+    }
+    const key = line.slice(0, eqIdx).trim();
+    let val = line.slice(eqIdx + 1).trim();
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    ) {
+      val = val.slice(1, -1);
+    }
+    if (key && targetEnv[key] === undefined) {
+      targetEnv[key] = val;
+    }
+  }
+}
+
+async function isFfEngineHealthOk(baseOrigin) {
+  try {
+    const res = await fetch(`${baseOrigin}/health`, {
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!res.ok) {
+      return false;
+    }
+    const data = await res.json();
+    return data?.service === 'fantasy-football-engine';
+  } catch {
+    return false;
+  }
+}
+
+async function resolveMcpEndpoint(env) {
+  if (env.MCP_ENDPOINT?.trim()) {
+    return env.MCP_ENDPOINT.trim();
+  }
+  for (const port of [3102, 3100]) {
+    const origin = `http://127.0.0.1:${port}`;
+    if (await isFfEngineHealthOk(origin)) {
+      return `${origin}/mcp`;
+    }
+  }
+  return DEFAULT_REMOTE_MCP;
+}
+
+async function mcpRpc(endpoint, authToken, id, method, params = {}) {
+  const headers = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+  if (authToken) {
+    headers.Authorization = `Bearer ${authToken}`;
+  }
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) {
+    throw new Error(`MCP HTTP ${res.status}`);
+  }
+  const payload = await res.json();
+  if (payload.error) {
+    throw new Error(payload.error.message || 'MCP RPC error');
+  }
+  return payload.result;
+}
+
+// Fails fast with something actionable: the old behaviour silently fell back to
+// the public endpoint, which then failed later as a wall of provider errors.
+async function assertMcpReachable(endpoint, authToken) {
+  try {
+    await mcpRpc(endpoint, authToken, 1, 'initialize', {
+      protocolVersion: '2025-03-26',
+      capabilities: {},
+      clientInfo: { name: 'promptfoo-ff-preflight', version: '1.0.0' },
+    });
+    const list = await mcpRpc(endpoint, authToken, 2, 'tools/list', {});
+    const count = Array.isArray(list?.tools) ? list.tools.length : 0;
+    if (count === 0) {
+      throw new Error('server exposed no tools');
+    }
+    return count;
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    console.error(
+      [
+        `[eval-pf] MCP endpoint is not reachable: ${endpoint}`,
+        `          ${detail}`,
+        '',
+        'Nothing was run. Pick one:',
+        '  1. In-cluster engine (no ingress required) — forward the service, then point at localhost:',
+        '       kubectl -n fantasy-football port-forward svc/fantasy-football-engine 3100:3100 &',
+        '       export MCP_ENDPOINT=http://127.0.0.1:3100/mcp',
+        '  2. Public endpoint, if this host can actually reach it:',
+        `       export MCP_ENDPOINT=${DEFAULT_REMOTE_MCP}`,
+        '',
+        'If the server enables mcpAuthToken, also set MCP_AUTH_TOKEN (or FF_MCP_AUTH_TOKEN).',
+      ].join('\n'),
+    );
+    process.exit(1);
+  }
+}
+
+async function callMcpToolJson(endpoint, authToken, id, name, args = {}) {
+  const result = await mcpRpc(endpoint, authToken, id, 'tools/call', {
+    name,
+    arguments: args,
+  });
+  if (result?.isError) {
+    return null;
+  }
+  const text = result?.content?.[0]?.text;
+  if (typeof text !== 'string' || !text.trim()) {
+    return null;
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+function isSuperflexPositions(positions) {
+  if (!Array.isArray(positions)) {
+    return false;
+  }
+  let qbSlots = 0;
+  for (const pos of positions) {
+    const upper = String(pos || '').toUpperCase();
+    if (upper === 'QB' || upper === 'SUPER_FLEX') {
+      qbSlots += 1;
+    }
+  }
+  return qbSlots >= 2;
+}
+
+function userOwnsActiveRoster(rosters, userId) {
+  if (!Array.isArray(rosters)) {
+    return false;
+  }
+  return rosters.some((roster) => {
+    const isOwner =
+      String(roster?.owner_id || '') === userId ||
+      (Array.isArray(roster?.co_owners) &&
+        roster.co_owners.some((co) => String(co || '').trim() === userId));
+    return isOwner && Array.isArray(roster?.players) && roster.players.length > 0;
+  });
+}
+
+async function discoverMcpContext(endpoint, env) {
+  const authToken = (env.MCP_AUTH_TOKEN || env.FF_MCP_AUTH_TOKEN || '').trim();
+  let rpcId = 1;
+  try {
+    await mcpRpc(endpoint, authToken, rpcId++, 'initialize', {
+      protocolVersion: '2025-03-26',
+      capabilities: {},
+      clientInfo: { name: 'promptfoo-ff-discovery', version: '1.0.0' },
+    });
+    const listRes = await mcpRpc(endpoint, authToken, rpcId++, 'tools/list', {});
+    const tools = Array.isArray(listRes?.tools) ? listRes.tools : [];
+
+    if (!env.SLEEPER_USER_ID) {
+      const evalRosterTool = tools.find((t) => t.name === 'evaluate_roster');
+      const defaultUid = evalRosterTool?.inputSchema?.properties?.user_id?.default;
+      if (defaultUid) {
+        env.SLEEPER_USER_ID = String(defaultUid).trim();
+      }
+    }
+
+    if (!env.SLEEPER_USER_ID) {
+      return;
+    }
+
+    const needLeagues =
+      !env.EVAL_LEAGUE_ID || !env.EVAL_SUPERFLEX_LEAGUE_ID || !env.EVAL_LEAGUEMATE_USERNAME;
+    if (!needLeagues) {
+      return;
+    }
+
+    const leagues = await callMcpToolJson(endpoint, authToken, rpcId++, 'get_user_leagues', {
+      user_id: env.SLEEPER_USER_ID,
+    });
+    if (!Array.isArray(leagues) || leagues.length === 0) {
+      return;
+    }
+
+    // Prefer dynasty (settings.type === 2) leagues where the user has non-empty roster players.
+    const sorted = [...leagues].sort((a, b) => {
+      const aDynasty = Number(a?.settings?.type) === 2 ? 1 : 0;
+      const bDynasty = Number(b?.settings?.type) === 2 ? 1 : 0;
+      return bDynasty - aDynasty;
+    });
+
+    for (const lg of sorted) {
+      const lid = String(lg?.league_id || '');
+      if (!lid) {
+        continue;
+      }
+      const sf = isSuperflexPositions(lg?.roster_positions);
+      if (env.EVAL_LEAGUE_ID && (!sf || env.EVAL_SUPERFLEX_LEAGUE_ID)) {
+        continue;
+      }
+      const rosters = await callMcpToolJson(endpoint, authToken, rpcId++, 'get_league_rosters', {
+        league_id: lid,
+      });
+      if (!userOwnsActiveRoster(rosters, env.SLEEPER_USER_ID)) {
+        continue;
+      }
+      if (!env.EVAL_LEAGUE_ID) {
+        env.EVAL_LEAGUE_ID = lid;
+        env.EVAL_LEAGUE_NAME = String(lg?.name || '');
+      }
+      if (sf && !env.EVAL_SUPERFLEX_LEAGUE_ID) {
+        env.EVAL_SUPERFLEX_LEAGUE_ID = lid;
+        env.EVAL_SUPERFLEX_LEAGUE_NAME = String(lg?.name || '');
+      }
+      if (env.EVAL_LEAGUE_ID && env.EVAL_SUPERFLEX_LEAGUE_ID) {
+        break;
+      }
+    }
+
+    if (!env.EVAL_SUPERFLEX_LEAGUE_ID && env.EVAL_LEAGUE_ID) {
+      env.EVAL_SUPERFLEX_LEAGUE_ID = env.EVAL_LEAGUE_ID;
+      env.EVAL_SUPERFLEX_LEAGUE_NAME = env.EVAL_LEAGUE_NAME || '';
+    }
+
+    if (!env.EVAL_LEAGUEMATE_USERNAME && env.EVAL_LEAGUE_ID) {
+      const users = await callMcpToolJson(endpoint, authToken, rpcId++, 'get_league_users', {
+        league_id: env.EVAL_LEAGUE_ID,
+      });
+      if (Array.isArray(users)) {
+        const mate = users.find(
+          (u) =>
+            u?.user_id &&
+            String(u.user_id) !== env.SLEEPER_USER_ID &&
+            (u.username || u.display_name),
+        );
+        if (mate) {
+          env.EVAL_LEAGUEMATE_USERNAME = String(mate.username || mate.display_name);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn(
+      `[eval-pf] Warning: live MCP context discovery skipped (${err instanceof Error ? err.message : String(err)})`,
+    );
+  }
+}
+
+async function main() {
+  const rawArgs = process.argv.slice(2);
+  const isSmoke = rawArgs.includes('--smoke');
+  const forwardedArgs = rawArgs.filter((arg) => arg !== '--smoke');
+
+  const env = { ...process.env };
+  loadDotEnvFile(path.join(PF_DIR, '.env'), env);
+  loadDotEnvFile(path.join(REPO_ROOT, '.env'), env);
+
+  env.MCP_ENDPOINT = await resolveMcpEndpoint(env);
+
+  const hasGateway = Boolean(env.AGENT_GATEWAY_URL?.trim());
+  const hasGemini = Boolean(env.GEMINI_API_KEY?.trim() || env.GOOGLE_API_KEY?.trim());
+
+  if (!hasGateway && !hasGemini) {
+    console.error(
+      [
+        '[eval-pf] Missing LLM provider credentials.',
+        'Set at least one of the following (in environment or evals/promptfoo/.env):',
+        '  1. Agent Gateway: AGENT_GATEWAY_URL=https://... and AGENT_GATEWAY_MODEL=<model>',
+        '  2. Direct Gemini: GEMINI_API_KEY=...',
+        '  (Set BOTH to compare Agent Gateway and Gemini side-by-side in `make eval-pf-view`.)',
+      ].join('\n'),
+    );
+    process.exit(1);
+  }
+
+  // Configure consistent judge defaults. The judge must be an alias that
+  // actually exists on the configured endpoint — the old `gpt-4o` default is
+  // not served by the Agent Gateway, so default to the candidate model instead.
+  env.JUDGE_MAX_TOKENS = env.JUDGE_MAX_TOKENS || '2048';
+  env.JUDGE_RESPONSE_FORMAT = env.JUDGE_RESPONSE_FORMAT || 'json_object';
+  env.JUDGE_REASONING_EFFORT = env.JUDGE_REASONING_EFFORT || 'low';
+  if (!env.JUDGE_API_BASE_URL) {
+    if (hasGateway) {
+      env.JUDGE_API_BASE_URL = env.AGENT_GATEWAY_URL;
+      env.JUDGE_API_KEY_ENVAR = env.JUDGE_API_KEY_ENVAR || 'AGENT_GATEWAY_API_KEY';
+      env.JUDGE_MODEL = env.JUDGE_MODEL || env.AGENT_GATEWAY_MODEL || 'agent-default';
+    } else {
+      env.JUDGE_API_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai';
+      env.JUDGE_API_KEY_ENVAR = env.GEMINI_API_KEY ? 'GEMINI_API_KEY' : 'GOOGLE_API_KEY';
+      env.JUDGE_MODEL = env.JUDGE_MODEL || 'gemini-2.5-flash';
+    }
+  }
+  env.JUDGE_MODEL =
+    env.JUDGE_MODEL || (hasGateway ? env.AGENT_GATEWAY_MODEL || 'agent-default' : 'gemini-2.5-flash');
+
+  const toolCount = await assertMcpReachable(
+    env.MCP_ENDPOINT,
+    (env.MCP_AUTH_TOKEN || env.FF_MCP_AUTH_TOKEN || '').trim(),
+  );
+  console.log(`[eval-pf] MCP preflight ok (${toolCount} tools)`);
+
+  await discoverMcpContext(env.MCP_ENDPOINT, env);
+
+  const useMultiTurn = (env.PF_MULTI_TURN ?? '1') !== '0';
+  const configFile = useMultiTurn ? 'promptfooconfig.agent.yaml' : 'promptfooconfig.yaml';
+
+  let providerFilter = env.PF_FILTER_PROVIDERS?.trim() || '';
+  if (!providerFilter && !(hasGateway && hasGemini)) {
+    providerFilter = hasGateway ? '^agentgateway:' : '^gemini:';
+  }
+
+  const pfArgs = ['--yes', `promptfoo@${PROMPTFOO_VERSION}`, 'eval', '-c', configFile];
+  if (isSmoke) {
+    pfArgs.push('--filter-metadata', 'smoke=true');
+  }
+  if (
+    providerFilter &&
+    !forwardedArgs.includes('--filter-providers') &&
+    !forwardedArgs.includes('--filter-targets')
+  ) {
+    pfArgs.push('--filter-providers', providerFilter);
+  }
+  pfArgs.push(...forwardedArgs);
+
+  console.log(
+    `[eval-pf] Endpoint=${env.MCP_ENDPOINT} | Config=${configFile} | Judge=${env.JUDGE_MODEL} (max_tokens=${env.JUDGE_MAX_TOKENS}) | Filter=${providerFilter || 'all (side-by-side)'} | Smoke=${isSmoke}`,
+  );
+
+  const child = spawn('npx', pfArgs, {
+    cwd: PF_DIR,
+    env,
+    stdio: 'inherit',
+  });
+  child.on('exit', (code, signal) => {
+    if (signal) {
+      process.kill(process.pid, signal);
+      return;
+    }
+    process.exit(code ?? 1);
+  });
+}
+
+await main();
