@@ -382,6 +382,26 @@ test('formatOutputForJudge enforces the hard total evidence budget on a 75-call 
   assert.match(answer, /Final recommendation: add Player 3\./);
 });
 
+test('formatOutputForJudge keeps some output of every call in a 160-call trace', () => {
+  const toolCalls = Array.from({ length: 160 }, (_, i) => ({
+    name: 'sleeper_player_stats',
+    input: { player_id: String(4000 + i), season: '2026', week: 16, season_type: 'regular', category: 'stat' },
+    output: JSON.stringify([{ name: `Player Number${i}x`, position: 'WR', team: 'SF', stats: { pts_ppr: i } }]),
+  }));
+  const formatted = formatOutputForJudge('Answer.', { metadata: { toolCalls } });
+  for (let i = 0; i < toolCalls.length; i += 1) {
+    assert.ok(formatted.includes(`Player Number${i}x`), `the output of call ${i + 1} is missing`);
+  }
+
+  process.env.PF_JUDGE_MAX_TOTAL_CHARS = '18000';
+  try {
+    const capped = formatOutputForJudge('Answer.', { metadata: { toolCalls } });
+    assert.ok(capped.length < formatted.length, 'a cap that the user sets does not grow');
+  } finally {
+    delete process.env.PF_JUDGE_MAX_TOTAL_CHARS;
+  }
+});
+
 test('formatOutputForJudge shows every player of one bulk lookup', () => {
   const profiles = Array.from({ length: 32 }, (_, i) => ({
     player_id: String(4000 + i),

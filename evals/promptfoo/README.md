@@ -122,7 +122,7 @@ Notes for gateway-only runs:
 | `JUDGE_RESPONSE_FORMAT` | `json_object` | `response_format.type` for the judge; set `none` for endpoints without JSON mode |
 | `JUDGE_REASONING_EFFORT` | `low` | `reasoning_effort` for the judge; keeps thinking from consuming the token budget |
 | `PF_JUDGE_MAX_PER_CALL_CHARS` | `1500` | Per-tool-call evidence truncation fed to the judge; a call that returned a list gets five times as much |
-| `PF_JUDGE_MAX_TOTAL_CHARS` | `18000` | Hard cap on total evidence across all tool calls in a trajectory |
+| `PF_JUDGE_MAX_TOTAL_CHARS` | `18000` | Cap on total evidence across all tool calls in a trajectory. Unset, it grows past `18000` for runs of roughly 80 calls or more, so that each still shows some output; a value you set is a hard cap |
 | `SLEEPER_USER_ID` | Auto-discovered from `evaluate_roster` schema default | Sleeper owner `user_id` |
 | `EVAL_LEAGUE_ID` | Auto-discovered active dynasty league | League ID for roster/contention/fallback cases |
 | `EVAL_SUPERFLEX_LEAGUE_ID` | Auto-discovered active Superflex dynasty league | Superflex league ID for waiver & QB depth cases |

@@ -153,7 +153,7 @@ test('resolveMaxTurns: config wins over env, and a bad value falls back to 10', 
     assert.equal(resolveMaxTurns(''), 6, 'a blank config value leaves the env in charge');
     assert.equal(resolveMaxTurns(4), 4, 'an explicit config value still wins');
 
-    for (const bad of ['', '  ', 'many', '0', '-3']) {
+    for (const bad of ['', '  ', 'many', '0', '0.5', '-3']) {
       process.env.PF_MAX_TURNS = bad;
       assert.equal(resolveMaxTurns(undefined), 10, `PF_MAX_TURNS=${JSON.stringify(bad)} is ignored`);
     }

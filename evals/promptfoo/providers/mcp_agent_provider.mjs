@@ -11,7 +11,7 @@ const VERSION_SEGMENT_RE = /\/v\d+(?:(?:alpha|beta)\d*)?(?:\/|$)/;
 const DEFAULT_MAX_TURNS = 10;
 
 // resolveMaxTurns reads the turn cap: the provider config wins, then
-// PF_MAX_TURNS, then the default. A blank or non-positive value is ignored.
+// PF_MAX_TURNS, then the default. A blank value or one below 1 is ignored.
 export function resolveMaxTurns(configValue) {
   const raw = [configValue, process.env.PF_MAX_TURNS].find(
     (value) => value !== undefined && value !== null && String(value).trim() !== "",
@@ -19,8 +19,8 @@ export function resolveMaxTurns(configValue) {
   if (raw === undefined) {
     return DEFAULT_MAX_TURNS;
   }
-  const turns = Number(raw);
-  return Number.isFinite(turns) && turns > 0 ? Math.floor(turns) : DEFAULT_MAX_TURNS;
+  const turns = Math.floor(Number(raw));
+  return Number.isFinite(turns) && turns >= 1 ? turns : DEFAULT_MAX_TURNS;
 }
 const DEFAULT_TIMEOUT_MS = 90000;
 
