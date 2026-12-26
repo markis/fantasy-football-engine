@@ -568,7 +568,8 @@ func (f *RSSFetcher) upsertNewsItem(
 	}
 	if existingID != nil {
 		changed, uerr := f.updateExistingItem(ctx, existingID, &n.link, &n.cURL, util.NilIfEmpty(&n.cURLHash),
-			&n.title, &n.author, n.published, n.publishedInferred, &n.contentHTML, &n.contentText, &n.summaryShort, &n.cHash, &n.simhash, rawDocID, n.bodyStatus)
+			&n.title, &n.author, n.published, n.publishedInferred, &n.contentHTML, &n.contentText,
+			&n.summaryShort, &n.cHash, &n.simhash, rawDocID, n.bodyStatus)
 		// Evergreen items must stay retired even on re-ingest (a fresh pubDate
 		// update would otherwise leave a previously-de-flagged row flagged again
 		// if it was ever re-enriched). Force de-flag.

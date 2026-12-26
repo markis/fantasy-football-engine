@@ -54,19 +54,7 @@ func TestEvaluateLeaguePricesEveryTeamInOneQuery(t *testing.T) {
 	if len(teams) != 3 {
 		t.Fatalf("got %d teams, want every roster in the league", len(teams))
 	}
-	if teams[0]["total_value"] != 10500 || teams[0]["player_count"] != 2 {
-		t.Errorf("team 1 = %v, want both players priced", teams[0])
-	}
-	if _, ok := teams[0]["roster"]; ok {
-		t.Errorf("team 1 = %v, want a summary without the full roster", teams[0])
-	}
-	top, _ := teams[0]["top_players"].([]map[string]any)
-	if len(top) != 2 || top[0]["full_name"] != "Josh Allen" || top[1]["full_name"] != "Bijan Robinson" {
-		t.Errorf("top players = %v, want both priced players by value", top)
-	}
-	if _, ok := top[0]["age"]; ok {
-		t.Errorf("top player = %v, want no per-player age noise", top[0])
-	}
+	assertPricedSummary(t, teams[0], 10500, 2)
 	if teams[1]["total_value"] != 800 || teams[1]["roster_id"] != sleeper.FlexInt(2) {
 		t.Errorf("team 2 = %v, want its id and value", teams[1])
 	}
@@ -80,6 +68,27 @@ func TestEvaluateLeaguePricesEveryTeamInOneQuery(t *testing.T) {
 	}
 	if args := statements[0].args; !slices.Equal(args, []string{"FantasyCalc", "1", "{4046,8136,9999}"}) {
 		t.Errorf("player IDs = %q, want every rostered player in one ANY() lookup", args)
+	}
+}
+
+// assertPricedSummary checks a team's totals and its compact top-player list.
+func assertPricedSummary(t *testing.T, team map[string]any, total, count int) {
+	t.Helper()
+	if team["total_value"] != total || team["player_count"] != count {
+		t.Errorf("team = %v, want total %d over %d players", team, total, count)
+	}
+	if _, ok := team["roster"]; ok {
+		t.Errorf("team = %v, want a summary without the full roster", team)
+	}
+	top, _ := team["top_players"].([]map[string]any)
+	if len(top) != count {
+		t.Fatalf("top players = %v, want %d of them", top, count)
+	}
+	if count == 2 && (top[0]["full_name"] != "Josh Allen" || top[1]["full_name"] != "Bijan Robinson") {
+		t.Errorf("top players = %v, want both priced players by value", top)
+	}
+	if _, ok := top[0]["age"]; ok {
+		t.Errorf("top player = %v, want no per-player age noise", top[0])
 	}
 }
 
@@ -164,7 +173,9 @@ func TestEvaluateLeagueOfCoManagerAndBlankUser(t *testing.T) {
 		{"roster_id":2,"owner_id":"partner","co_owners":["me"],"players":["2"]}]`
 	db := newStagedDB(t, rosters, stagedReply{"player_ranking r", fakeResult{}})
 
-	teams, err := db.svc.EvaluateLeague(t.Context(), "lg", LeagueEvaluationOptions{UserIDs: []string{"me", "", "partner"}, Superflex: new(false)})
+	teams, err := db.svc.EvaluateLeague(t.Context(), "lg", LeagueEvaluationOptions{
+		UserIDs: []string{"me", "", "partner"}, Superflex: new(false),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +194,9 @@ func TestEvaluateLeagueOfCoManagerAndBlankUser(t *testing.T) {
 
 func TestEvaluateLeagueRejectsTooManyUsers(t *testing.T) {
 	service, wire := newLeagueEvaluationService(t)
-	_, err := service.EvaluateLeague(context.Background(), "L1", LeagueEvaluationOptions{UserIDs: make([]string, maxLeagueUsers+1), Superflex: new(false)})
+	_, err := service.EvaluateLeague(context.Background(), "L1", LeagueEvaluationOptions{
+		UserIDs: make([]string, maxLeagueUsers+1), Superflex: new(false),
+	})
 	if !errors.Is(err, errTooManyUserIDs) {
 		t.Errorf("err = %v, want errTooManyUserIDs", err)
 	}

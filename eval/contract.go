@@ -968,7 +968,7 @@ func parseListOutput(raw string, dst *[]map[string]any) error {
 		Items []map[string]any `json:"items"`
 	}
 	if err := json.Unmarshal([]byte(raw), &envelope); err != nil {
-		return err
+		return fmt.Errorf("decode list output: %w", err)
 	}
 	*dst = envelope.Items
 	return nil

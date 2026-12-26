@@ -84,7 +84,7 @@ func (s *Server) registerPlayerTools() {
 			schemaProperties: map[string]any{
 				paramPosition:  map[string]any{schemaType: schemaTypeString, schemaDescription: descPosition},
 				"limit":        map[string]any{schemaType: schemaTypeInteger, schemaDefault: 15, schemaDescription: "Rows per page, at most 500"},
-				"offset":       map[string]any{schemaType: schemaTypeInteger, schemaDefault: 0, schemaDescription: "Rows to skip before this page"},
+				paramOffset:    map[string]any{schemaType: schemaTypeInteger, schemaDefault: 0, schemaDescription: "Rows to skip before this page"},
 				"source":       map[string]any{schemaType: schemaTypeString},
 				"market":       map[string]any{schemaType: schemaTypeInteger},
 				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDefault: false},
@@ -112,7 +112,7 @@ func (s *Server) registerPlayerTools() {
 			schemaProperties: map[string]any{
 				"trend_type": map[string]any{schemaType: schemaTypeString, schemaDefault: "add"},
 				paramLimit:   map[string]any{schemaType: schemaTypeInteger, schemaDefault: 25},
-				"offset":     map[string]any{schemaType: schemaTypeInteger, schemaDefault: 0},
+				paramOffset:  map[string]any{schemaType: schemaTypeInteger, schemaDefault: 0},
 			},
 		},
 		Annotations: map[string]any{readOnlyHint: true},
@@ -135,7 +135,7 @@ func (s *Server) registerPlayerTools() {
 				paramLeagueID:  map[string]any{schemaType: schemaTypeString},
 				paramPosition:  map[string]any{schemaType: schemaTypeString, schemaDescription: descPosition},
 				paramLimit:     map[string]any{schemaType: schemaTypeInteger, schemaDefault: 15},
-				"offset":       map[string]any{schemaType: schemaTypeInteger, schemaDefault: 0},
+				paramOffset:    map[string]any{schemaType: schemaTypeInteger, schemaDefault: 0},
 				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDescription: descLeagueSuperflex},
 			},
 			schemaRequired: []string{paramLeagueID},

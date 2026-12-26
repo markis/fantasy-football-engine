@@ -8,6 +8,8 @@ const require = createRequire(import.meta.url);
 const {
   assertMcpCase,
   checkDomainRegression,
+  checkGrounding,
+  checkLatencyBudget,
   checkOutputAnchors,
 } = require('./mcp_assertions.js');
 const formatOutputForJudge = require('./judge_transform.js');
@@ -171,6 +173,7 @@ test('allow_tool_errors covers the errors of the tool, not a call that the serve
   const run = (is_rpc_error) =>
     assertMcpCase('User 999999999999999999 has no roster in this league.', {
       config: { must_call: ['evaluate_roster'], allow_tool_errors: ['evaluate_roster'] },
+      vars: { query: 'Is user 999999999999999999 in this league?' },
       providerResponse: {
         metadata: {
           toolCalls: [{ name: 'evaluate_roster', input: {}, output: 'error', is_error: true, is_rpc_error }],
@@ -261,6 +264,69 @@ test('checkOutputAnchors lets an answer name the team rows it left out', () => {
   ]) {
     assert.equal(checkOutputAnchors(leak, {}).pass, false, leak);
   }
+});
+
+test('checkLatencyBudget honours the per-alias budget overrides', () => {
+  const context = { providerResponse: { latencyMs: 20000 } };
+  const restore = (name, value) => {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  };
+  const beforeMs = process.env.PF_MULTI_HOP_BUDGET_MS;
+  const beforeMult = process.env.PF_LATENCY_MULTIPLIER;
+  try {
+    process.env.PF_MULTI_HOP_BUDGET_MS = '25000';
+    delete process.env.PF_LATENCY_MULTIPLIER;
+    assert.equal(checkLatencyBudget(context, { category: 'multi_hop' }).pass, true);
+    process.env.PF_MULTI_HOP_BUDGET_MS = '18000';
+    assert.equal(checkLatencyBudget(context, { category: 'multi_hop' }).pass, false);
+    process.env.PF_LATENCY_MULTIPLIER = '1.5';
+    assert.equal(checkLatencyBudget(context, { category: 'multi_hop' }).pass, true);
+  } finally {
+    restore('PF_MULTI_HOP_BUDGET_MS', beforeMs);
+    restore('PF_LATENCY_MULTIPLIER', beforeMult);
+  }
+});
+
+test('checkGrounding fails records and ids no tool returned', () => {
+  const trace = {
+    exposed: true,
+    calls: [
+      {
+        name: 'manager_profile',
+        output: '{"leagues":[{"name":"Backyard Brawl","wins":7,"losses":21}]}',
+      },
+    ],
+  };
+
+  // The record is present as a wins/losses pair, so the model may state it.
+  assert.equal(
+    checkGrounding('nicckk is 7-21 in Backyard Brawl.', {}, trace, {}).pass,
+    true,
+  );
+
+  // 26-2 appears nowhere: neither a record string nor a wins/losses pair.
+  const invented = checkGrounding('jeffmcdougal is 26-2 aggregate.', {}, trace, {});
+  assert.equal(invented.pass, false);
+  assert.match(invented.reason, /26-2/);
+
+  const unknownId = checkGrounding('League 1312178509908545536 is a rebuild.', {}, trace, {});
+  assert.equal(unknownId.pass, false);
+  assert.match(unknownId.reason, /1312178509908545536/);
+
+  // An id from the question is not invented.
+  assert.equal(
+    checkGrounding('League 1312178509908545536 has no roster.', {}, trace, {
+      vars: { query: 'Check league 1312178509908545536' },
+    }).pass,
+    true,
+  );
+
+  // The check can be turned off for a case where the answer must compute.
+  assert.equal(
+    checkGrounding('jeffmcdougal is 26-2 aggregate.', { grounding: false }, trace, {}).pass,
+    true,
+  );
 });
 
 test('checkDomainRegression catches silent 0-value draft pick verdict', () => {

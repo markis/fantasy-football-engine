@@ -27,6 +27,7 @@ const (
 	colPlayerID       = "player_id"
 	colFullName       = "full_name"
 	colName           = "name"
+	colTradeValue     = "trade_value"
 	colPosition       = "position"
 	colTeam           = "team"
 	colLeagueID       = "league_id"
@@ -732,7 +733,7 @@ func (s *Service) GetRankings(
 			colTeam:     util.StrOrEmpty(team),
 		}
 		if tradeValue != nil {
-			item["trade_value"] = *tradeValue
+			item[colTradeValue] = *tradeValue
 		}
 		if overallRank != nil {
 			item["overall_rank"] = *overallRank
@@ -963,8 +964,8 @@ func (s *Service) GetFreeAgents(
 
 	countSQL, countParams := buildFreeAgentsCountQuery(ownedIDs, position)
 	var total int
-	if err := s.pool.QueryRow(ctx, countSQL, countParams...).Scan(&total); err != nil {
-		return nil, fmt.Errorf("count free agents: %w", err)
+	if countErr := s.pool.QueryRow(ctx, countSQL, countParams...).Scan(&total); countErr != nil {
+		return nil, fmt.Errorf("count free agents: %w", countErr)
 	}
 
 	sql, params := buildFreeAgentsQuery(ownedIDs, position, limit, offset, useSF)
@@ -989,7 +990,7 @@ func (s *Service) GetFreeAgents(
 			colTeam:     util.StrOrEmpty(team),
 		}
 		if tradeValue != nil {
-			item["trade_value"] = *tradeValue
+			item[colTradeValue] = *tradeValue
 		}
 		result = append(result, item)
 	}
@@ -1060,8 +1061,8 @@ func (s *Service) EvaluateTrade(
 			}
 			items = append(items, map[string]any{
 				colPlayerID:   sleeperID,
-				"full_name":   util.StrOrEmpty(fullName),
-				"trade_value": val,
+				colFullName:   util.StrOrEmpty(fullName),
+				colTradeValue: val,
 				statusFound:   true,
 			})
 		}
@@ -1255,9 +1256,24 @@ func (s *Service) EvaluateLeague(
 
 	// Keep the requested order, so a caller that asked for three managers gets
 	// three items in that order, missing roster and all.
-	plan := make([]*sleeper.Roster, 0, len(opts.UserIDs))
-	found := make([]sleeper.Roster, 0, len(opts.UserIDs))
-	for _, uid := range opts.UserIDs {
+	items, err := s.evaluateLeagueForUsers(ctx, leagueID, rosters, opts.UserIDs, opts.Superflex)
+	if err != nil {
+		return nil, err
+	}
+	return summarize(items), nil
+}
+
+// evaluateLeagueForUsers prices the rosters of the named users, in that order.
+func (s *Service) evaluateLeagueForUsers(
+	ctx context.Context,
+	leagueID string,
+	rosters []sleeper.Roster,
+	userIDs []string,
+	superflex *bool,
+) ([]map[string]any, error) {
+	plan := make([]*sleeper.Roster, 0, len(userIDs))
+	found := make([]sleeper.Roster, 0, len(userIDs))
+	for _, uid := range userIDs {
 		r := findRoster(rosters, uid)
 		plan = append(plan, r)
 		if r != nil {
@@ -1265,7 +1281,7 @@ func (s *Service) EvaluateLeague(
 		}
 	}
 
-	items, err := s.rosterEvaluation(ctx, leagueID, found, opts.Superflex)
+	items, err := s.rosterEvaluation(ctx, leagueID, found, superflex)
 	if err != nil {
 		return nil, err
 	}
@@ -1274,15 +1290,15 @@ func (s *Service) EvaluateLeague(
 	next := 0
 	for i, r := range plan {
 		if r == nil {
-			result = append(result, map[string]any{colUserID: opts.UserIDs[i], statusFound: false})
+			result = append(result, map[string]any{colUserID: userIDs[i], statusFound: false})
 			continue
 		}
 		items[next]["roster_id"] = r.RosterID
-		items[next][colUserID] = opts.UserIDs[i]
+		items[next][colUserID] = userIDs[i]
 		result = append(result, items[next])
 		next++
 	}
-	return summarize(result), nil
+	return result, nil
 }
 
 // selectRoster returns the rosters with the given roster id, or all of them
@@ -1305,7 +1321,10 @@ func summarizeRoster(item map[string]any, includePlayers bool, topPlayers int) m
 	if includePlayers || item[statusFound] == false {
 		return item
 	}
-	players, _ := item["roster"].([]map[string]any)
+	players, ok := item["roster"].([]map[string]any)
+	if !ok {
+		players = nil
+	}
 	delete(item, "roster")
 	item["top_players"] = topRosterPlayers(players, topPlayers)
 	return item
@@ -1319,17 +1338,16 @@ func topRosterPlayers(players []map[string]any, n int) []map[string]any {
 		if p[statusFound] == false {
 			continue
 		}
-		value, _ := p["trade_value"].(int)
+		value := intField(p, colTradeValue)
 		ranked = append(ranked, map[string]any{
 			colPlayerID:   p[colPlayerID],
-			"full_name":   p["full_name"],
+			colFullName:   p[colFullName],
 			colPosition:   p[colPosition],
-			"trade_value": value,
+			colTradeValue: value,
 		})
 	}
 	slices.SortStableFunc(ranked, func(a, b map[string]any) int {
-		av, bv := a["trade_value"].(int), b["trade_value"].(int)
-		return cmp.Compare(bv, av)
+		return cmp.Compare(intField(b, colTradeValue), intField(a, colTradeValue))
 	})
 	return ranked[:min(n, len(ranked))]
 }
@@ -1360,10 +1378,10 @@ func rosterPlayerItem(sid string, r rosterRow) (int, map[string]any) {
 	}
 	item := map[string]any{
 		colPlayerID:   sid,
-		"full_name":   util.StrOrEmpty(r.fullName),
+		colFullName:   util.StrOrEmpty(r.fullName),
 		colPosition:   util.StrOrEmpty(r.pos),
 		colTeam:       util.StrOrEmpty(r.team),
-		"trade_value": val,
+		colTradeValue: val,
 	}
 	if r.age != nil {
 		item["age"] = *r.age
@@ -1393,7 +1411,12 @@ func (s *Service) GetLeagueRostersFor(ctx context.Context, leagueID string, rost
 // found=false for an ID the player table does not know. A player without a
 // ranking has no trade_value, so that nobody takes it for a worthless one. A nil
 // superflex is looked up, see leagueSuperflex.
-func (s *Service) GetLeagueRostersWithPlayers(ctx context.Context, leagueID string, rosterID int, superflex *bool) ([]map[string]any, error) {
+func (s *Service) GetLeagueRostersWithPlayers(
+	ctx context.Context,
+	leagueID string,
+	rosterID int,
+	superflex *bool,
+) ([]map[string]any, error) {
 	rosters, err := s.sleeper.GetLeagueRosters(ctx, leagueID)
 	if err != nil {
 		return nil, err
@@ -1435,7 +1458,7 @@ func (s *Service) GetLeagueRostersWithPlayers(ctx context.Context, leagueID stri
 			}
 			_, item := rosterPlayerItem(sid, row)
 			if row.tradeValue == nil {
-				delete(item, "trade_value")
+				delete(item, colTradeValue)
 			}
 			details = append(details, item)
 		}
@@ -1550,6 +1573,16 @@ func rankingColumns(source string, superflex bool) (string, string, string) {
 	oCol = "r.sf_overall_rank"
 	pCol = "r.sf_position_rank"
 	return vCol, oCol, pCol
+}
+
+// intField returns the int a tool result map holds under key, or 0 when it holds
+// something else or nothing at all.
+func intField(m map[string]any, key string) int {
+	n, ok := m[key].(int)
+	if !ok {
+		return 0
+	}
+	return n
 }
 
 // strField returns the string a tool result map holds under key, or "" when it

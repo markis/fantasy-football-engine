@@ -64,7 +64,8 @@ func TestGetPlayerNewsGroupsItemsPerPlayer(t *testing.T) {
 }
 
 func TestGetPlayerNewsRejectsMoreThanTheLimit(t *testing.T) {
-	if _, err := New(nil, nil, nil).GetPlayerNews(t.Context(), make([]string, maxNewsPlayers+1), 0, 0, false); !errors.Is(err, errTooManyPlayerIDs) {
+	if _, err := New(nil, nil, nil).GetPlayerNews(
+		t.Context(), make([]string, maxNewsPlayers+1), 0, 0, false); !errors.Is(err, errTooManyPlayerIDs) {
 		t.Errorf("err = %v, want errTooManyPlayerIDs", err)
 	}
 }

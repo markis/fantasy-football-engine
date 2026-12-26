@@ -344,13 +344,20 @@ function checkExpectedArgs(trace, config) {
   return { pass: true, score: 1, reason: 'Expected tool arguments matched' };
 }
 
+// budgetFromEnv lets a slow alias or a measured p95 replace a shipped budget
+// without editing every test. The latency multiplier still applies on top.
+function budgetFromEnv(name, fallback) {
+  const parsed = Number(process.env?.[name]);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
 function checkLatencyBudget(context, config) {
   const latencyMs = context?.providerResponse?.latencyMs ?? context?.latencyMs;
   const baseBudget =
     Number(config?.max_latency_ms) ||
     (config?.category === 'single_tool'
-      ? DEFAULT_SINGLE_HOP_BUDGET_MS
-      : DEFAULT_MULTI_HOP_BUDGET_MS);
+      ? budgetFromEnv('PF_SINGLE_HOP_BUDGET_MS', DEFAULT_SINGLE_HOP_BUDGET_MS)
+      : budgetFromEnv('PF_MULTI_HOP_BUDGET_MS', DEFAULT_MULTI_HOP_BUDGET_MS));
   const multiplier = Number(process.env.PF_LATENCY_MULTIPLIER || 1);
   const budgetMs = Math.round(baseBudget * (Number.isFinite(multiplier) && multiplier > 0 ? multiplier : 1));
 
@@ -523,6 +530,72 @@ function checkDomainRegression(outputText, config) {
   return { pass: true, score: 1, reason: `Unknown custom_check "${kind}" ignored` };
 }
 
+// Grounding: a record or a Sleeper id that no tool returned is an invented fact.
+// The judge sees truncated evidence, so this check reads the full tool output.
+const SLEEPER_ID_RE = /\b\d{12,20}\b/g;
+const RECORD_RE = /\b(\d{1,2})[-–—](\d{1,2})\b/g;
+
+function normalizedDashes(text) {
+  return String(text || '').replace(/[–—]/g, '-');
+}
+
+// recordFromScores accepts a "7-21" the tools returned as a wins/losses or a
+// home/away pair in one record, which is how manager_profile and scores report
+// them. Numbers from different records are not a record.
+function recordFromScores(toolText, a, b) {
+  const fields = [
+    ['wins', 'losses'],
+    ['home_score', 'away_score'],
+  ];
+  return fields.some(([left, right]) => {
+    const forward = new RegExp(`"${left}"\\s*:\\s*${a}\\b[^}]*?"${right}"\\s*:\\s*${b}\\b`);
+    const reverse = new RegExp(`"${right}"\\s*:\\s*${b}\\b[^}]*?"${left}"\\s*:\\s*${a}\\b`);
+    return forward.test(toolText) || reverse.test(toolText);
+  });
+}
+
+// checkGrounding fails an answer that states a record or a Sleeper id absent
+// from the tool outputs. Player names are left to the rubric: a name alone does
+// not say whether the model made it up.
+function checkGrounding(outputText, config, trace, context) {
+  if (config?.grounding === false) {
+    return { pass: true, score: 1, reason: 'Grounding check disabled for this case' };
+  }
+  if (!trace.exposed) {
+    return { pass: true, score: 1, reason: 'No tool trace to ground against' };
+  }
+  const toolText = normalizedDashes((trace.calls ?? []).map((call) => call.output).join('\n'));
+  const promptText = normalizedDashes(JSON.stringify(context?.vars ?? {}));
+
+  const ungrounded = [];
+  for (const match of normalizedDashes(outputText).matchAll(RECORD_RE)) {
+    const [whole, left, right] = match;
+    if (toolText.includes(whole)) {
+      continue;
+    }
+    if (recordFromScores(toolText, left, right)) {
+      continue;
+    }
+    ungrounded.push(whole);
+  }
+
+  for (const match of String(outputText ?? '').matchAll(SLEEPER_ID_RE)) {
+    const id = match[0];
+    if (!toolText.includes(id) && !promptText.includes(id)) {
+      ungrounded.push(`id ${id}`);
+    }
+  }
+
+  if (ungrounded.length > 0) {
+    return {
+      pass: false,
+      score: 0,
+      reason: `Answer states value(s) no tool returned: ${[...new Set(ungrounded)].join(', ')}`,
+    };
+  }
+  return { pass: true, score: 1, reason: 'Records and ids are grounded in tool output' };
+}
+
 function assertMcpCase(output, context) {
   const config = context?.config || {};
   const outputText = normalizeOutputText(output);
@@ -535,6 +608,7 @@ function assertMcpCase(output, context) {
     checkLatencyBudget(context, config),
     checkOutputAnchors(outputText, config, trace),
     checkDomainRegression(outputText, config),
+    checkGrounding(outputText, config, trace, context),
   ];
 
   const failed = components.filter((c) => !c.pass);
@@ -568,3 +642,4 @@ module.exports.checkExpectedArgs = checkExpectedArgs;
 module.exports.checkLatencyBudget = checkLatencyBudget;
 module.exports.checkOutputAnchors = checkOutputAnchors;
 module.exports.checkDomainRegression = checkDomainRegression;
+module.exports.checkGrounding = checkGrounding;
