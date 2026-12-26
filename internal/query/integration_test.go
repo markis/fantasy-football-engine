@@ -336,6 +336,24 @@ func TestIntegration_LeaguemateTools(t *testing.T) {
 	}
 }
 
+func TestIntegration_ManagerProfileHasTheLatestDossier(t *testing.T) {
+	pool := dbtest.Migrated(t)
+	dbtest.Exec(t, pool, "INSERT INTO sleeper_user (user_id, username) VALUES ('43', 'rival'), ('44', 'other')")
+	dbtest.Exec(t, pool, `
+		INSERT INTO leaguemate_signal (snapshot_date, user_id, dossier, created_at) VALUES
+			('2026-12-07', '43', 'Hoards picks.', '2026-12-08T13:00:00Z'),
+			('2026-12-14', '43', 'Sells youth.', '2026-12-19T13:00:00Z'),
+			('2026-12-21', '43', NULL, '2026-12-21T13:00:00Z'),
+			('2026-12-21', '44', 'Never trades.', '2026-12-21T13:00:00Z')`)
+	profile, err := New(pool, nil, nil).ManagerProfile(t.Context(), "rival")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if profile["dossier"] != "Sells youth." || profile["dossier_date"] != "2026-12-19" {
+		t.Errorf("dossier = %v of %v, want the latest one and the day it was written", profile["dossier"], profile["dossier_date"])
+	}
+}
+
 // c owns the player in three leagues, a and b in two each, and mate only in yours.
 func TestIntegration_LeaguemateOverlapOrderAndLimit(t *testing.T) {
 	pool := dbtest.Migrated(t)

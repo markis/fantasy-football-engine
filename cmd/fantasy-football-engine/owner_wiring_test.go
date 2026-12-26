@@ -15,15 +15,14 @@ import (
 func TestRun_FollowsConfiguredOwner(t *testing.T) {
 	restoreDaemonLogger(t)
 	allowSelfSIGTERM(t)
-	// Every user has a league, and users 99 and 42 have a team in every league,
-	// so a wrong request is answered too. The ids tell who was asked for.
+	// Every user has a league, so a wrong request is answered too and the ids tell who
+	// was asked for. Only user 42 has a team, and nobody prices a league without one.
 	mux := http.NewServeMux()
 	mux.HandleFunc("/user/{user}/leagues/nfl/{season}", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `[{"league_id":"league-of-%s"}]`, r.PathValue("user"))
 	})
 	mux.HandleFunc("/league/{league}/rosters", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `[{"owner_id":"99","players":["env-in-%s"]},{"owner_id":"42","players":["42-in-%[1]s"]}]`,
-			r.PathValue("league"))
+		fmt.Fprintf(w, `[{"owner_id":"42","players":["42-in-%s"]}]`, r.PathValue("league"))
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) })
 	sleeperAPI := httptest.NewServer(mux)

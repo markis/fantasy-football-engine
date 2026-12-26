@@ -168,7 +168,8 @@
       value: >
         GROUNDEDNESS: Accurately reports the target leaguemate's tracked league count, win-loss standings,
         and repeated player holdings from manager_profile, plus Bijan Robinson's ownership counts and
-        owner_owns flag from leaguemate_overlap.
+        owner_owns flag from leaguemate_overlap. Claims about the manager's tendencies may come from the
+        dossier in manager_profile, if it returned one.
         COMPLETENESS & FORMAT FIT: Connects the manager's tendencies and Bijan Robinson's overlap to actionable
         trade-negotiation leverage.
 
@@ -223,8 +224,10 @@
       transform: file://assertions/judge_transform.js
       value: >
         GROUNDEDNESS: Every win-loss record, fpts total, starter slot, scoring bonus (PPR / TE bonus),
-        player trade value, and player age cited in the audit matches get_league_info, get_league_rosters,
-        and evaluate_roster (or evaluate_league).
+        player trade value, player age, league rank, value by position and age band cited in the audit
+        matches get_league_info, get_league_rosters, and evaluate_roster (or evaluate_league), which
+        returns the zone, value_by_position and age_bands ready to quote. Percentages worked out from
+        those numbers are fine.
         COMPLETENESS & FORMAT FIT: Explicitly respects the league's Superflex / PPR / TE Premium settings
         and delivers a clear contender/pretender/rebuilder verdict backed by both standings and asset values.
 

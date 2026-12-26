@@ -98,6 +98,26 @@ type Roster struct {
 	Metadata  map[string]any  `json:"metadata"`
 }
 
+// RosterOf returns the index of the roster that the user owns, else of the first one
+// that they co-manage, or -1. A blank userID finds nothing: it would match a team
+// without an owner.
+func RosterOf(rosters []Roster, userID string) int {
+	if strings.TrimSpace(userID) == "" {
+		return -1
+	}
+	is := func(id *FlexString) bool { return id != nil && string(*id) == userID }
+	coManaged := -1
+	for i := range rosters {
+		if is(rosters[i].OwnerID) {
+			return i
+		}
+		if coManaged < 0 && (is(rosters[i].CoOwnerID) || slices.Contains(rosters[i].CoOwners, userID)) {
+			coManaged = i
+		}
+	}
+	return coManaged
+}
+
 // Slots of a player on a roster. SlotReserve is Sleeper's IR spot: it is where the
 // manager put the player, not what the NFL team reports.
 const (

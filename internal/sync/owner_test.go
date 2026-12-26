@@ -11,6 +11,16 @@ import (
 	"ff-engine/internal/sleeper"
 )
 
+// captureLogs returns the buffer that receives what is logged until the test ends.
+func captureLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return &logs
+}
+
 func TestLeaguemateSyncer_RequiresUserID(t *testing.T) {
 	syncer := newLeaguemateSyncerWithDB(newFakeLeaguemateDB(), nil)
 	if _, err := syncer.Sync(t.Context(), 15, "2026"); !errors.Is(err, errUserIDRequired) {
@@ -21,10 +31,7 @@ func TestLeaguemateSyncer_RequiresUserID(t *testing.T) {
 // Sleeper answers with an empty list for an id that it does not know, too.
 func TestLeaguemateSyncer_WarnsWithoutLeagues(t *testing.T) {
 	srv := newMockSleeperServer(t, map[string]any{"/user/42/leagues/nfl/2026": []map[string]any{}})
-	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
+	logs := captureLogs(t)
 
 	syncer := newLeaguemateSyncerWithDB(newFakeLeaguemateDB(), sleeper.New(srv.URL))
 	syncer.SetUserID("42")
@@ -105,14 +112,6 @@ func TestTeamAssessor_AssessesCoManagedTeams(t *testing.T) {
 	if result.LeaguesAssessed != 2 {
 		t.Errorf("LeaguesAssessed = %d, want 2, without the league where the user has no team", result.LeaguesAssessed)
 	}
-
-	both := []sleeper.Roster{
-		{RosterID: 1, CoOwners: sleeper.FlexStringSlice{"42"}},
-		{RosterID: 2, OwnerID: new(sleeper.FlexString("42"))},
-	}
-	if got := findRoster(both, "42"); got == nil || got.RosterID != 2 {
-		t.Errorf("findRoster = %+v, want roster 2, the user's own", got)
-	}
 }
 
 // The job leaves nothing behind but its log, which has to tell the leagues
@@ -122,10 +121,7 @@ func TestTeamAssessor_LogsLeagueIDs(t *testing.T) {
 		"/league/7/rosters": []map[string]any{{"roster_id": 1, "owner_id": "42"}},
 		"/league/8/rosters": []map[string]any{{"roster_id": 1, "owner_id": "43"}},
 	})
-	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
+	logs := captureLogs(t)
 
 	assessor := NewTeamAssessor(nil, sleeper.New(srv.URL))
 	assessor.SetOwner("42", map[string]models.LeagueFormat{"7": {}, "8": {}}) // the name is optional

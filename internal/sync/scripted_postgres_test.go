@@ -122,6 +122,8 @@ func sendSyncSQLReply(backend *pgproto3.Backend, reply syncSQLReply) {
 			// Numbers only scan from their own type.
 			if _, err := strconv.Atoi(reply.rows[0][i]); err == nil {
 				columns[i].DataTypeOID = pgtype.Int8OID
+			} else if _, err := strconv.ParseFloat(reply.rows[0][i], 64); err == nil {
+				columns[i].DataTypeOID = pgtype.Float8OID
 			}
 		}
 		backend.Send(&pgproto3.RowDescription{Fields: columns})

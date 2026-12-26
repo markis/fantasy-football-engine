@@ -93,16 +93,34 @@ These read the stored leagues: all of yours, and some of the others that your
 leaguemates play in.
 
 - `leaguemate_overlap` — which managers own a player, and in how many leagues; the top 20 by overlap plus the owners in your own leagues (`limit` to see more)
-- `manager_profile` — one leaguemate's leagues, standings and repeated players
+- `manager_profile` — one leaguemate's leagues, standings and repeated players, and the latest dossier that `assess_leaguemates` wrote about them, with its date
 - `player_trade_value` — what a player was actually traded for
 
 ### Team & assessment
 
 - `get_lineup` — a team's week in one call: starters, bench, taxi and reserve with injury status and points, the record, and the opponent
-- `evaluate_roster` — structured roster data with trade values
-- `evaluate_league` — every team (or the named managers or one `roster_id`) priced in one call; full rosters by default, `include_players=false` for a top-players summary
+- `evaluate_roster` — a team's players with trade values, its value by position and by age, and its [zone](#team-zones) in the league
+- `evaluate_league` — the same for every team (or the named managers or one `roster_id`) in one call; full rosters by default, `include_players=false` for a top-players summary
 - `evaluate_trade` — trade proposal data (both sides' values, delta); players and draft picks, such as `2027 1st` or `2027 early 1st`
 - `get_study_material` — digest for agent self-study
+
+### Team zones
+
+`evaluate_roster` and `evaluate_league` compare a team with all teams of its league.
+`win_now` is the value of its players today, and `future` what is left of it as they age:
+a running back of 28 keeps half, a quarterback of that age everything. The ranks of the
+two give the zone:
+
+| Zone | By `win_now` | And |
+|------|--------------|-----|
+| `CONTENDER` | top third | top half by `future` |
+| `WIN-NOW-AGING` | top third | bottom half by `future` |
+| `FRINGE/RETOOL` | middle third | |
+| `REBUILDING` | bottom third | keeps at least as much of its value with age as the league does |
+| `TANKING` | bottom third | keeps less |
+
+A league with the type `redraft` in `sleeper.leagues` has no zones, and neither has one
+without values. The `assess_teams` job logs the same for your own teams.
 
 ### Sleeper GraphQL
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -1007,29 +1008,31 @@ func (s *Service) GetFreeAgents(
 	return found, nil
 }
 
-// EvaluateRoster returns structured roster data, priced as leagueValues says.
+// EvaluateRoster returns structured roster data, priced as leagueValues says, and
+// the team's place in its league.
 func (s *Service) EvaluateRoster(ctx context.Context, leagueID, userID string, superflex *bool) (map[string]any, error) {
 	rosters, err := s.sleeper.GetLeagueRosters(ctx, leagueID)
 	if err != nil {
 		return nil, err
 	}
 
-	myRoster := findRoster(rosters, userID)
-	if myRoster == nil {
+	mine := sleeper.RosterOf(rosters, userID)
+	if mine < 0 {
 		return nil, fmt.Errorf("%w for user %s in league %s", errRosterNotFound, userID, leagueID)
 	}
 
-	items, err := s.rosterEvaluation(ctx, leagueID, []sleeper.Roster{*myRoster}, superflex)
+	teams, err := s.leagueEvaluation(ctx, leagueID, rosters, superflex)
 	if err != nil {
 		return nil, err
 	}
-	items[0][colUserID] = userID // the user asked for, who can be a co-manager
-	return items[0], nil
+	teams[mine][colUserID] = userID // the user asked for, who can be a co-manager
+	return teams[mine], nil
 }
 
-// rosterEvaluation prices rosters with trade values, in one query for all of
-// them, and returns one item per roster in the order given.
-func (s *Service) rosterEvaluation(
+// leagueEvaluation prices every roster of a league, in one query for all of them,
+// and returns one item per roster in the order given. A team's place in the league
+// takes all of its rosters, also for a caller that wants one.
+func (s *Service) leagueEvaluation(
 	ctx context.Context,
 	leagueID string,
 	rosters []sleeper.Roster,
@@ -1049,20 +1052,23 @@ func (s *Service) rosterEvaluation(
 		return nil, err
 	}
 
-	items := make([]map[string]any, 0, len(rosters))
+	items := make([]map[string]any, len(rosters))
+	teams := make([]models.TeamValue, len(rosters))
 	for i := range rosters {
-		item := pricedRoster(leagueID, &rosters[i], found)
-		values.describe(item)
-		items = append(items, item)
+		items[i], teams[i] = pricedRoster(leagueID, &rosters[i], found)
+		values.describe(items[i])
+	}
+	if s.leagueFormats[leagueID].Type != models.LeagueTypeRedraft {
+		addStandings(items, teams)
 	}
 	return items, nil
 }
 
-// pricedRoster returns one roster's players with their trade values, and its
-// totals.
-func pricedRoster(leagueID string, roster *sleeper.Roster, found map[string]rosterRow) map[string]any {
+// pricedRoster returns one roster's players with their trade values and what they
+// add up to, by position and by age too.
+func pricedRoster(leagueID string, roster *sleeper.Roster, found map[string]rosterRow) (map[string]any, models.TeamValue) {
 	rosterItems := make([]map[string]any, 0, len(roster.Players))
-	totalValue := 0
+	value := newRosterValue()
 	for _, sid := range roster.Players {
 		r, ok := found[sid]
 		if !ok {
@@ -1070,16 +1076,18 @@ func pricedRoster(leagueID string, roster *sleeper.Roster, found map[string]rost
 			continue
 		}
 		val, item := rosterPlayerItem(sid, r)
-		totalValue += val
+		value.add(r, val)
 		rosterItems = append(rosterItems, item)
 	}
 	return map[string]any{
-		colLeagueID:    leagueID,
-		colUserID:      util.StrOrEmpty(roster.OwnerID.Ptr()),
-		"roster":       rosterItems,
-		"total_value":  totalValue,
-		"player_count": len(rosterItems),
-	}
+		colLeagueID:         leagueID,
+		colUserID:           util.StrOrEmpty(roster.OwnerID.Ptr()),
+		"roster":            rosterItems,
+		"total_value":       value.total,
+		"player_count":      len(rosterItems),
+		"value_by_position": value.byPosition,
+		"age_bands":         value.ageBands(),
+	}, value.team
 }
 
 // maxLeagueUsers bounds the users of one EvaluateLeague request: no fantasy
@@ -1115,8 +1123,9 @@ type LeagueEvaluationOptions struct {
 // EvaluateLeague returns one entry per team in a league, or per the users named
 // in UserIDs, or for one roster named by RosterID. With UserIDs the result
 // follows that order, and a user without a roster reports found=false. Entries
-// are summaries (total_value, player_count and the top players) unless
-// IncludePlayers asks for the full roster. All are priced as leagueValues says.
+// are summaries (the totals and the top players) unless IncludePlayers asks for the
+// full roster. All are priced as leagueValues says, and compared with every team of
+// the league.
 //
 // user_id is the user asked for, who can be a co-manager, or else the owner.
 func (s *Service) EvaluateLeague(
@@ -1135,77 +1144,51 @@ func (s *Service) EvaluateLeague(
 		return nil, err
 	}
 
+	teams, err := s.leagueEvaluation(ctx, leagueID, rosters, opts.Superflex)
+	if err != nil {
+		return nil, err
+	}
+	for i := range teams {
+		teams[i][colRosterID] = rosters[i].RosterID
+	}
+	teams = selectTeams(teams, rosters, opts)
+
 	topPlayers := opts.TopPlayers
 	if topPlayers <= 0 {
 		topPlayers = DefaultTopPlayers
 	}
 	topPlayers = min(topPlayers, MaxTopPlayers)
-	summarize := func(items []map[string]any) []map[string]any {
-		for i := range items {
-			items[i] = summarizeRoster(items[i], opts.IncludePlayers, topPlayers)
-		}
-		return items
+	for i := range teams {
+		teams[i] = summarizeRoster(teams[i], opts.IncludePlayers, topPlayers)
 	}
-
-	if opts.RosterID > 0 {
-		rosters = selectRoster(rosters, opts.RosterID)
-	}
-	if len(opts.UserIDs) == 0 {
-		items, evalErr := s.rosterEvaluation(ctx, leagueID, rosters, opts.Superflex)
-		if evalErr != nil {
-			return nil, evalErr
-		}
-		for i := range items {
-			items[i][colRosterID] = rosters[i].RosterID
-		}
-		return summarize(items), nil
-	}
-
-	// Keep the requested order, so a caller that asked for three managers gets
-	// three items in that order, missing roster and all.
-	items, err := s.evaluateLeagueForUsers(ctx, leagueID, rosters, opts.UserIDs, opts.Superflex)
-	if err != nil {
-		return nil, err
-	}
-	return summarize(items), nil
+	return teams, nil
 }
 
-// evaluateLeagueForUsers prices the rosters of the named users, in that order.
-func (s *Service) evaluateLeagueForUsers(
-	ctx context.Context,
-	leagueID string,
-	rosters []sleeper.Roster,
-	userIDs []string,
-	superflex *bool,
-) ([]map[string]any, error) {
-	plan := make([]*sleeper.Roster, 0, len(userIDs))
-	found := make([]sleeper.Roster, 0, len(userIDs))
-	for _, uid := range userIDs {
-		r := findRoster(rosters, uid)
-		plan = append(plan, r)
-		if r != nil {
-			found = append(found, *r)
+// selectTeams returns the teams that the options ask for. teams has one entry per
+// roster, in the same order.
+func selectTeams(teams []map[string]any, rosters []sleeper.Roster, opts LeagueEvaluationOptions) []map[string]any {
+	if opts.RosterID > 0 {
+		for i := range rosters {
+			if int(rosters[i].RosterID) == opts.RosterID {
+				return teams[i : i+1]
+			}
 		}
+		return []map[string]any{}
 	}
-
-	items, err := s.rosterEvaluation(ctx, leagueID, found, superflex)
-	if err != nil {
-		return nil, err
+	if len(opts.UserIDs) == 0 {
+		return teams
 	}
-
-	result := make([]map[string]any, 0, len(plan))
-	next := 0
-	for i, r := range plan {
-		if r == nil {
-			result = append(result, map[string]any{colUserID: userIDs[i], statusFound: false})
-			continue
+	// Keep the requested order, so a caller that asked for three managers gets
+	// three items in that order, missing roster and all.
+	selected := make([]map[string]any, len(opts.UserIDs))
+	for i, userID := range opts.UserIDs {
+		selected[i] = map[string]any{statusFound: false}
+		if team := sleeper.RosterOf(rosters, userID); team >= 0 {
+			selected[i] = maps.Clone(teams[team]) // two of the users can share a team
 		}
-		items[next][colRosterID] = r.RosterID
-		items[next][colUserID] = userIDs[i]
-		result = append(result, items[next])
-		next++
+		selected[i][colUserID] = userID
 	}
-	return result, nil
+	return selected
 }
 
 // selectRoster returns the rosters with the given roster id, or all of them
@@ -1223,7 +1206,8 @@ func selectRoster(rosters []sleeper.Roster, rosterID int) []sleeper.Roster {
 }
 
 // summarizeRoster replaces a priced roster's player list with its top players
-// by trade value, unless the caller asked for every player.
+// by trade value and leaves out the value by position and age, unless the caller
+// asked for every player.
 func summarizeRoster(item map[string]any, includePlayers bool, topPlayers int) map[string]any {
 	if includePlayers || item[statusFound] == false {
 		return item
@@ -1233,6 +1217,8 @@ func summarizeRoster(item map[string]any, includePlayers bool, topPlayers int) m
 		players = nil
 	}
 	delete(item, "roster")
+	delete(item, "value_by_position")
+	delete(item, "age_bands")
 	item["top_players"] = topRosterPlayers(players, topPlayers)
 	return item
 }
@@ -1356,26 +1342,6 @@ func (s *Service) GetLeagueRostersWithPlayers(
 		values.describe(items[i])
 	}
 	return items, nil
-}
-
-// findRoster returns the roster that the user owns, else one that they
-// co-manage, or nil. A blank userID finds nothing: it would match a team without
-// an owner.
-func findRoster(rosters []sleeper.Roster, userID string) *sleeper.Roster {
-	if strings.TrimSpace(userID) == "" {
-		return nil
-	}
-	var coManaged *sleeper.Roster
-	for i := range rosters {
-		r := &rosters[i]
-		if util.StrOrEmpty(r.OwnerID.Ptr()) == userID {
-			return r
-		}
-		if coManaged == nil && (slices.Contains(r.CoOwners, userID) || r.CoOwnerID != nil && string(*r.CoOwnerID) == userID) {
-			coManaged = r
-		}
-	}
-	return coManaged
 }
 
 // rosterRow holds the player data EvaluateRoster reports for one roster slot.

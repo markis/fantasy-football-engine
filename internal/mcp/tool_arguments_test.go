@@ -80,13 +80,13 @@ func TestDatabaseToolArguments(t *testing.T) {
 			{tool: "get_free_agents", args: `{"league_id":"1"}`, want: []string{"LIMIT '15'"}, unwanted: []string{superflexColumn, "p.position ="}},
 			{
 				tool: "evaluate_roster", args: `{"league_id":"1","user_id":"u1","superflex":true}`,
-				want: []string{"'{11}'", superflexColumn},
+				want: []string{"'{11,22}'", superflexColumn},
 			},
 			{
 				tool: "get_league_rosters", args: `{"league_id":"1","include_players":true,"superflex":true}`,
 				want: []string{"'{11,22}'", superflexColumn},
 			},
-			{tool: "evaluate_roster", args: `{"league_id":"1"}`, want: []string{"'{22}'"}, unwanted: []string{superflexColumn}},
+			{tool: "evaluate_roster", args: `{"league_id":"1"}`, want: []string{"'{11,22}'"}, unwanted: []string{superflexColumn}},
 			// League lg-fc has its own FantasyCalc market.
 			{
 				tool: "evaluate_trade", args: `{"give":["allen"],"get":["kelce"],"league_id":"lg-fc"}`,

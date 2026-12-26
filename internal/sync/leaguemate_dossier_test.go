@@ -52,6 +52,7 @@ func managerSignals() []syncSQLReply {
 		{match: "sum(lm.wins)", rows: [][]string{{"6", "1", "1"}}},
 		{match: "interval '30 days'", rows: [][]string{{"9", "2"}}},
 		{match: "a.asset_type = 'pick'", rows: [][]string{{"5", "3", "-1"}}},
+		{match: "GROUP BY p.position", rows: [][]string{{"RB", "14", "9.06"}, {"QB", "4", "3.8"}, {"TE", "3", "4.2"}}},
 	}
 }
 
@@ -69,13 +70,14 @@ func TestLeaguemateDossier_StoresSignalsAndDossier(t *testing.T) {
 	}
 	// Names are untrusted: they stay on one line, without invisible characters.
 	want := "Manager: The Trader (trader Leagues: 99)\nLeagues: 4 | Win%: 75.0 | Contender score: 75\n" +
-		"Trades total: 9 | Last 30d: 2\nPicks acquired: 5 | Picks traded: 3 | Net 1sts: -1"
+		"Trades total: 9 | Last 30d: 2\nPicks acquired: 5 | Picks traded: 3 | Net 1sts: -1\n" +
+		"Players by position (average team in the same leagues): QB 4 (3.8), RB 14 (9.1), WR 0 (0.0), TE 3 (4.2)"
 	if prompt != want {
 		t.Errorf("prompt = %q, want %q", prompt, want)
 	}
 	pg.wantOne(t, "SELECT DISTINCT lm.user_id", "lm.user_id != '"+testOwnerID+"'", "LIMIT '12'")
 	pg.wantOne(t, "INSERT INTO leaguemate_signal", "'manager-1'", "'4' , '0.75' , '75'",
-		"'9' , '2' , '5' , '3' , '-1' , 'Buys picks. Offer youth.'")
+		"'9' , '2' , '5' , '3' , '-1' , 'Buys picks. Offer youth.'", `{"QB":4,"RB":14,"TE":3,"WR":0}`)
 }
 
 // Snapshots are keyed by the Monday of the week, whichever day the job runs.
@@ -131,11 +133,30 @@ func TestLeaguemateDossier_ManagerWithoutGames(t *testing.T) {
 	}
 }
 
+// No synced rosters is not the same as a manager who holds nobody.
+func TestLeaguemateDossier_ManagerWithoutRosters(t *testing.T) {
+	t.Parallel()
+	replies := managerSignals()
+	replies[6].rows = nil
+	pool, pg := newSyncPostgresScript(t, replies...)
+	var prompt string
+	if _, err := NewLeaguemateAssessor(pool, dossierModel(t, http.StatusOK, "Text.", &prompt)).Assess(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if want := "Players by position (average team in the same leagues): n/a"; !strings.Contains(prompt, want) {
+		t.Errorf("prompt has no %q:\n%s", want, prompt)
+	}
+	if stored := pg.containing("INSERT INTO leaguemate_signal"); len(stored) != 1 || strings.Contains(stored[0], `"RB"`) {
+		t.Errorf("stored %q, want one snapshot without counts", stored)
+	}
+}
+
 // Signals from only some of the statements would misjudge the manager.
 func TestLeaguemateDossier_SkipsManagerWithFailedStatement(t *testing.T) {
 	t.Parallel()
 	for i, wantErr := range map[int]string{
 		1: "query username", 2: "query leagues count", 3: "query win/loss", 4: "query trade counts", 5: "query pick counts",
+		6: "query positions",
 	} {
 		t.Run(wantErr, func(t *testing.T) {
 			t.Parallel()

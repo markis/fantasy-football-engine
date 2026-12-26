@@ -195,6 +195,8 @@ func managerProfileReplies(overrides ...stagedReply) []stagedReply {
 			},
 			rows: [][]string{{"4984", "Josh Allen", "QB", "BUF", "Out", "3", "1", "t"}, {"17", "NULL", "NULL", "NULL", "NULL", "2", "0", "f"}},
 		}},
+		stagedReply{"FROM leaguemate_signal WHERE user_id = 'u1'", leaguemateTestRow(
+			[]uint32{pgtype.TextOID, pgtype.TimestamptzOID}, "Overpays for youth.", "2026-12-20 23:30:00-05")},
 	)
 }
 
@@ -232,7 +234,20 @@ func TestManagerProfileResults(t *testing.T) {
 				"leagues_owned": 2, "in_my_leagues": 0, "starting_somewhere": false,
 			},
 		},
+		"dossier": "Overpays for youth.", "dossier_date": "2026-12-21", // in UTC
 	})
+}
+
+// assess_leaguemates writes no dossier about the owner, or before its first run.
+func TestManagerProfileWithoutDossier(t *testing.T) {
+	db := newStagedDB(t, "", managerProfileReplies(stagedReply{"FROM leaguemate_signal", fakeResult{
+		types: []uint32{pgtype.TextOID, pgtype.TimestamptzOID},
+	}})...)
+	got, err := db.svc.ManagerProfile(t.Context(), "Bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertFields(t, "profile", got, map[string]any{"user_id": "u1", "dossier": nil, "dossier_date": nil})
 }
 
 func TestManagerProfileFallsBackToOtherCase(t *testing.T) {
@@ -261,8 +276,9 @@ func TestManagerProfilePartialFailures(t *testing.T) {
 		"leagues": nil, "wins": nil, "losses": nil, "ties": nil, "leagues_with_standings": nil, "avg_win_pct": nil,
 	})
 
-	// The leagues and players are what the profile is about.
-	for _, failing := range []string{"FROM league_manager lm JOIN league l", "HAVING count(*) >= 2"} {
+	// The leagues and players are what the profile is about, and a missing dossier
+	// says that there is none.
+	for _, failing := range []string{"FROM league_manager lm JOIN league l", "HAVING count(*) >= 2", "FROM leaguemate_signal"} {
 		db := newStagedDB(t, "", managerProfileReplies(stagedReply{failing, fakeResult{fails: true}})...)
 		if got, err := db.svc.ManagerProfile(t.Context(), "Bob"); err == nil {
 			t.Errorf("%q failed: got %v, want an error", failing, got)

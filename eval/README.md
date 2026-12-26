@@ -249,7 +249,9 @@ record, the manager's `standings`, and the `wins`/`losses`/`record`/waiver field
 so those records reach the judge. A league roster keeps its `owner_id` and names the
 players in each slot (`starters`, `bench`, `taxi`, `reserve`). When that is over the
 call's budget, or over its share of the total, the bench names go first; a slot without
-names still shows how many players it holds.
+names still shows how many players it holds. A lineup, a roster from `evaluate_roster`
+and a `manager_profile` count as list calls too, so the judge sees every player of the
+team and the manager's dossier, standings and repeated players.
 
 Compaction still costs verdicts at the built-in budget: on 2026-12-26, with the judge
 on `glm-flash`, `multihop_sf_qb_depth_waiver_target` and
