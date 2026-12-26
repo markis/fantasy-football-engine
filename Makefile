@@ -92,6 +92,7 @@ eval-validate: ## Validate Promptfoo configs and run unit tests
 	node --test ./eval/assertions/mcp_assertions.test.mjs ./eval/providers/mcp_agent_provider.test.mjs ./eval/scripts/run-eval.test.mjs
 	cd eval && $(PROMPTFOO) validate config -c promptfooconfig.yaml
 	cd eval && $(PROMPTFOO) validate config -c promptfooconfig.agent.yaml
+	cd eval && $(PROMPTFOO) validate config -c promptfooconfig.ci.yaml
 
 version: ## Show version
 	@echo $(VERSION)

@@ -25,7 +25,7 @@ providers:
           - sleeper_create_transaction
         servers:
           - name: ff-engine
-            url: "{{ env.MCP_ENDPOINT | default('https://ff-engine.markis.network/mcp') }}"
+            url: "{{ env.MCP_ENDPOINT }}"
             auth:
               type: bearer
               token: "{{ env.MCP_AUTH_TOKEN | default(env.FF_MCP_AUTH_TOKEN, true) | default('') }}"
@@ -42,7 +42,7 @@ providers:
           - sleeper_create_transaction
         servers:
           - name: ff-engine
-            url: "{{ env.MCP_ENDPOINT | default('https://ff-engine.markis.network/mcp') }}"
+            url: "{{ env.MCP_ENDPOINT }}"
             auth:
               type: bearer
               token: "{{ env.MCP_AUTH_TOKEN | default(env.FF_MCP_AUTH_TOKEN, true) | default('') }}"
@@ -59,7 +59,7 @@ providers:
   #         - sleeper_create_transaction
   #       servers:
   #         - name: ff-engine
-  #           url: "{{ env.MCP_ENDPOINT | default('https://ff-engine.markis.network/mcp') }}"
+  #           url: "{{ env.MCP_ENDPOINT }}"
   #           auth:
   #             type: bearer
   #             token: "{{ env.MCP_AUTH_TOKEN | default(env.FF_MCP_AUTH_TOKEN, true) | default('') }}"

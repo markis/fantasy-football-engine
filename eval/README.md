@@ -10,6 +10,7 @@ This is the project's only evaluation suite (`make eval`). It is deliberately LL
 eval/
 ├── promptfooconfig.yaml        # Canonical Promptfoo config (native openai:chat + google:gemini-3.8-flash MCP)
 ├── promptfooconfig.agent.yaml  # Multi-turn MCP agent loop config (default for make eval, up to 10 turns)
+├── promptfooconfig.ci.yaml     # Gateway-only copy the GitHub Actions workflow runs
 ├── .env.example                # Environment template (endpoints, gateway, Gemini, judge)
 ├── prompts/
 │   └── mcp_assistant.json      # Minimal neutral system + user prompt (no skill workarounds)
@@ -73,7 +74,9 @@ eval/
 
 ## Running in-cluster
 
-`MCP_ENDPOINT` defaults to the public `https://ff-engine.markis.network/mcp`, which is **not** reachable from every host (the eval container has no ingress path to it). The runner now preflights the endpoint and exits with an actionable error instead of falling back and failing later.
+`MCP_ENDPOINT` has no built-in default. When it is unset, the runner probes
+`:3102` and `:3100` for a local engine and exits with an actionable error if
+neither answers, instead of letting every provider call fail one by one.
 
 Inside the cluster, forward the engine Service and point at localhost:
 
@@ -100,11 +103,42 @@ Notes for gateway-only runs:
 - The judge goes through `providers/judge_provider.mjs`, which requests `response_format: json_object` + `reasoning_effort: low`, degrades cleanly if the endpoint rejects either or the temperature, falls back to `message.reasoning` when `content` is empty or `"[...]"`, and hands Promptfoo a normalised `{reason, pass, score}` object. If a thinking model still burns the whole budget without emitting a verdict, the wrapper retries once with a verdict-only prompt and extra headroom. Without a verdict after that, the case counts as an error, not as a failure.
 - Promptfoo is pinned to `0.128.0` in the `Makefile` (`PROMPTFOO_VERSION` to override) to match the config schema these files target.
 
+## GitHub Actions
+
+`.github/workflows/eval.yml` runs the suite with
+[`promptfoo/promptfoo-action@v1`](https://github.com/promptfoo/promptfoo-action)
+on manual dispatch. The action calls
+`promptfoo eval` directly, so it does not load `eval/.env`, run
+`scripts/run-eval.mjs`'s MCP preflight or league discovery, or apply
+`--filter-providers`. It therefore runs
+[`promptfooconfig.ci.yaml`](promptfooconfig.ci.yaml): a copy of the agent
+config with the Gemini provider only. The deployed MCP server is driven by
+Gemini through `GEMINI_API_KEY`, with no LLM gateway in the path, and the judge
+is `gemini-3.5-flash-lite` on the same OpenAI-compatible endpoint.
+
+Configure the workflow under **Settings → Secrets and variables → Actions**:
+
+| Name | Kind | Purpose |
+| --- | --- | --- |
+| `MCP_ENDPOINT` | variable | Deployed MCP endpoint (`.../mcp`) |
+| `EVAL_MCP_AUTH_TOKEN` | secret | Bearer token when `server.mcpAuthToken` is enabled (optional) |
+| `GEMINI_API_KEY` | secret | Candidate and judge key |
+| `EVAL_GEMINI_MODEL` | variable | Candidate model (default `gemini-3.8-flash`; the judge stays `gemini-3.5-flash-lite`) |
+| `EVAL_SLEEPER_USER_ID`, `EVAL_LEAGUE_ID`, `EVAL_SUPERFLEX_LEAGUE_ID`, `EVAL_LEAGUEMATE_USERNAME` | variables | Test context the action cannot discover |
+| `EVAL_RUNNER` | variable | Runner label (default `ubuntu-latest`) |
+
+Runs on `ubuntu-latest` by default; set `EVAL_RUNNER` to use a self-hosted
+runner instead. A `preflight` job fails fast when the configuration is missing
+or the endpoint is unreachable, so a misconfiguration cannot look like a pass.
+Runs use `repeat: 3` + `repeat-min-pass: 1` and `--no-cache`: a 2/3 flake is
+reported, only 0/3 fails, and a run against the deployed server never replays a
+cached completion.
+
 ## Environment Variables
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `MCP_ENDPOINT` | Auto-probed (`:3102` → `:3100` → `https://ff-engine.markis.network/mcp`) | Streamable HTTP MCP server endpoint |
+| `MCP_ENDPOINT` | Local probe (`:3102` → `:3100`); required when the engine runs elsewhere | Streamable HTTP MCP server endpoint |
 | `MCP_AUTH_TOKEN` | *(empty; falls back to `FF_MCP_AUTH_TOKEN`)* | Optional Bearer token for `/mcp` |
 | `AGENT_GATEWAY_URL` | *(unset)* | OpenAI-compatible Agent Gateway base URL (`/v1` appended automatically if omitted) |
 | `AGENT_GATEWAY_MODEL` | `gpt-4o` | Gateway model alias to evaluate |

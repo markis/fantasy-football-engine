@@ -17,7 +17,7 @@ providers:
       backend: agentgateway
       model: "{{ env.AGENT_GATEWAY_MODEL | default('gpt-4o') }}"
       apiBaseUrl: "{{ env.AGENT_GATEWAY_URL | default('http://127.0.0.1:4000/v1') }}"
-      mcpEndpoint: "{{ env.MCP_ENDPOINT | default('https://ff-engine.markis.network/mcp') }}"
+      mcpEndpoint: "{{ env.MCP_ENDPOINT }}"
       headers:
         X-Gateway-Client: promptfoo-ff-eval
         X-Gateway-Route: "{{ env.AGENT_GATEWAY_ROUTE | default('eval') }}"
@@ -29,7 +29,7 @@ providers:
     config:
       backend: gemini
       model: "{{ env.GEMINI_MODEL | default('gemini-3.8-flash') }}"
-      mcpEndpoint: "{{ env.MCP_ENDPOINT | default('https://ff-engine.markis.network/mcp') }}"
+      mcpEndpoint: "{{ env.MCP_ENDPOINT }}"
       excludeTools:
         - sleeper_create_transaction
 
