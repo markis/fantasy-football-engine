@@ -47,7 +47,7 @@ func newLeagueEvaluationService(t *testing.T) (*Service, *svcWireDB) {
 func TestEvaluateLeaguePricesEveryTeamInOneQuery(t *testing.T) {
 	service, wire := newLeagueEvaluationService(t)
 
-	teams, err := service.EvaluateLeague(context.Background(), "L1", nil, new(false))
+	teams, err := service.EvaluateLeague(context.Background(), "L1", LeagueEvaluationOptions{Superflex: new(false)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,6 +56,16 @@ func TestEvaluateLeaguePricesEveryTeamInOneQuery(t *testing.T) {
 	}
 	if teams[0]["total_value"] != 10500 || teams[0]["player_count"] != 2 {
 		t.Errorf("team 1 = %v, want both players priced", teams[0])
+	}
+	if _, ok := teams[0]["roster"]; ok {
+		t.Errorf("team 1 = %v, want a summary without the full roster", teams[0])
+	}
+	top, _ := teams[0]["top_players"].([]map[string]any)
+	if len(top) != 2 || top[0]["full_name"] != "Josh Allen" || top[1]["full_name"] != "Bijan Robinson" {
+		t.Errorf("top players = %v, want both priced players by value", top)
+	}
+	if _, ok := top[0]["age"]; ok {
+		t.Errorf("top player = %v, want no per-player age noise", top[0])
 	}
 	if teams[1]["total_value"] != 800 || teams[1]["roster_id"] != sleeper.FlexInt(2) {
 		t.Errorf("team 2 = %v, want its id and value", teams[1])
@@ -76,8 +86,9 @@ func TestEvaluateLeaguePricesEveryTeamInOneQuery(t *testing.T) {
 func TestEvaluateLeagueFollowsTheRequestedUsers(t *testing.T) {
 	service, _ := newLeagueEvaluationService(t)
 
-	teams, err := service.EvaluateLeague(context.Background(), "L1",
-		[]string{"u2", "ghost", "u1"}, new(false))
+	teams, err := service.EvaluateLeague(context.Background(), "L1", LeagueEvaluationOptions{
+		UserIDs: []string{"u2", "ghost", "u1"}, Superflex: new(false),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,6 +100,45 @@ func TestEvaluateLeagueFollowsTheRequestedUsers(t *testing.T) {
 	}
 	if teams[1]["user_id"] != "ghost" || teams[1]["found"] != false {
 		t.Errorf("unknown manager = %v, want found=false for the requested id", teams[1])
+	}
+}
+
+func TestEvaluateLeagueExpandsOneTeamOnRequest(t *testing.T) {
+	service, _ := newLeagueEvaluationService(t)
+
+	teams, err := service.EvaluateLeague(context.Background(), "L1", LeagueEvaluationOptions{
+		RosterID: 2, IncludePlayers: true, Superflex: new(false),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(teams) != 1 || teams[0]["roster_id"] != sleeper.FlexInt(2) {
+		t.Fatalf("teams = %v, want only roster 2", teams)
+	}
+	if players, _ := teams[0]["roster"].([]map[string]any); len(players) != 1 || players[0]["full_name"] != "Drake Maye" {
+		t.Errorf("roster = %v, want the full priced roster", teams[0]["roster"])
+	}
+	if _, ok := teams[0]["top_players"]; ok {
+		t.Errorf("team = %v, want no summary beside the full roster", teams[0])
+	}
+
+	// A team that is not in the league is not an error, it is an empty list.
+	teams, err = service.EvaluateLeague(context.Background(), "L1", LeagueEvaluationOptions{RosterID: 99, Superflex: new(false)})
+	if err != nil || len(teams) != 0 {
+		t.Errorf("unknown roster: got %v, %v, want an empty list", teams, err)
+	}
+}
+
+func TestEvaluateLeagueRejectsRosterAndUsersTogether(t *testing.T) {
+	service, wire := newLeagueEvaluationService(t)
+	_, err := service.EvaluateLeague(context.Background(), "L1", LeagueEvaluationOptions{
+		UserIDs: []string{"u1"}, RosterID: 1, Superflex: new(false),
+	})
+	if !errors.Is(err, errLeagueFiltersConflict) {
+		t.Errorf("err = %v, want errLeagueFiltersConflict", err)
+	}
+	if n := len(wire.statements("FROM player p")); n != 0 {
+		t.Errorf("issued %d value queries, want none", n)
 	}
 }
 
@@ -114,7 +164,7 @@ func TestEvaluateLeagueOfCoManagerAndBlankUser(t *testing.T) {
 		{"roster_id":2,"owner_id":"partner","co_owners":["me"],"players":["2"]}]`
 	db := newStagedDB(t, rosters, stagedReply{"player_ranking r", fakeResult{}})
 
-	teams, err := db.svc.EvaluateLeague(t.Context(), "lg", []string{"me", "", "partner"}, new(false))
+	teams, err := db.svc.EvaluateLeague(t.Context(), "lg", LeagueEvaluationOptions{UserIDs: []string{"me", "", "partner"}, Superflex: new(false)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +183,7 @@ func TestEvaluateLeagueOfCoManagerAndBlankUser(t *testing.T) {
 
 func TestEvaluateLeagueRejectsTooManyUsers(t *testing.T) {
 	service, wire := newLeagueEvaluationService(t)
-	_, err := service.EvaluateLeague(context.Background(), "L1", make([]string, maxLeagueUsers+1), new(false))
+	_, err := service.EvaluateLeague(context.Background(), "L1", LeagueEvaluationOptions{UserIDs: make([]string, maxLeagueUsers+1), Superflex: new(false)})
 	if !errors.Is(err, errTooManyUserIDs) {
 		t.Errorf("err = %v, want errTooManyUserIDs", err)
 	}

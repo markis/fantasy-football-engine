@@ -35,7 +35,7 @@ func TestGetLeagueRostersWithPlayersResolvesEachRoster(t *testing.T) {
 	service := newSvcWireService(t, wire, svcRostersJSON)
 	service.SetLeagueFormats(map[string]models.LeagueFormat{"L1": {Market: new(1), NumQbs: 1}})
 
-	rosters, err := service.GetLeagueRostersWithPlayers(context.Background(), "L1", nil)
+	rosters, err := service.GetLeagueRostersWithPlayers(context.Background(), "L1", 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestGetLeagueRostersWithPlayersLeavesOutMissingValues(t *testing.T) {
 		rows:  [][]string{{"1", "New Rookie", "WR", "SF", "22", "NULL"}, {"2", "Deep Bench", "WR", "SF", "28", "0"}},
 	}})
 
-	got, err := db.svc.GetLeagueRostersWithPlayers(t.Context(), "lg", new(true))
+	got, err := db.svc.GetLeagueRostersWithPlayers(t.Context(), "lg", 0, new(true))
 	if err != nil {
 		t.Fatal(err)
 	}

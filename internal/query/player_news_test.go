@@ -41,7 +41,7 @@ func TestGetPlayerNewsGroupsItemsPerPlayer(t *testing.T) {
 		return svcWireReply{}
 	})
 
-	entries, err := New(wire.pool, nil, nil).GetPlayerNews(t.Context(), []string{"4046", "9999", "8136"}, 7, 500)
+	entries, err := New(wire.pool, nil, nil).GetPlayerNews(t.Context(), []string{"4046", "9999", "8136"}, 7, 500, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestGetPlayerNewsGroupsItemsPerPlayer(t *testing.T) {
 }
 
 func TestGetPlayerNewsRejectsMoreThanTheLimit(t *testing.T) {
-	if _, err := New(nil, nil, nil).GetPlayerNews(t.Context(), make([]string, maxNewsPlayers+1), 0, 0); !errors.Is(err, errTooManyPlayerIDs) {
+	if _, err := New(nil, nil, nil).GetPlayerNews(t.Context(), make([]string, maxNewsPlayers+1), 0, 0, false); !errors.Is(err, errTooManyPlayerIDs) {
 		t.Errorf("err = %v, want errTooManyPlayerIDs", err)
 	}
 }

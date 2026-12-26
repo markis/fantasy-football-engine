@@ -387,7 +387,7 @@ func TestIntegration_GetPlayerNews(t *testing.T) {
 	s := New(pool, nil, nil)
 	get := func(days, limit int, ids ...string) []map[string]any {
 		t.Helper()
-		entries, err := s.GetPlayerNews(t.Context(), ids, days, limit)
+		entries, err := s.GetPlayerNews(t.Context(), ids, days, limit, false)
 		if err != nil {
 			t.Fatal(err)
 		}

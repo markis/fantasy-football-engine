@@ -1177,45 +1177,87 @@ func pricedRoster(leagueID string, roster *sleeper.Roster, found map[string]rost
 // league has more teams than this.
 const maxLeagueUsers = 32
 
+// Top-player list bounds for EvaluateLeague. A summary names only the players
+// worth trading for; the full roster is one argument away.
+const (
+	DefaultTopPlayers = 5
+	MaxTopPlayers     = 10
+)
+
 // errTooManyUserIDs reports an EvaluateLeague request over maxLeagueUsers.
 var errTooManyUserIDs = errors.New("too many user ids")
 
-// EvaluateLeague returns a priced roster for every team in a league, or for the
-// users named in userIDs. With userIDs the result follows that order, and a user
-// without a roster reports found=false; without them it follows the league's
-// roster order. A nil superflex is looked up, see leagueSuperflex.
+// errLeagueFiltersConflict reports an EvaluateLeague request that names both a
+// roster and managers: the two filters would have to be intersected.
+var errLeagueFiltersConflict = errors.New("roster_id cannot be combined with user_ids")
+
+// LeagueEvaluationOptions selects what EvaluateLeague prices and how much of
+// each roster it returns.
+type LeagueEvaluationOptions struct {
+	UserIDs  []string
+	RosterID int // 0: every roster
+	// IncludePlayers returns each team's full roster instead of its top players.
+	IncludePlayers bool
+	// TopPlayers is the number of players in a summary; 0 means the default.
+	TopPlayers int
+	Superflex  *bool
+}
+
+// EvaluateLeague returns one entry per team in a league, or per the users named
+// in UserIDs, or for one roster named by RosterID. With UserIDs the result
+// follows that order, and a user without a roster reports found=false. Entries
+// are summaries (total_value, player_count and the top players) unless
+// IncludePlayers asks for the full roster. A nil Superflex is looked up, see
+// leagueSuperflex.
 //
 // user_id is the user asked for, who can be a co-manager, or else the owner.
 func (s *Service) EvaluateLeague(
 	ctx context.Context,
 	leagueID string,
-	userIDs []string,
-	superflex *bool,
+	opts LeagueEvaluationOptions,
 ) ([]map[string]any, error) {
-	if len(userIDs) > maxLeagueUsers {
-		return nil, fmt.Errorf("%w: %d requested, at most %d", errTooManyUserIDs, len(userIDs), maxLeagueUsers)
+	if len(opts.UserIDs) > maxLeagueUsers {
+		return nil, fmt.Errorf("%w: %d requested, at most %d", errTooManyUserIDs, len(opts.UserIDs), maxLeagueUsers)
+	}
+	if opts.RosterID > 0 && len(opts.UserIDs) > 0 {
+		return nil, errLeagueFiltersConflict
 	}
 	rosters, err := s.sleeper.GetLeagueRosters(ctx, leagueID)
 	if err != nil {
 		return nil, err
 	}
 
-	if len(userIDs) == 0 {
-		items, evalErr := s.rosterEvaluation(ctx, leagueID, rosters, superflex)
+	topPlayers := opts.TopPlayers
+	if topPlayers <= 0 {
+		topPlayers = DefaultTopPlayers
+	}
+	topPlayers = min(topPlayers, MaxTopPlayers)
+	summarize := func(items []map[string]any) []map[string]any {
+		for i := range items {
+			items[i] = summarizeRoster(items[i], opts.IncludePlayers, topPlayers)
+		}
+		return items
+	}
+
+	if opts.RosterID > 0 {
+		rosters = selectRoster(rosters, opts.RosterID)
+	}
+	if len(opts.UserIDs) == 0 {
+		items, evalErr := s.rosterEvaluation(ctx, leagueID, rosters, opts.Superflex)
 		if evalErr != nil {
 			return nil, evalErr
 		}
 		for i := range items {
 			items[i]["roster_id"] = rosters[i].RosterID
 		}
-		return items, nil
+		return summarize(items), nil
 	}
 
 	// Keep the requested order, so a caller that asked for three managers gets
 	// three items in that order, missing roster and all.
-	plan := make([]*sleeper.Roster, 0, len(userIDs))
-	found := make([]sleeper.Roster, 0, len(userIDs))
-	for _, uid := range userIDs {
+	plan := make([]*sleeper.Roster, 0, len(opts.UserIDs))
+	found := make([]sleeper.Roster, 0, len(opts.UserIDs))
+	for _, uid := range opts.UserIDs {
 		r := findRoster(rosters, uid)
 		plan = append(plan, r)
 		if r != nil {
@@ -1223,7 +1265,7 @@ func (s *Service) EvaluateLeague(
 		}
 	}
 
-	items, err := s.rosterEvaluation(ctx, leagueID, found, superflex)
+	items, err := s.rosterEvaluation(ctx, leagueID, found, opts.Superflex)
 	if err != nil {
 		return nil, err
 	}
@@ -1232,15 +1274,64 @@ func (s *Service) EvaluateLeague(
 	next := 0
 	for i, r := range plan {
 		if r == nil {
-			result = append(result, map[string]any{colUserID: userIDs[i], statusFound: false})
+			result = append(result, map[string]any{colUserID: opts.UserIDs[i], statusFound: false})
 			continue
 		}
 		items[next]["roster_id"] = r.RosterID
-		items[next][colUserID] = userIDs[i]
+		items[next][colUserID] = opts.UserIDs[i]
 		result = append(result, items[next])
 		next++
 	}
-	return result, nil
+	return summarize(result), nil
+}
+
+// selectRoster returns the rosters with the given roster id, or all of them
+// when rosterID is not positive. An unknown id yields an empty list.
+func selectRoster(rosters []sleeper.Roster, rosterID int) []sleeper.Roster {
+	if rosterID <= 0 {
+		return rosters
+	}
+	for i := range rosters {
+		if int(rosters[i].RosterID) == rosterID {
+			return []sleeper.Roster{rosters[i]}
+		}
+	}
+	return []sleeper.Roster{}
+}
+
+// summarizeRoster replaces a priced roster's player list with its top players
+// by trade value, unless the caller asked for every player.
+func summarizeRoster(item map[string]any, includePlayers bool, topPlayers int) map[string]any {
+	if includePlayers || item[statusFound] == false {
+		return item
+	}
+	players, _ := item["roster"].([]map[string]any)
+	delete(item, "roster")
+	item["top_players"] = topRosterPlayers(players, topPlayers)
+	return item
+}
+
+// topRosterPlayers returns the n most valuable players, compact enough for a
+// league-wide summary.
+func topRosterPlayers(players []map[string]any, n int) []map[string]any {
+	ranked := make([]map[string]any, 0, len(players))
+	for _, p := range players {
+		if p[statusFound] == false {
+			continue
+		}
+		value, _ := p["trade_value"].(int)
+		ranked = append(ranked, map[string]any{
+			colPlayerID:   p[colPlayerID],
+			"full_name":   p["full_name"],
+			colPosition:   p[colPosition],
+			"trade_value": value,
+		})
+	}
+	slices.SortStableFunc(ranked, func(a, b map[string]any) int {
+		av, bv := a["trade_value"].(int), b["trade_value"].(int)
+		return cmp.Compare(bv, av)
+	})
+	return ranked[:min(n, len(ranked))]
 }
 
 // rosterValueSource returns the ranking source, market and trade-value column
@@ -1284,18 +1375,30 @@ func rosterPlayerItem(sid string, r rosterRow) (int, map[string]any) {
 // Sleeper roster has at most this many slots.
 const rosterPlayerSlots = 40
 
-// GetLeagueRostersWithPlayers returns every roster in a league with its players
-// resolved to names, positions and trade values. The player IDs stay in players
-// and starters, so a caller can still tell starters from bench, and
-// player_details holds one entry per player in the same order, with found=false
-// for an ID the player table does not know. A player without a ranking has no
-// trade_value, so that nobody takes it for a worthless one. A nil superflex is
-// looked up, see leagueSuperflex.
-func (s *Service) GetLeagueRostersWithPlayers(ctx context.Context, leagueID string, superflex *bool) ([]map[string]any, error) {
+// GetLeagueRostersFor returns every roster of a league, or only the roster with
+// rosterID when it is positive. An unknown roster id yields an empty list.
+func (s *Service) GetLeagueRostersFor(ctx context.Context, leagueID string, rosterID int) ([]sleeper.Roster, error) {
 	rosters, err := s.sleeper.GetLeagueRosters(ctx, leagueID)
 	if err != nil {
 		return nil, err
 	}
+	return selectRoster(rosters, rosterID), nil
+}
+
+// GetLeagueRostersWithPlayers returns every roster in a league with its players
+// resolved to names, positions and trade values. rosterID restricts the answer
+// to one team, which keeps a whole-league response out of one call. The player
+// IDs stay in players and starters, so a caller can still tell starters from
+// bench, and player_details holds one entry per player in the same order, with
+// found=false for an ID the player table does not know. A player without a
+// ranking has no trade_value, so that nobody takes it for a worthless one. A nil
+// superflex is looked up, see leagueSuperflex.
+func (s *Service) GetLeagueRostersWithPlayers(ctx context.Context, leagueID string, rosterID int, superflex *bool) ([]map[string]any, error) {
+	rosters, err := s.sleeper.GetLeagueRosters(ctx, leagueID)
+	if err != nil {
+		return nil, err
+	}
+	rosters = selectRoster(rosters, rosterID)
 
 	all := make([]string, 0, len(rosters)*rosterPlayerSlots)
 	for i := range rosters {

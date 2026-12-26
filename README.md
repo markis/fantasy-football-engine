@@ -63,7 +63,7 @@ The tools that list rows from the database return at most 500 of them.
 - `get_stories` — top story clusters by time window
 - `search_facts` — semantic search over extracted facts, ranked by similarity blended with recency; `days` and `min_similarity` filter, and each fact reports `age_days`
 - `get_recent_news` — latest N news items
-- `get_player_news` — recent news for up to 20 players in one call
+- `get_player_news` — recent news for up to 20 players in one call, two items each with a short excerpt (`include_story` adds the generated story)
 
 ### Players & valuations
 
@@ -80,7 +80,7 @@ The tools that list rows from the database return at most 500 of them.
 - `get_user_info` — a Sleeper user by username or id
 - `get_user_leagues` — a user's leagues for a season
 - `get_league_info` — a league's settings, roster positions and scoring
-- `get_league_rosters` — every roster in a league; `include_players` resolves IDs to names and values
+- `get_league_rosters` — every roster in a league, or one by `roster_id`; `include_players` resolves IDs to names and values
 - `get_league_users` — the managers of a league
 - `get_league_matchups` — a week's matchups
 - `get_league_transactions` — a week's trades, waiver claims and free agent moves
@@ -99,7 +99,7 @@ leaguemates play in.
 ### Team & assessment
 
 - `evaluate_roster` — structured roster data with trade values
-- `evaluate_league` — every roster (or the named managers) priced in one call
+- `evaluate_league` — every team (or the named managers or one `roster_id`) priced in one call; summaries by default, `include_players` for a full roster
 - `evaluate_trade` — trade proposal data (both sides' values, delta)
 - `get_study_material` — digest for agent self-study
 

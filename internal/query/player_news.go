@@ -19,8 +19,9 @@ const (
 	maxNewsPlayers = 20
 	maxPlayerNews  = 10
 
-	defaultPlayerNews     = 3
+	defaultPlayerNews     = 2
 	defaultPlayerNewsDays = 30
+	maxPlayerNewsExcerpt  = 240
 )
 
 // playerNewsSQL finds the newest articles that match each name pattern, anywhere
@@ -48,8 +49,9 @@ const playerNewsSQL = `
 
 // GetPlayerNews returns the newest articles that name each player, in one query
 // for all of them. A player that the player table does not know reports
-// found=false. Without a positive days or perPlayer the defaults apply.
-func (s *Service) GetPlayerNews(ctx context.Context, playerIDs []string, days, perPlayer int) ([]map[string]any, error) {
+// found=false. Without a positive days or perPlayer the defaults apply; story
+// text is included only when includeStory is set.
+func (s *Service) GetPlayerNews(ctx context.Context, playerIDs []string, days, perPlayer int, includeStory bool) ([]map[string]any, error) {
 	if len(playerIDs) > maxNewsPlayers {
 		return nil, fmt.Errorf("%w: %d requested, at most %d", errTooManyPlayerIDs, len(playerIDs), maxNewsPlayers)
 	}
@@ -90,7 +92,8 @@ func (s *Service) GetPlayerNews(ctx context.Context, playerIDs []string, days, p
 		return nil, err
 	}
 	items, err := s.newsMatching(ctx, patterns,
-		orDefaultPositive(days, defaultPlayerNewsDays), min(orDefaultPositive(perPlayer, defaultPlayerNews), maxPlayerNews))
+		orDefaultPositive(days, defaultPlayerNewsDays),
+		min(orDefaultPositive(perPlayer, defaultPlayerNews), maxPlayerNews), includeStory)
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +109,7 @@ func (s *Service) GetPlayerNews(ctx context.Context, playerIDs []string, days, p
 }
 
 // newsMatching runs playerNewsSQL and returns the items of each pattern.
-func (s *Service) newsMatching(ctx context.Context, patterns []string, days, limit int) ([][]map[string]any, error) {
+func (s *Service) newsMatching(ctx context.Context, patterns []string, days, limit int, includeStory bool) ([][]map[string]any, error) {
 	rows, err := s.pool.Query(ctx, playerNewsSQL, patterns, days, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query player news: %w", err)
@@ -128,9 +131,9 @@ func (s *Service) newsMatching(ctx context.Context, patterns []string, days, lim
 			colURL:         util.StrOrEmpty(url),
 			colSource:      util.StrOrEmpty(sourceName),
 			"published_at": publishedAt.UTC().Format(time.RFC3339),
-			"excerpt":      strings.TrimSpace(util.StrOrEmpty(excerpt)),
+			"excerpt":      util.TruncateRunes(strings.TrimSpace(util.StrOrEmpty(excerpt)), maxPlayerNewsExcerpt),
 		}
-		if story != nil && *story != "" {
+		if includeStory && story != nil && *story != "" {
 			item["story"] = *story
 		}
 		result[n-1] = append(result[n-1], item)
