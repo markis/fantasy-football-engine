@@ -132,15 +132,60 @@ func TestIntegration_SearchFacts(t *testing.T) {
 
 	for limit, want := range map[int][]string{
 		2:  {"first", "second"},
-		10: {"first", "second", "third"}, // more than there are, so the exact search runs too
+		10: {"first", "second", "third"},
 	} {
-		rows, err := s.SearchFacts(t.Context(), "q", limit)
+		rows, err := s.SearchFacts(t.Context(), "q", limit, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got := values(rows, "fact_text"); !slices.Equal(got, want) {
 			t.Errorf("limit %d: found %q, want %q (rows %v)", limit, got, want, rows)
 		}
+	}
+}
+
+// A "latest X" query must prefer a slightly less similar recent fact to a
+// near-identical old one, and an explicit window must exclude the old one.
+func TestIntegration_SearchFactsRecency(t *testing.T) {
+	pool := dbtest.Migrated(t)
+	s := newSearchService(t, pool)
+	storeNews(t, pool, "item", "1 hour", true, 0.5)
+	dbtest.Exec(t, pool, `
+		INSERT INTO fact (news_item_id, fact_text, occurred_at, embedding)
+		SELECT id, fact.text, now() - fact.age::interval, fact.vec::vector
+		FROM news_item, (VALUES
+			('old but exact', '200 days', $1),
+			('recent but a little off', '1 hour', $2)
+		) AS fact (text, age, vec)
+	`, dbtest.Vector("1"), dbtest.Vector("1", "0.4"))
+
+	rows, err := s.SearchFacts(t.Context(), "q", 10, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := values(rows, "fact_text"); !slices.Equal(got, []string{"recent but a little off", "old but exact"}) {
+		t.Errorf("blended ranking found %q, want the recent fact first", got)
+	}
+	if age, ok := rows[0]["age_days"].(float64); !ok || age > 1 {
+		t.Errorf("age_days = %v, want less than a day", rows[0]["age_days"])
+	}
+
+	days := 30
+	rows, err = s.SearchFacts(t.Context(), "q", 10, &days, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := values(rows, "fact_text"); !slices.Equal(got, []string{"recent but a little off"}) {
+		t.Errorf("days=30 found %q, want only the recent fact", got)
+	}
+
+	floor := 0.95
+	rows, err = s.SearchFacts(t.Context(), "q", 10, nil, &floor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := values(rows, "fact_text"); !slices.Equal(got, []string{"old but exact"}) {
+		t.Errorf("min_similarity found %q, want only the near-exact fact", got)
 	}
 }
 
@@ -185,18 +230,17 @@ func TestIntegration_SearchPlans(t *testing.T) {
 	}
 	for _, exact := range []bool{false, true} {
 		newsSQL, newsArgs := buildSearchNewsQuery(v, 10, nil, false, exact)
-		factsSQL := searchFactsSQL
-		if exact {
-			factsSQL = searchFactsExactSQL
+		got := plan(newsSQL, newsArgs...)
+		if ordered := strings.Contains(got, "news_chunk_embedding_idx") && strings.Contains(got, "Order By: (embedding <=>"); ordered == exact {
+			t.Errorf("exact = %v, but the plan uses news_chunk_embedding_idx ordering = %v:\n%s", exact, ordered, got)
 		}
-		for index, got := range map[string]string{
-			"news_chunk_embedding_idx": plan(newsSQL, newsArgs...),
-			"idx_fact_embedding_hnsw":  plan(factsSQL, v, 10),
-		} {
-			if ordered := strings.Contains(got, index) && strings.Contains(got, "Order By: (embedding <=>"); ordered == exact {
-				t.Errorf("exact = %v, but the plan orders by %s = %v:\n%s", exact, index, ordered, got)
-			}
-		}
+	}
+
+	// SearchFacts blends recency into the order, so it cannot use the HNSW
+	// index; the fact table is small enough for an exact scan.
+	factsPlan := plan(searchFactsSQL, v, nil, factRecencyWeight, factRecencyTauDays, 0.0, 10)
+	if strings.Contains(factsPlan, "Order By: (embedding <=>") {
+		t.Errorf("SearchFacts must not claim the vector index order:\n%s", factsPlan)
 	}
 }
 

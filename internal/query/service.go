@@ -60,16 +60,27 @@ const (
 	searchNewsOverfetchFactor  = 6
 	searchNewsMinOverfetchRows = 100
 
-	// SearchFacts queries. The vector index only serves an ORDER BY on the bare
-	// <=> operator, so adding 0 to it makes the search exact.
-	selectFactsSQL = `
-		SELECT f.id, f.fact_text, f.confidence, f.occurred_at,
-		       1 - (f.embedding <=> $1::vector) AS similarity
-		FROM fact f
-		WHERE f.embedding IS NOT NULL
-		ORDER BY `
-	searchFactsSQL      = selectFactsSQL + `f.embedding <=> $1::vector LIMIT $2`
-	searchFactsExactSQL = selectFactsSQL + `(f.embedding <=> $1::vector) + 0 LIMIT $2`
+	// SearchFacts scores by similarity blended with recency, so a "latest X"
+	// query returns what is recent rather than only what is nearest. The blend
+	// is a single expression, which means the query cannot use the HNSW index;
+	// the fact table is small enough for an exact scan (a few thousand rows).
+	factRecencyWeight  = 0.15
+	factRecencyTauDays = 45.0
+
+	searchFactsSQL = `
+		WITH scored AS (
+			SELECT f.id, f.fact_text, f.confidence, f.occurred_at,
+			       1 - (f.embedding <=> $1::vector) AS similarity,
+			       GREATEST(EXTRACT(EPOCH FROM (now() - f.occurred_at)) / 86400.0, 0) AS age_days
+			FROM fact f
+			WHERE f.embedding IS NOT NULL
+			  AND ($2::int IS NULL OR f.occurred_at >= now() - make_interval(days => $2))
+		)
+		SELECT id, fact_text, confidence, occurred_at, similarity, age_days
+		FROM scored
+		WHERE similarity >= $5
+		ORDER BY similarity + $3 * exp(-age_days / $4) DESC
+		LIMIT $6`
 )
 
 var (
@@ -284,27 +295,37 @@ func (s *Service) GetStories(ctx context.Context, hours, limit int) ([]map[strin
 	return result, nil
 }
 
-// SearchFacts performs semantic search over extracted facts.
-func (s *Service) SearchFacts(ctx context.Context, query string, limit int) ([]map[string]any, error) {
+// SearchFacts performs semantic search over extracted facts, blending similarity
+// with recency so that a "latest X" query prefers recent facts. days limits the
+// search to facts from the last N days; minSimilarity drops facts below a
+// similarity floor. Both may be nil.
+func (s *Service) SearchFacts(
+	ctx context.Context,
+	query string,
+	limit int,
+	days *int,
+	minSimilarity *float64,
+) ([]map[string]any, error) {
 	limit = rowLimit(limit, 10)
 	v, err := s.embedQuery(ctx, query)
 	if err != nil {
 		return nil, err
 	}
 
-	return searchIndexThenExact(limit, func(exact bool) ([]map[string]any, error) {
-		sql := searchFactsSQL
-		if exact {
-			sql = searchFactsExactSQL
-		}
-		return s.queryFacts(ctx, sql, v, limit)
-	})
+	var dayArg any
+	if days != nil {
+		dayArg = max(*days, 0)
+	}
+	floor := 0.0
+	if minSimilarity != nil {
+		floor = min(max(*minSimilarity, 0), 1)
+	}
+	return s.queryFacts(ctx, v, dayArg, floor, limit)
 }
 
-// queryFacts runs searchFactsSQL or searchFactsExactSQL and maps its rows to
-// search results.
-func (s *Service) queryFacts(ctx context.Context, sql string, v pgvector.Vector, limit int) ([]map[string]any, error) {
-	rows, err := s.pool.Query(ctx, sql, v, limit)
+// queryFacts runs searchFactsSQL and maps its rows to search results.
+func (s *Service) queryFacts(ctx context.Context, v pgvector.Vector, days any, floor float64, limit int) ([]map[string]any, error) {
+	rows, err := s.pool.Query(ctx, searchFactsSQL, v, days, factRecencyWeight, factRecencyTauDays, floor, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query similar facts: %w", err)
 	}
@@ -316,8 +337,8 @@ func (s *Service) queryFacts(ctx context.Context, sql string, v pgvector.Vector,
 		var factText string
 		var confidence *string
 		var occurredAt time.Time
-		var similarity float64
-		if err := rows.Scan(&id, &factText, &confidence, &occurredAt, &similarity); err != nil {
+		var similarity, ageDays float64
+		if err := rows.Scan(&id, &factText, &confidence, &occurredAt, &similarity, &ageDays); err != nil {
 			continue
 		}
 		if math.IsNaN(similarity) {
@@ -328,6 +349,7 @@ func (s *Service) queryFacts(ctx context.Context, sql string, v pgvector.Vector,
 			"fact_text":   factText,
 			"similarity":  similarity,
 			"occurred_at": occurredAt.UTC().Format(time.RFC3339),
+			"age_days":    math.Round(ageDays*10) / 10,
 		}
 		if confidence != nil {
 			item["confidence"] = *confidence

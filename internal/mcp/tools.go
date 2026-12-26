@@ -9,6 +9,7 @@ const (
 	schemaType        = "type"
 	schemaTypeString  = "string"
 	schemaTypeInteger = "integer"
+	schemaTypeNumber  = "number"
 	schemaTypeBoolean = "boolean"
 	schemaTypeArray   = "array"
 	schemaDescription = "description"

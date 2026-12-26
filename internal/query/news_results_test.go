@@ -79,24 +79,27 @@ func TestSearchNewsFilters(t *testing.T) {
 
 func TestSearchFactsResults(t *testing.T) {
 	db := newStagedDB(t, "", stagedReply{"FROM fact f", fakeResult{
-		types: []uint32{pgtype.UUIDOID, pgtype.TextOID, pgtype.TextOID, pgtype.TimestamptzOID, pgtype.Float8OID},
+		types: []uint32{pgtype.UUIDOID, pgtype.TextOID, pgtype.TextOID, pgtype.TimestamptzOID, pgtype.Float8OID, pgtype.Float8OID},
 		rows: [][]string{
-			{newsTestID1, "Allen is healthy", "high", newsTestTime, "0.75"},
-			{newsTestID2, "Kelce is out", "NULL", newsTestTime, "0.5"},
+			{newsTestID1, "Allen is healthy", "high", newsTestTime, "0.75", "0.5"},
+			{newsTestID2, "Kelce is out", "NULL", newsTestTime, "0.5", "120.04"},
 		},
 	}})
-	got, err := db.svc.SearchFacts(t.Context(), "injuries", 0)
+	got, err := db.svc.SearchFacts(t.Context(), "injuries", 0, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertSameJSON(t, "SearchFacts", got, []map[string]any{
 		{
 			"id": newsTestID1, "fact_text": "Allen is healthy", "confidence": "high",
-			"similarity": 0.75, "occurred_at": newsTestTimeUTC,
+			"similarity": 0.75, "occurred_at": newsTestTimeUTC, "age_days": 0.5,
 		},
-		{"id": newsTestID2, "fact_text": "Kelce is out", "similarity": 0.5, "occurred_at": newsTestTimeUTC},
+		{
+			"id": newsTestID2, "fact_text": "Kelce is out", "similarity": 0.5,
+			"occurred_at": newsTestTimeUTC, "age_days": 120,
+		},
 	})
-	db.assertLastStatement(t, []string{"LIMIT '10'"}, nil)
+	db.assertLastStatement(t, []string{"LIMIT '10'", "make_interval(days =>", "similarity >="}, nil)
 }
 
 // A failed embedding must not read as "nothing found", and must not reach the
@@ -107,7 +110,7 @@ func TestSemanticSearchReportsEmbeddingFailure(t *testing.T) {
 	if got, err := db.svc.SearchNews(t.Context(), "q", 5, nil, false); err == nil || !strings.Contains(err.Error(), "embed query") {
 		t.Errorf("SearchNews: got %v with error %v, want an embedding error", got, err)
 	}
-	if got, err := db.svc.SearchFacts(t.Context(), "q", 5); err == nil || !strings.Contains(err.Error(), "embed query") {
+	if got, err := db.svc.SearchFacts(t.Context(), "q", 5, nil, nil); err == nil || !strings.Contains(err.Error(), "embed query") {
 		t.Errorf("SearchFacts: got %v with error %v, want an embedding error", got, err)
 	}
 }

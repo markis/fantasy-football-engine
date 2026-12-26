@@ -127,7 +127,7 @@ func listQueries(ctx context.Context, svc *Service, limit int) map[string]func()
 	return map[string]func() (any, error){
 		"SearchNews":           func() (any, error) { return svc.SearchNews(ctx, "q", limit, nil, false) },
 		"GetStories":           func() (any, error) { return svc.GetStories(ctx, 24, limit) },
-		"SearchFacts":          func() (any, error) { return svc.SearchFacts(ctx, "q", limit) },
+		"SearchFacts":          func() (any, error) { return svc.SearchFacts(ctx, "q", limit, nil, nil) },
 		"GetRecentNews":        func() (any, error) { return svc.GetRecentNews(ctx, limit, false) },
 		"SearchPlayers":        func() (any, error) { return svc.SearchPlayers(ctx, "allen", nil, limit) },
 		"GetRankings":          func() (any, error) { return svc.GetRankings(ctx, nil, limit, srcDynastyDaddy, 14, false) },
@@ -267,11 +267,11 @@ func TestSemanticSearchSkipsZeroEmbeddings(t *testing.T) {
 		statement = sql
 		const id, at = "0b0e9c3c-7f3f-4c57-9d52-6f3f3a2f1a10", "2026-12-23 12:00:00+00"
 		return fakeResult{
-			types: []uint32{pgtype.UUIDOID, pgtype.TextOID, pgtype.TextOID, pgtype.TimestamptzOID, pgtype.Float8OID},
-			rows:  [][]string{{id, "good", "high", at, "0.9"}, {id, "zero embedding", "high", at, "NaN"}},
+			types: []uint32{pgtype.UUIDOID, pgtype.TextOID, pgtype.TextOID, pgtype.TimestamptzOID, pgtype.Float8OID, pgtype.Float8OID},
+			rows:  [][]string{{id, "good", "high", at, "0.9", "1"}, {id, "zero embedding", "high", at, "NaN", "1"}},
 		}
 	})
-	facts, err := svc.SearchFacts(t.Context(), "q", 5)
+	facts, err := svc.SearchFacts(t.Context(), "q", 5, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +290,7 @@ func TestSemanticSearchSkipsZeroEmbeddings(t *testing.T) {
 	if got, err := svc.SearchNews(t.Context(), "q", 5, nil, false); !errors.Is(err, errEmptyEmbedding) {
 		t.Errorf("SearchNews: got %v with error %v, want errEmptyEmbedding", got, err)
 	}
-	if got, err := svc.SearchFacts(t.Context(), "q", 5); !errors.Is(err, errEmptyEmbedding) {
+	if got, err := svc.SearchFacts(t.Context(), "q", 5, nil, nil); !errors.Is(err, errEmptyEmbedding) {
 		t.Errorf("SearchFacts: got %v with error %v, want errEmptyEmbedding", got, err)
 	}
 }

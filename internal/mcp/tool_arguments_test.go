@@ -121,14 +121,23 @@ func TestStudyMaterialToolPassesHours(t *testing.T) {
 	}
 }
 
-// A search that comes back short through the index is repeated without it.
+// The tools embed the query and search for it. News may repeat the search
+// without the index when the index came back short; facts search once, because
+// their recency blend cannot use the vector index at all.
 func TestSemanticSearchToolsEmbedTheQuery(t *testing.T) {
 	backends := newToolBackends(t, "")
-	for _, tool := range []string{"search_news", "search_facts"} {
+	for tool, wantLen := range map[string]int{"search_news": 3, "search_facts": 2} {
 		callToolOverHTTP(t, backends.server, tool, `{"query":"is allen hurt"}`)
-		if sent := backends.take(); len(sent) != 3 || sent[0] != "embed is allen hurt" ||
-			!strings.Contains(sent[1], "'[0.5]'") || !strings.Contains(sent[2], "'[0.5]'") {
-			t.Errorf("%s: got requests %q, want the query embedded and searched for", tool, sent)
+		sent := backends.take()
+		if len(sent) != wantLen || sent[0] != "embed is allen hurt" {
+			t.Errorf("%s: got requests %q, want %d, starting with the embedded query", tool, sent, wantLen)
+			continue
+		}
+		for _, sql := range sent[1:] {
+			if !strings.Contains(sql, "'[0.5]'") {
+				t.Errorf("%s: got requests %q, want the query vector in every search", tool, sent)
+				break
+			}
 		}
 	}
 }
