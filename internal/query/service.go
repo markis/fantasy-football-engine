@@ -72,7 +72,7 @@ const (
 		WITH scored AS (
 			SELECT f.id, f.fact_text, f.confidence, f.occurred_at,
 			       1 - (f.embedding <=> $1::vector) AS similarity,
-			       GREATEST(EXTRACT(EPOCH FROM (now() - f.occurred_at)) / 86400.0, 0) AS age_days
+			       GREATEST(EXTRACT(EPOCH FROM (now() - f.occurred_at))::float8 / 86400.0, 0) AS age_days
 			FROM fact f
 			WHERE f.embedding IS NOT NULL
 			  AND ($2::int IS NULL OR f.occurred_at >= now() - make_interval(days => $2))
