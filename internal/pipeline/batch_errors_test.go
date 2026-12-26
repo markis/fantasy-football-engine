@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/mmcdole/gofeed"
+	"github.com/mmcdole/gofeed/v2"
 
 	"ff-engine/internal/db"
 	"ff-engine/internal/embed"
@@ -244,7 +244,7 @@ func TestFeedFetch_FailedLookupDoesNotInsert(t *testing.T) {
 	for _, failing := range []string{feedByGUIDMatch, feedByURLMatch} {
 		pool, script := newScriptedDB(t, onSQL(failing, scriptedFailed),
 			onSQL(feedByGUIDMatch, scriptedIDs()), onSQL(feedInsertMatch, scriptedOK))
-		entry := &gofeed.Item{GUID: "guid", Link: "https://a.example/1", Title: "Title"}
+		entry := &gofeed.Item{ID: "guid", Link: "https://a.example/1", Title: "Title"}
 		if _, _, err := newFeedTestFetcher(pool).upsertNewsItem(t.Context(), scriptedID(1), "rss", entry, scriptedID(2)); err == nil {
 			t.Errorf("%s: no error, want the database error", failing)
 		}

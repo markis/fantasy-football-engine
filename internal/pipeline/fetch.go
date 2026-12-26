@@ -17,7 +17,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/mmcdole/gofeed"
+	"github.com/mmcdole/gofeed/v2"
 
 	"ff-engine/internal/db"
 	"ff-engine/internal/htmlx"
@@ -165,8 +165,7 @@ func (f *RSSFetcher) readAndParseFeed(
 		contentType = "application/rss+xml"
 	}
 
-	parser := gofeed.NewParser()
-	feed, err = parser.ParseString(body)
+	feed, err = gofeed.ParseString(body)
 	if err != nil {
 		return "", nil, nil, "", fmt.Errorf("parse feed: %w", err)
 	}
@@ -206,12 +205,13 @@ func (f *RSSFetcher) processFeedEntries(
 	}
 
 	var outcomes util.BatchErrors
-	for _, item := range feed.Items {
+	for i := range feed.Items {
+		item := &feed.Items[i]
 		if ctx.Err() != nil {
 			break
 		}
-		// Recency filter
-		if maxAgeDays > 0 && item.PublishedParsed != nil && item.PublishedParsed.Before(cutoff) {
+		// Recency filter. Atom entries may have only an updated date.
+		if published := resolvePublished(item); maxAgeDays > 0 && published != nil && published.Before(cutoff) {
 			result.ItemsSkippedOld++
 			continue
 		}
@@ -390,16 +390,12 @@ type normalizedItem struct {
 	simhash           int64
 }
 
-// extractAuthor picks the entry's author name from the Author or Authors field.
+// extractAuthor returns the name of the entry's first author.
 func extractAuthor(item *gofeed.Item) string {
-	author := ""
-	if item.Author != nil {
-		author = item.Author.Name
+	if len(item.Authors) == 0 {
+		return ""
 	}
-	if len(item.Authors) > 0 && author == "" {
-		author = item.Authors[0].Name
-	}
-	return author
+	return item.Authors[0].Name
 }
 
 // extractContentFields derives HTML content, a short plain-text summary, and
@@ -433,12 +429,12 @@ func extractContentFields(item *gofeed.Item) (string, string, string) {
 // resolvePublished picks the entry's published timestamp, falling back to
 // its updated timestamp.
 func resolvePublished(item *gofeed.Item) *time.Time {
-	if item.PublishedParsed != nil {
-		t := item.PublishedParsed.UTC()
+	if !item.Published.IsZero() {
+		t := item.Published.UTC()
 		return &t
 	}
-	if item.UpdatedParsed != nil {
-		t := item.UpdatedParsed.UTC()
+	if !item.Updated.IsZero() {
+		t := item.Updated.UTC()
 		return &t
 	}
 	return nil
@@ -449,8 +445,8 @@ func resolvePublished(item *gofeed.Item) *time.Time {
 func normalizeFeedItem(item *gofeed.Item) normalizedItem {
 	link := item.Link
 	guid := link
-	if item.GUID != "" {
-		guid = item.GUID
+	if item.ID != "" {
+		guid = item.ID
 	}
 	title := item.Title
 	author := extractAuthor(item)
