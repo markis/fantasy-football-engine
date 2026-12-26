@@ -29,7 +29,8 @@ evals/promptfoo/
 │   ├── judge_transform.js      # Injects the question & MCP toolCalls ground truth into llm-rubric grading context
 │   └── mcp_assertions.test.mjs # Offline Node unit tests for all assertion helpers
 └── scripts/
-    └── run-eval.mjs            # Auto-discovers MCP context/leagues & launches promptfoo eval
+    ├── run-eval.mjs            # Auto-discovers MCP context/leagues & launches promptfoo eval
+    └── run-eval.test.mjs       # Offline unit tests for artefact naming and pass-rate aggregation
 ```
 
 ## Quick Start

@@ -95,7 +95,7 @@ eval-pf-last: ## Print the newest eval result artifact
 	@ls -t evals/promptfoo/results/*.json 2>/dev/null | head -1
 
 eval-pf-validate: ## Validate Promptfoo configs and run unit tests
-	node --test ./evals/promptfoo/assertions/mcp_assertions.test.mjs ./evals/promptfoo/providers/mcp_agent_provider.test.mjs
+	node --test ./evals/promptfoo/assertions/mcp_assertions.test.mjs ./evals/promptfoo/providers/mcp_agent_provider.test.mjs ./evals/promptfoo/scripts/run-eval.test.mjs
 	cd evals/promptfoo && $(PROMPTFOO) validate config -c promptfooconfig.yaml
 	cd evals/promptfoo && $(PROMPTFOO) validate config -c promptfooconfig.agent.yaml
 

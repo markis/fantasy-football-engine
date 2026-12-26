@@ -82,7 +82,7 @@ function annotateArtifact(file, context) {
 
 // summarizeRuns turns N artifacts into a pass rate per case, so a 2/3 flake is
 // not reported as a coin flip.
-function summarizeRuns(artifacts) {
+export function summarizeRuns(artifacts) {
   const byCase = new Map();
   for (const data of artifacts) {
     if (!data) {
@@ -551,4 +551,8 @@ async function main() {
   process.exit(anyFailure ? 1 : 0);
 }
 
-await main();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main();
+}
+
+export { utcStamp, runSlug };
