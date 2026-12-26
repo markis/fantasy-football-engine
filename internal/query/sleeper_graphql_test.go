@@ -69,7 +69,7 @@ func TestStatViewsKeepOnlyQuotedColumns(t *testing.T) {
 			"q1_rec_yd": 196, "rec_0_4": 10, "bonus_rec_wr": 109, "off_snp": 734,
 		},
 	}
-	compact := statViews([]sleeper.PlayerStat{row}, quotedStatKeys[:])[0]["stats"].(map[string]any)
+	compact := statViews([]sleeper.PlayerStat{row}, &sleeper.StatQuery{}, quotedStatKeys[:])[0]["stats"].(map[string]any)
 	for _, key := range []string{"pts_ppr", "gp", "rec", "rec_yd", "pos_rank_ppr"} {
 		if _, ok := compact[key]; !ok {
 			t.Errorf("compact stats dropped %q: %v", key, compact)
@@ -80,7 +80,7 @@ func TestStatViewsKeepOnlyQuotedColumns(t *testing.T) {
 			t.Errorf("compact stats kept %q: %v", key, compact)
 		}
 	}
-	full := statViews([]sleeper.PlayerStat{row}, nil)[0]["stats"].(map[string]any)
+	full := statViews([]sleeper.PlayerStat{row}, &sleeper.StatQuery{}, nil)[0]["stats"].(map[string]any)
 	if len(full) != len(row.Stats) {
 		t.Errorf("all-stats view kept %d of %d columns", len(full), len(row.Stats))
 	}

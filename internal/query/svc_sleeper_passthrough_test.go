@@ -95,7 +95,10 @@ func TestServicePlayerStatsSeasonAndWeek(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertSameJSON(t, "PlayerStats", got, []map[string]any{
-		{"player_id": "4046", "name": "Patrick Mahomes", "week": 3, "stats": map[string]any{"pts_ppr": 21.5}},
+		{
+			"player_id": "4046", "name": "Patrick Mahomes", "season": "2026", "season_type": "regular", "week": 3,
+			"stats": map[string]any{"pts_ppr": 21.5},
+		},
 	})
 	calls := fake.recorded()
 	if vars := calls[len(calls)-1].variables; vars["season"] != "2026" || vars["week"] != 3.0 || vars["player_id"] != "4046" {

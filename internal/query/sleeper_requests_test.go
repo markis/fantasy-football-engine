@@ -121,7 +121,7 @@ func TestPlayerStatsResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertSameJSON(t, "PlayerStats", got, []map[string]any{
-		{"player_id": "4984", "team": "BUF", "stats": map[string]any{"pts_ppr": 400}},
+		{"player_id": "4984", "team": "BUF", "season": "2026", "season_type": "regular", "stats": map[string]any{"pts_ppr": 400}},
 	})
 	calls := fake.recorded()
 	season := calls[len(calls)-1].variables

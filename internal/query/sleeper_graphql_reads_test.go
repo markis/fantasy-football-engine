@@ -81,7 +81,10 @@ func TestPlayerStatsDefaultsToSeasonTotals(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertSameJSON(t, "rows", rows, []map[string]any{
-		{"player_id": "4046", "name": "Patrick Mahomes", "stats": map[string]any{"pts_ppr": 301.5}},
+		{
+			"player_id": "4046", "name": "Patrick Mahomes", "season": "2026", "season_type": "regular",
+			"stats": map[string]any{"pts_ppr": 301.5},
+		},
 	})
 	vars := lastGraphQLReadsVars(t, fake)
 	if vars["player_id"] != "4046" || vars["season"] != "2026" || vars["sport"] != "nfl" {
@@ -105,6 +108,87 @@ func TestPlayerStatsPassesGivenWeek(t *testing.T) {
 	}
 	if n := len(fake.recorded()); n != 1 {
 		t.Errorf("sent %d requests, want only the stats query", n)
+	}
+}
+
+// The rows of two seasons look alike, so each one has to say which it is from.
+func TestStatRowsNameTheirSeason(t *testing.T) {
+	// In the playoffs, the current week is one of them, but totals are still those of the regular season.
+	fake := newFakeGraphQL(t, "", func(query string) string {
+		if strings.Contains(query, "sport_info") {
+			return `{"data":{"info":{"season":"2026","season_type":"post","week":2}}}`
+		}
+		return `{"data":{"stats":[{"player_id":"4046","stats":{"pts_ppr":20}}]}}`
+	})
+	svc := New(nil, nil, nil)
+	svc.SetSleeperGraphQL(fake.client)
+	for _, tt := range []struct {
+		tool, season, seasonType string // the arguments, empty when not given
+		week                     int
+		want                     [2]any
+	}{
+		{"player", "", "", 0, [2]any{"2026", "regular"}},
+		{"season", "", "", 0, [2]any{"2026", "regular"}},
+		{"weekly", "", "", 0, [2]any{"2026", "post"}},
+		{"player", "2024", "post", 1, [2]any{"2024", "post"}},
+		{"season", "2024", "pre", 0, [2]any{"2024", "pre"}},
+		{"weekly", "2024", "", 1, [2]any{"2024", "regular"}},
+	} {
+		q := &sleeper.StatQuery{Season: tt.season, SeasonType: tt.seasonType, Week: tt.week}
+		rows, err := statTools(t, svc)[tt.tool](q)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("%+v: got %v, %v; want one row", tt, rows, err)
+		}
+		if got := [2]any{rows[0]["season"], rows[0]["season_type"]}; got != tt.want {
+			t.Errorf("%s stats of season %q, type %q: rows name %v, want %v", tt.tool, tt.season, tt.seasonType, got, tt.want)
+		}
+	}
+}
+
+// Sleeper answers an argument that it does not know with a bare server error, with no
+// rows, or with players who have no stats. None of these says what to change.
+func TestStatQueriesRefuseUnknownArguments(t *testing.T) {
+	for _, tt := range []struct {
+		query sleeper.StatQuery
+		want  string // empty for a query that goes to Sleeper
+	}{
+		{sleeper.StatQuery{Category: "pts_ppr"}, `category must be stat (results) or proj (projections), not "pts_ppr"`},
+		{sleeper.StatQuery{Category: "Stat"}, `not "Stat"`},
+		{sleeper.StatQuery{SeasonType: "reg"}, `season_type must be pre, regular or post, not "reg"`},
+		{sleeper.StatQuery{SeasonType: "off"}, `not "off"`},
+		{sleeper.StatQuery{Category: "proj", SeasonType: "post"}, ""},
+		{sleeper.StatQuery{Category: "stat", SeasonType: "pre"}, ""},
+		{sleeper.StatQuery{Sport: "lcs", SeasonType: "spring"}, ""}, // another sport may have seasons of its own
+	} {
+		tt.query.Season, tt.query.Week = "2026", 1
+		svc, fake := newGraphQLReadsService(t, "", `{"data":{"stats":[],"games":[]}}`)
+		tools := statTools(t, svc)
+		if tt.query.Category == "" {
+			tools["scores"] = func(q *sleeper.StatQuery) ([]map[string]any, error) {
+				return svc.Scores(t.Context(), q.Sport, q.Season, q.SeasonType, q.Week, "")
+			}
+		}
+		for name, call := range tools {
+			q, before := tt.query, len(fake.recorded())
+			_, err := call(&q)
+			sent := len(fake.recorded()) - before
+			if tt.want == "" && (err != nil || sent != 1) {
+				t.Errorf("%s with %+v: got %v after %d requests, want an answer", name, tt.query, err, sent)
+			}
+			if tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want) || sent != 0) {
+				t.Errorf("%s with %+v: got %v after %d requests, want %q without one", name, tt.query, err, sent, tt.want)
+			}
+		}
+	}
+}
+
+// statTools returns the queries for stats by a short name.
+func statTools(t *testing.T, svc *Service) map[string]func(*sleeper.StatQuery) ([]map[string]any, error) {
+	t.Helper()
+	return map[string]func(*sleeper.StatQuery) ([]map[string]any, error){
+		"player": func(q *sleeper.StatQuery) ([]map[string]any, error) { return svc.PlayerStats(t.Context(), "4046", q) },
+		"season": func(q *sleeper.StatQuery) ([]map[string]any, error) { return svc.SeasonStats(t.Context(), q, false) },
+		"weekly": func(q *sleeper.StatQuery) ([]map[string]any, error) { return svc.WeeklyStats(t.Context(), q, false) },
 	}
 }
 
