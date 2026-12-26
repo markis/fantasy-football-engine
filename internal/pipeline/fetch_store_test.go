@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/mmcdole/gofeed"
+	"github.com/mmcdole/gofeed/v2"
 
 	"ff-engine/internal/db"
 )
@@ -133,6 +133,35 @@ func TestFeedFetch_StoresEntries(t *testing.T) {
 	script.wantCount(t, 1, feedPollMatch, `etag = '"v2"'`, scriptedID(90).String())
 }
 
+// Atom requires only <updated>, so the recency filter must also work without a
+// published date.
+func TestFeedFetch_SkipsOldAtomEntryWithoutPublishedDate(t *testing.T) {
+	entry := func(id string, age time.Duration) string {
+		return fmt.Sprintf(`<entry><id>%s</id><title>Bills notes</title><link href="https://news.example/%s"/><updated>%s</updated></entry>`,
+			id, id, time.Now().Add(-age).Format(time.RFC3339))
+	}
+	document := `<feed xmlns="http://www.w3.org/2005/Atom"><title>Feed</title>` +
+		entry("atom-new", time.Hour) + entry("atom-old", 60*24*time.Hour) + `</feed>`
+	url := newFeedServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, document) })
+	pool, script := newScriptedDB(
+		t,
+		onSQL(feedSourceMatch, feedSource(nil, nil)),
+		onSQL(feedRawMatch, scriptedIDs(80)),
+		onSQL("SELECT id FROM news_item", scriptedOK),
+		onSQL(feedInsertMatch, scriptedOK),
+		onSQL(feedPollMatch, scriptedOK),
+	)
+	got, err := newFeedTestFetcher(pool).Fetch(t.Context(), url, 45)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ItemsNew != 1 || got.ItemsSkippedOld != 1 {
+		t.Errorf("result = %+v, want 1 new and 1 skipped as old", *got)
+	}
+	script.wantCount(t, 1, feedInsertMatch, "'atom-new'")
+	script.wantCount(t, 0, feedInsertMatch, "'atom-old'")
+}
+
 func TestFeedEntries_FailedOneDoesNotStopTheOthers(t *testing.T) {
 	pool, script := newScriptedDB(
 		t,
@@ -141,8 +170,8 @@ func TestFeedEntries_FailedOneDoesNotStopTheOthers(t *testing.T) {
 			return scriptedAnswer{fails: strings.Contains(sql, "'guid-broken'")}
 		}},
 	)
-	feed := &gofeed.Feed{Items: []*gofeed.Item{
-		{GUID: "guid-broken", Title: "Cannot be stored"}, {GUID: "guid-fine", Title: "Fine"},
+	feed := &gofeed.Feed{Items: []gofeed.Item{
+		{ID: "guid-broken", Title: "Cannot be stored"}, {ID: "guid-fine", Title: "Fine"},
 	}}
 	var got FetchResult
 	if err := newFeedTestFetcher(pool).processFeedEntries(t.Context(), scriptedID(90), feed, scriptedID(80), 45, &got); err != nil {

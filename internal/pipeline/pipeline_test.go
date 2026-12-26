@@ -16,7 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"github.com/mmcdole/gofeed"
+	"github.com/mmcdole/gofeed/v2"
 	"github.com/pgvector/pgvector-go"
 
 	"ff-engine/internal/embed"
@@ -114,19 +114,20 @@ func TestURLAndContentHash(t *testing.T) {
 // --- feed item normalization ---
 
 func feedItem(link, title, content, description string, published *time.Time) *gofeed.Item {
-	return &gofeed.Item{Link: link, Title: title, Content: content, Description: description, PublishedParsed: published}
+	item := &gofeed.Item{Link: link, Title: title, Content: content, Description: description}
+	if published != nil {
+		item.Published = *published
+	}
+	return item
 }
 
 func TestExtractAuthor(t *testing.T) {
 	if got := extractAuthor(&gofeed.Item{}); got != "" {
 		t.Fatalf("no author: %q", got)
 	}
-	if got := extractAuthor(&gofeed.Item{Author: &gofeed.Person{Name: "Pat"}}); got != "Pat" {
-		t.Fatalf("author: %q", got)
-	}
-	item := &gofeed.Item{Authors: []*gofeed.Person{{Name: "Sam"}}}
-	if got := extractAuthor(item); got != "Sam" {
-		t.Fatalf("authors fallback: %q", got)
+	item := &gofeed.Item{Authors: []gofeed.Person{{Name: "Pat"}, {Name: "Sam"}}}
+	if got := extractAuthor(item); got != "Pat" {
+		t.Fatalf("first author: %q", got)
 	}
 }
 
@@ -161,12 +162,12 @@ func TestResolvePublished(t *testing.T) {
 		t.Fatalf("no timestamps: %v", got)
 	}
 	pub := time.Date(2026, 8, 1, 12, 0, 0, 0, time.FixedZone("X", 3600))
-	got := resolvePublished(&gofeed.Item{PublishedParsed: &pub})
+	got := resolvePublished(&gofeed.Item{Published: pub})
 	if got == nil || got.UTC().Hour() != 11 {
 		t.Fatalf("published must win and be UTC: %v", got)
 	}
 	upd := time.Date(2026, 8, 2, 0, 0, 0, 0, time.UTC)
-	got = resolvePublished(&gofeed.Item{UpdatedParsed: &upd})
+	got = resolvePublished(&gofeed.Item{Updated: upd})
 	if got == nil || !got.Equal(upd) {
 		t.Fatalf("updated fallback: %v", got)
 	}
@@ -175,7 +176,7 @@ func TestResolvePublished(t *testing.T) {
 func TestNormalizeFeedItem(t *testing.T) {
 	pub := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
 	item := feedItem("https://example.com/story/", "Big Story", "<p>Some article body text here.</p>", "Some article body text here.", &pub)
-	item.GUID = "guid-1"
+	item.ID = "guid-1"
 	n := normalizeFeedItem(item)
 	if n.guid != "guid-1" || n.title != "Big Story" {
 		t.Fatalf("identity fields wrong: %+v", n)
