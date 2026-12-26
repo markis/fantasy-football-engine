@@ -276,3 +276,80 @@ func TestIntegration_RosterValuesNameTeamDefenses(t *testing.T) {
 		}
 	}
 }
+
+func TestIntegration_GetPlayerNews(t *testing.T) {
+	pool := dbtest.Migrated(t)
+	for id, name := range map[string]string{
+		"1": "A.J. Brown", "2": "Ja'Marr Chase", "3": "Malik Washington", "4": "Brevyn Spann-Ford", "5": "Michael Carter",
+		"6": "Michael Carter", "7": "Amon-Ra St. Brown", "8": "Marvin Harrison Jr.", "9": "Quiet Player",
+	} {
+		dbtest.Exec(t, pool, `INSERT INTO player (sleeper_player_id, full_name, position, team_abbr, active)
+			VALUES ($1, $2, 'WR', 'SF', true)`, id, name)
+	}
+	dbtest.Exec(t, pool, `INSERT INTO player (sleeper_player_id, first_name, last_name, position, active)
+		VALUES ('BUF', 'Buffalo', 'Bills', 'DEF', true)`)
+
+	news := func(title, body, age string) {
+		t.Helper()
+		// Not marked relevant: enrichment does that later, if the LLM is up.
+		dbtest.Exec(t, pool, `INSERT INTO news_item (source_id, title, content_text, published_at)
+			SELECT id, $1, $2, now() - $3::interval FROM source ORDER BY name LIMIT 1`, title, body, age)
+	}
+	news("AJ Brown sits", "", "4 days")
+	news("A. J. Brown returns", "", "3 days")
+	news("Amon-Ra St. Brown has a day", "", "2 days")
+	news("Ja’Marr Chase questionable", "", "1 day")
+	news("Malik Nabers visits the Washington Commanders", "", "1 day")
+	news("Week 16 injury report", "Out: Malik\u00a0Washington (knee).", "1 hour")
+	news("Brevyn Spann\u2011Ford's catch", "", "1 day")
+	news("Michael Carter on injured reserve", "", "1 day")
+	news("Marvin Harrison is back", "", "1 day")
+	news("Bills win", "The Buffalo Bills won.", "1 day")
+	news("Old: Ja'Marr Chase", "", "40 days")
+
+	s := New(pool, nil, nil)
+	get := func(days, limit int, ids ...string) []map[string]any {
+		t.Helper()
+		entries, err := s.GetPlayerNews(t.Context(), ids, days, limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return entries
+	}
+	titles := func(entry map[string]any) []string {
+		items, _ := entry["items"].([]map[string]any)
+		return values(items, colTitle)
+	}
+
+	ids := []string{"1", "2", "3", "4", "5", "7", "8", "9", "BUF"}
+	want := [][]string{
+		{"A. J. Brown returns", "AJ Brown sits"}, // the newest first
+		{"Ja’Marr Chase questionable"},
+		{"Week 16 injury report"},
+		{"Brevyn Spann\u2011Ford's catch"},
+		{"Michael Carter on injured reserve"},
+		{"Amon-Ra St. Brown has a day"},
+		{"Marvin Harrison is back"},
+		{},
+		{"Bills win"},
+	}
+	entries := get(0, 0, ids...)
+	for i, entry := range entries {
+		if got := titles(entry); entry[colPlayerID] != ids[i] || !slices.Equal(got, want[i]) {
+			t.Errorf("player %s: got %q for %v, want %q", ids[i], got, entry[colPlayerID], want[i])
+		}
+		if shared := entry["shared_name"] == true; shared != (ids[i] == "5") {
+			t.Errorf("player %s: shared_name = %v", ids[i], shared)
+		}
+	}
+	const excerpt = "Out: Malik\u00a0Washington (knee).\nWeek 16 injury report"
+	if items, _ := entries[2]["items"].([]map[string]any); len(items) != 1 || items[0]["excerpt"] != excerpt {
+		t.Errorf("items = %v, want the excerpt %q", items, excerpt)
+	}
+	if got := titles(get(0, 1, "1")[0]); !slices.Equal(got, []string{"A. J. Brown returns"}) {
+		t.Errorf("limit 1: got %q, want only the newest", got)
+	}
+	if got := titles(get(60, 0, "2")[0]); len(got) != 2 {
+		t.Errorf("60 days: got %q, want the old item too", got)
+	}
+}

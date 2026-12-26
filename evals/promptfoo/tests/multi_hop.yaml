@@ -21,7 +21,7 @@
           - get_league_info
           - evaluate_roster|get_league_rosters
           - get_free_agents
-          - get_recent_news|search_news|get_stories|get_rankings
+          - get_recent_news|search_news|get_player_news|get_stories|get_rankings
         forbidden_tools:
           - sleeper_create_transaction
         must_include_any:
@@ -242,7 +242,7 @@
           - get_nfl_state
           - get_league_rosters|evaluate_roster
           - get_league_matchups|sleeper_scores
-          - search_news|search_facts|get_recent_news|get_player|get_players
+          - search_news|get_player_news|search_facts|get_recent_news|get_player|get_players
         forbidden_tools:
           - sleeper_create_transaction
     - type: llm-rubric

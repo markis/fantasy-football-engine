@@ -284,100 +284,6 @@ func (s *Service) GetStories(ctx context.Context, hours, limit int) ([]map[strin
 	return result, nil
 }
 
-// maxNewsPlayers bounds one GetPlayerNews request: each player costs an
-// embedding and a vector search.
-const maxNewsPlayers = 20
-
-// defaultPlayerNews is how many news items one player reports when the caller
-// names no limit.
-const defaultPlayerNews = 3
-
-// GetPlayerNews returns the recent news of each player in one call. It resolves
-// the players once and searches the news for each of them, which is the fan-out
-// an agent would otherwise do with one search_news per player. A player the
-// player table does not know reports found=false.
-func (s *Service) GetPlayerNews(
-	ctx context.Context,
-	playerIDs []string,
-	days *int,
-	perPlayer int,
-) ([]map[string]any, error) {
-	if len(playerIDs) == 0 {
-		return []map[string]any{}, nil
-	}
-	if len(playerIDs) > maxNewsPlayers {
-		return nil, fmt.Errorf("%w: %d requested, at most %d", errTooManyPlayerIDs, len(playerIDs), maxNewsPlayers)
-	}
-	perPlayer = rowLimit(perPlayer, defaultPlayerNews)
-
-	players, err := s.GetPlayers(ctx, playerIDs)
-	if err != nil {
-		return nil, err
-	}
-
-	result := make([]map[string]any, 0, len(players))
-	for _, p := range players {
-		playerID := fmt.Sprint(p[colPlayerID])
-		name := strField(p, colFullName)
-		pos := strField(p, colPosition)
-		team := strField(p, colTeam)
-		if name == "" {
-			result = append(result, map[string]any{colPlayerID: playerID, statusFound: false})
-			continue
-		}
-		// The position and team keep a search for a common name on the right player.
-		query := strings.Join([]string{name, pos, team}, " ")
-		items, searchErr := s.SearchNews(ctx, query, perPlayer, days, true)
-		if searchErr != nil {
-			return nil, searchErr
-		}
-		result = append(result, map[string]any{
-			colPlayerID: playerID,
-			colFullName: name,
-			"items":     newsAboutPlayer(items, name),
-		})
-	}
-	return result, nil
-}
-
-// newsAboutPlayer drops the items that do not name the player. A semantic search
-// for a bench player otherwise returns the nearest articles, which are often
-// about somebody else entirely, and the caller cannot tell "no news" from
-// "unrelated news". A shared surname alone is not enough: "Washington" in an
-// article about Parker Washington says nothing about Malik Washington.
-func newsAboutPlayer(items []map[string]any, fullName string) []map[string]any {
-	normalized := normalizeForName(fullName)
-	fields := strings.Fields(normalized)
-	if len(fields) == 0 {
-		return items
-	}
-	surname := fields[len(fields)-1]
-	given := ""
-	if len(fields) > 1 {
-		given = fields[0]
-	}
-
-	kept := make([]map[string]any, 0, len(items))
-	for _, item := range items {
-		text := normalizeForName(strField(item, colTitle) + " " + strField(item, "story"))
-		named := strings.Contains(text, normalized)
-		if !named && given != "" {
-			named = strings.Contains(text, surname) && strings.Contains(text, given)
-		}
-		if named {
-			kept = append(kept, item)
-		}
-	}
-	return kept
-}
-
-// normalizeForName folds a name or a text into the form both sides match on:
-// lower case, with the punctuation that splits a name turned into spaces.
-func normalizeForName(s string) string {
-	folded := strings.ToLower(s)
-	return strings.NewReplacer("-", " ", "'", "", ".", " ", ",", " ").Replace(folded)
-}
-
 // SearchFacts performs semantic search over extracted facts.
 func (s *Service) SearchFacts(ctx context.Context, query string, limit int) ([]map[string]any, error) {
 	limit = rowLimit(limit, 10)
@@ -577,13 +483,17 @@ func (s *Service) SearchPlayers(ctx context.Context, query string, position *str
 	return result, nil
 }
 
+// playerNameExpr is a player's full name. Sleeper gives a team defense a first and
+// last name ("Buffalo", "Bills") but no full name.
+const playerNameExpr = "COALESCE(NULLIF(p.full_name, ''), concat_ws(' ', p.first_name, p.last_name)) AS full_name"
+
 // GetPlayer returns full player profile.
 func (s *Service) GetPlayer(ctx context.Context, playerID string) (map[string]any, error) {
 	var sleeperID, fullName, pos, team, status, injStatus, injBodyPart, injNotes *string
 	var age, yearsExp *int
 	var active bool
 	err := s.pool.QueryRow(ctx, `
-		SELECT p.sleeper_player_id, p.full_name, p.position,
+		SELECT p.sleeper_player_id, `+playerNameExpr+`, p.position,
 		       COALESCE(NULLIF(p.team_abbr, ''), p.team, '') AS team,
 		       p.status, p.active, p.age, p.years_exp,
 		       p.injury_status, p.injury_body_part, p.injury_notes
@@ -616,7 +526,7 @@ func (s *Service) GetPlayers(ctx context.Context, playerIDs []string) ([]map[str
 	}
 
 	rows, err := s.pool.Query(ctx, `
-		SELECT p.sleeper_player_id, p.full_name, p.position,
+		SELECT p.sleeper_player_id, `+playerNameExpr+`, p.position,
 		       COALESCE(NULLIF(p.team_abbr, ''), p.team, '') AS team,
 		       p.status, p.active, p.age, p.years_exp,
 		       p.injury_status, p.injury_body_part, p.injury_notes
@@ -1349,8 +1259,7 @@ type rosterRow struct {
 // fetchRosterValues looks up a roster's players by Sleeper ID, in one batched
 // query instead of one QueryRow per player. The LEFT JOIN still means an
 // unranked player gets a row with a nil trade value; a player missing from the
-// player table entirely is missing from the result. Sleeper gives a team defense
-// a first and last name ("Buffalo", "Bills") but no full name.
+// player table entirely is missing from the result.
 func (s *Service) fetchRosterValues(
 	ctx context.Context,
 	players []string,
@@ -1364,7 +1273,7 @@ func (s *Service) fetchRosterValues(
 	}
 	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
 		SELECT p.sleeper_player_id,
-		       COALESCE(NULLIF(p.full_name, ''), concat_ws(' ', p.first_name, p.last_name)) AS full_name, p.position,
+		       `+playerNameExpr+`, p.position,
 		       COALESCE(NULLIF(p.team_abbr, ''), p.team, '') AS team, p.age, %s
 		FROM player p LEFT JOIN player_ranking r ON r.player_id = p.id AND r.source = $1 AND r.market = $2
 		WHERE p.sleeper_player_id = ANY($3)

@@ -14,8 +14,9 @@ func (s *Server) registerNewsTools() {
 	s.registerTool(Tool{
 		Name: "get_player_news",
 		Description: "Get recent news for several players in one call, instead of one search_news per player. " +
-			"Returns one entry per requested player ID with its newest matching items, newest first; days " +
-			"limits how old an item may be, and a player without news comes back with an empty items list. " +
+			"Returns one entry per requested player ID with the items that name the player, newest first, each " +
+			"with an excerpt around the name. A player without news in the period comes back with an empty items " +
+			"list. shared_name means that another active player has the same name, so check whom an item is about. " +
 			"At most 20 IDs.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
@@ -27,19 +28,19 @@ func (s *Server) registerNewsTools() {
 					schemaMinItems:    1,
 					schemaMaxItems:    20,
 				},
-				paramDays:  map[string]any{schemaType: schemaTypeInteger, schemaDescription: "Only items from last N days"},
-				paramLimit: map[string]any{schemaType: schemaTypeInteger, schemaDefault: 3, schemaDescription: "Items per player"},
+				paramDays: map[string]any{
+					schemaType: schemaTypeInteger, schemaDefault: 30, schemaDescription: "Only items from last N days",
+				},
+				paramLimit: map[string]any{
+					schemaType: schemaTypeInteger, schemaDefault: 3, schemaDescription: "Items per player, at most 10",
+				},
 			},
 			schemaRequired: []string{paramPlayerIDs},
 		},
 		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			var days *int // nil: any age. Like limit, 0 counts as omitted.
-			if n := getInt(args, paramDays, 0); n > 0 {
-				days = &n
-			}
-			return s.query.GetPlayerNews(ctx, toStrSlice(args[paramPlayerIDs]),
-				days, getInt(args, paramLimit, 3))
+			// The query applies the defaults: like limit, 0 days counts as omitted.
+			return s.query.GetPlayerNews(ctx, toStrSlice(args[paramPlayerIDs]), getInt(args, paramDays, 0), getInt(args, paramLimit, 0))
 		},
 	})
 
