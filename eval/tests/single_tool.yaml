@@ -41,6 +41,11 @@
         max_latency_ms: 15000
         must_call:
           - search_players|get_player|get_players
+        # get_player takes only a Sleeper id and the question gives a name, so the
+        # shortest loop is search_players, get_player, answer: 3 turns, no slack.
+        # This case used to take 8, shopping through news and stat tools (#138).
+        max_tool_calls: 3
+        max_turns: 3
         must_include_any:
           - ["Christian McCaffrey", "McCaffrey"]
           - ["RB", "running back"]
@@ -147,6 +152,9 @@
         expected_args:
           get_trending_players:
             trend_type: add
+        # The list holds only ids: one get_players call names them, but five
+        # get_player calls in a single turn are fine too.
+        max_tool_calls: 6
         forbid_raw_player_ids: true
     - type: llm-rubric
       transform: file://assertions/judge_transform.js

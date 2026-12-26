@@ -85,13 +85,14 @@
         max_latency_ms: 35000
         must_call:
           - evaluate_trade
-          - search_players
           - player_trade_value
         expected_args:
           # An omitted superflex also counts when league_id is a league the run
           # showed to be Superflex: the engine then uses that league's format.
           evaluate_trade:
             superflex: true
+          player_trade_value:
+            player_id: 4984 # Josh Allen
         custom_check: draft_pick_not_zero
         must_include_any:
           - ["Josh Allen"]
@@ -121,11 +122,12 @@
         max_latency_ms: 35000
         must_call:
           - evaluate_trade
-          - search_players
           - player_trade_value
         expected_args:
           evaluate_trade:
             superflex: false
+          player_trade_value:
+            player_id: 7564 # Ja'Marr Chase
         custom_check: draft_pick_not_zero
         must_include_any:
           - ["Ja'Marr Chase", "Chase"]
@@ -213,7 +215,7 @@
         must_call:
           - get_league_info
           - get_league_rosters
-          - evaluate_roster
+          - evaluate_roster|evaluate_league
         must_include_any:
           - ["contender", "pretender", "rebuilder", "rebuild", "contend"]
           - ["QB", "RB", "WR", "TE", "quarterback", "running back", "receiver", "tight end"]
@@ -222,7 +224,7 @@
       value: >
         GROUNDEDNESS: Every win-loss record, fpts total, starter slot, scoring bonus (PPR / TE bonus),
         player trade value, and player age cited in the audit matches get_league_info, get_league_rosters,
-        and evaluate_roster.
+        and evaluate_roster (or evaluate_league).
         COMPLETENESS & FORMAT FIT: Explicitly respects the league's Superflex / PPR / TE Premium settings
         and delivers a clear contender/pretender/rebuilder verdict backed by both standings and asset values.
 

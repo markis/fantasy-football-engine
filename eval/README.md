@@ -134,6 +134,23 @@ Notes for gateway-only runs:
 | `PF_RUNS` | `1` | Run every case N times and report a per-case pass rate. A 2/3 flake then shows as a rate, not a coin flip |
 | `PF_ARGS` | *(empty)* | Extra CLI flags forwarded to `promptfoo eval` (e.g. `PF_ARGS="--filter-pattern ktc --no-cache"`) |
 
+## Case limits
+
+`assertMcpCase` fails over-fetching as its own failure instead of letting it show
+up as latency. By default a `single_tool` case may use at most **3 tool calls and
+4 turns**; either ceiling can be overridden per case with `max_tool_calls` /
+`max_turns`, and `0` disables it (a blank or non-numeric value keeps the
+default). Multi-hop and edge cases have no default ceiling — they are expected to
+need several tools — but the same keys apply when a case should be held to one
+(the CMC profile case is capped at 3 turns).
+
+The system prompt also asks for the shortest loop that answers the question: a
+profile is `search_players` for the player id, then one `get_player`; a
+stat/ranking/news question is one call; several bare player ids are one
+`get_players`; a league-wide question uses `evaluate_league`/`evaluate_roster` once
+instead of one call per team; and market comps are added only when the question
+asks for them. The final answer counts as a turn, so a profile needs 3.
+
 ## Run artefacts and repeats
 
 `make eval` no longer writes a single shared `results/latest.json`. Each run writes
