@@ -264,9 +264,12 @@ full trace confirms it.
 
 `assertions/mcp_assertions.js:checkGrounding` checks record pairs and Sleeper IDs
 against the **untruncated** `metadata.toolCalls`, independent of the judge: a
-`7-21` must match a tool's `wins`/`losses` (or score) record or its literal
-rendering, and a 12+ digit id must appear in a tool result or in the question.
-Ranges such as "weeks 15-17" or "picks 25-27" are not records and are ignored.
+`7-21` must match a tool's `wins`/`losses` record, a game score (from either side) or
+its literal rendering, and a 12+ digit id must appear in a tool result or in the question.
+Ranges next to their unit ("weeks 15-17", "picks 25-27", "ages 25-26") are not
+records and are ignored. In a table, a pair counts as a record when the header of
+its own column (or the row's label) says so, so an age-band table next to a record
+table is fine.
 Player names are left to the rubric. Set `grounding: false` on a case whose answer
 must compute a value the tools never printed.
 
