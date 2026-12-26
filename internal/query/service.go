@@ -397,7 +397,7 @@ func (s *Service) recentNews(ctx context.Context, limit, hours int, relevantOnly
 	if relevantOnly {
 		sql += " AND ni.is_relevant = true"
 	}
-	sql += " ORDER BY COALESCE(ni.published_at, ni.fetched_at) DESC LIMIT $1"
+	sql += " ORDER BY COALESCE(ni.published_at, ni.fetched_at) DESC NULLS LAST LIMIT $1"
 	rows, err := s.pool.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query recent news: %w", err)

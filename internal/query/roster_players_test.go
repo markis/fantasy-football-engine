@@ -2,7 +2,10 @@ package query
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -47,6 +50,52 @@ func TestGetLeagueRostersFiltersOneRoster(t *testing.T) {
 	raw, err := service.GetLeagueRostersFor(context.Background(), "L1", 1)
 	if err != nil || len(raw) != 1 || int(raw[0].RosterID) != 1 {
 		t.Errorf("raw rosters = %v, %v, want only roster 1", raw, err)
+	}
+}
+
+// One team's resolved roster must fit in a small tool result, so a whole-league
+// response is not needed just to see a single team.
+func TestGetLeagueRostersWithPlayersOneRosterFitsTheBudget(t *testing.T) {
+	const perTeam = 30
+	ids := make([]string, 0, perTeam)
+	rows := make([][]string, 0, perTeam)
+	for i := range perTeam {
+		id := 2000 + i
+		ids = append(ids, strconv.Itoa(id))
+		rows = append(rows, []string{
+			strconv.Itoa(id), fmt.Sprintf("Player Number %d", i), "WR", "SF",
+			"27", strconv.Itoa(1200 - i*10),
+		})
+	}
+	roster := fmt.Sprintf(`[{"roster_id":1,"owner_id":"u1","players":["%s"],"starters":["%s"],`+
+		`"settings":{"wins":8,"losses":6,"ties":0,"waiver_position":4},"metadata":{"record":"8-6"}}]`,
+		strings.Join(ids, `","`), ids[0])
+
+	wire := newSvcWireDB(t, func(s svcWireStmt) svcWireReply {
+		if !strings.Contains(s.sql, "FROM player p") {
+			return svcWireReply{}
+		}
+		return svcWireReply{
+			types: []uint32{
+				pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
+				pgtype.Int4OID, pgtype.Int4OID,
+			},
+			rows: rows,
+		}
+	})
+	service := newSvcWireService(t, wire, roster)
+	service.SetLeagueFormats(map[string]models.LeagueFormat{"L1": {Market: new(1), NumQbs: 1}})
+
+	rosters, err := service.GetLeagueRostersWithPlayers(context.Background(), "L1", 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(rosters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) >= 10*1024 {
+		t.Errorf("one resolved %d-player roster is %d bytes, want under 10 KiB", perTeam, len(raw))
 	}
 }
 

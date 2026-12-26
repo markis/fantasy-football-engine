@@ -42,10 +42,10 @@ const playerNewsSQL = `
 		WHERE COALESCE(ni.is_news, true) AND COALESCE(ni.quality_score, 0) >= 0
 		  AND COALESCE(ni.published_at, ni.fetched_at) >= now() - make_interval(days => $2)
 		  AND concat_ws(E'\n', ni.content_text, ni.news_story, ni.title) ~* wanted.pattern
-		ORDER BY COALESCE(ni.published_at, ni.fetched_at) DESC
+		ORDER BY COALESCE(ni.published_at, ni.fetched_at) DESC NULLS LAST
 		LIMIT $3
 	) AS ni
-	ORDER BY wanted.n, COALESCE(ni.published_at, ni.fetched_at) DESC`
+	ORDER BY wanted.n, COALESCE(ni.published_at, ni.fetched_at) DESC NULLS LAST`
 
 // GetPlayerNews returns the newest articles that name each player, in one query
 // for all of them. A player that the player table does not know reports
