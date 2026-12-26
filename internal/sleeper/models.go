@@ -2,7 +2,11 @@
 // and GraphQL API.
 package sleeper
 
-import "strings"
+import (
+	"fmt"
+	"slices"
+	"strings"
+)
 
 // --- User / League / Roster (league-level objects) ---
 
@@ -94,6 +98,47 @@ type Roster struct {
 	Metadata  map[string]any  `json:"metadata"`
 }
 
+// Slots of a player on a roster. SlotReserve is Sleeper's IR spot: it is where the
+// manager put the player, not what the NFL team reports.
+const (
+	SlotStarter = "starter"
+	SlotBench   = "bench"
+	SlotTaxi    = "taxi"
+	SlotReserve = "reserve"
+)
+
+// EmptySlot stands in Starters for a lineup spot without a player.
+const EmptySlot = "0"
+
+// Slot returns the slot that a player of the roster fills.
+func (r *Roster) Slot(playerID string) string {
+	switch {
+	case slices.Contains(r.Starters, playerID):
+		return SlotStarter
+	case slices.Contains(r.Taxi, playerID):
+		return SlotTaxi
+	case slices.Contains(r.Reserve, playerID):
+		return SlotReserve
+	default:
+		return SlotBench
+	}
+}
+
+// Record returns the wins, losses and any ties of the team, as "9-5" or "9-5-1",
+// or "" before Sleeper counts them.
+func (r *Roster) Record() string {
+	wins, hasWins := r.Settings["wins"].(float64)
+	losses, hasLosses := r.Settings["losses"].(float64)
+	if !hasWins || !hasLosses {
+		return ""
+	}
+	record := fmt.Sprintf("%.0f-%.0f", wins, losses)
+	if ties, ok := r.Settings["ties"].(float64); ok && ties > 0 {
+		record += fmt.Sprintf("-%.0f", ties)
+	}
+	return record
+}
+
 // --- Matchup ---
 
 // Matchup models one entry from /league/<id>/matchups/<week>. Each object is
@@ -104,8 +149,9 @@ type Roster struct {
 // RosterID is the integer roster id. MatchupID is *FlexInt (nil for a null
 // matchup_id, e.g. a bye/unpaired entry). Points/CustomPoints are *FlexFloat
 // (nil for null; CustomPoints is a commissioner override). Starters/Players
-// are coerced []string of player/team-defense ids via FlexStringSlice. JSON
-// tags mirror Sleeper's snake_case keys for faithful MCP marshaling.
+// are coerced []string of player/team-defense ids via FlexStringSlice.
+// PlayersPoints has the points of each player by id. JSON tags mirror Sleeper's
+// snake_case keys for faithful MCP marshaling.
 type Matchup struct {
 	RosterID     FlexInt         `json:"roster_id"`
 	MatchupID    *FlexInt        `json:"matchup_id"`
@@ -113,6 +159,17 @@ type Matchup struct {
 	CustomPoints *FlexFloat      `json:"custom_points"`
 	Starters     FlexStringSlice `json:"starters"`
 	Players      FlexStringSlice `json:"players"`
+
+	PlayersPoints map[string]FlexFloat `json:"players_points,omitempty"`
+}
+
+// Score returns what the team scored, nil before the week. Points that the
+// commissioner set replace the counted ones.
+func (m *Matchup) Score() *FlexFloat {
+	if m.CustomPoints != nil {
+		return m.CustomPoints
+	}
+	return m.Points
 }
 
 // --- Transaction / TradedPick ---

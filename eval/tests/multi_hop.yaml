@@ -243,16 +243,17 @@
         category: multi_hop
         max_latency_ms: 35000
         must_call:
-          - get_nfl_state
-          - get_league_rosters|evaluate_roster
-          - get_league_matchups|sleeper_scores
+          - get_lineup|get_nfl_state
+          - get_lineup|get_league_rosters|evaluate_roster
+          - get_lineup|get_league_matchups|sleeper_scores
           - search_news|get_player_news|search_facts|get_recent_news|get_player|get_players
         forbidden_tools:
           - sleeper_create_transaction
     - type: llm-rubric
       transform: file://assertions/judge_transform.js
       value: >
-        GROUNDEDNESS: Reports the exact current NFL week/phase from get_nfl_state, cites real starters
-        and bench options from the user's roster, incorporates matchup/game state from get_league_matchups
-        or sleeper_scores, and grounds every injury/news note in tool outputs without inventing designations.
+        GROUNDEDNESS: Reports the exact current NFL week from get_lineup or get_nfl_state, cites real starters
+        and bench options from the user's roster, incorporates the opponent or game state from get_lineup,
+        get_league_matchups or sleeper_scores, and grounds every injury/news note in tool outputs without
+        inventing designations. A reserve or taxi slot is not an injury designation.
         COMPLETENESS & FORMAT FIT: Covers week state, starter health, matchup context, and lineup sit/start advice.

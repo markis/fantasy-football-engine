@@ -6,7 +6,7 @@ import (
 	"ff-engine/internal/query"
 )
 
-// registerTeamTools registers the roster and trade assessment tools.
+// registerTeamTools registers the lineup, roster and trade assessment tools.
 func (s *Server) registerTeamTools() {
 	userIDProp := map[string]any{schemaType: schemaTypeString}
 	required := []string{paramLeagueID}
@@ -15,6 +15,39 @@ func (s *Server) registerTeamTools() {
 	} else {
 		required = append(required, paramUserID)
 	}
+	// teamUser returns the user whose team a call is about.
+	teamUser := func(args map[string]any) string {
+		if userID := getStr(args, paramUserID); userID != "" {
+			return userID
+		}
+		return s.defaultUserID
+	}
+	s.registerTool(Tool{
+		Name: "get_lineup",
+		Description: "Get a fantasy team's week in one call: who starts, who sits, who is hurt and who the opponent is. " +
+			"Every player has a name, position, NFL team, slot, injury_status and points, and both teams have their " +
+			"record and points. No other call is needed for the current week, the rosters, the matchup or the names. " +
+			"slot (starter, bench, taxi or reserve) is where the manager put the player, and only injury_status is an " +
+			"NFL designation. empty_starter_slots counts lineup spots without a player. opponent is null in a week " +
+			"without a matchup; pass its user_id for that team's players.",
+		InputSchema: map[string]any{
+			schemaType: schemaTypeObject,
+			schemaProperties: map[string]any{
+				paramLeagueID: map[string]any{schemaType: schemaTypeString},
+				paramUserID:   userIDProp,
+				paramWeek: map[string]any{
+					schemaType: schemaTypeInteger,
+					schemaDescription: "NFL week; omit it for the current one. For a past week, taxi and reserve are " +
+						"still those of today",
+				},
+			},
+			schemaRequired: required,
+		},
+		Annotations: map[string]any{readOnlyHint: true},
+		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			return s.query.GetLineup(ctx, getStr(args, paramLeagueID), teamUser(args), getInt(args, paramWeek, 0))
+		},
+	})
 	s.registerTool(Tool{
 		Name: "evaluate_roster",
 		Description: "Get structured roster data with trade values for a user in a league. " + descValueSource +
@@ -30,13 +63,7 @@ func (s *Server) registerTeamTools() {
 		},
 		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			leagueID := getStr(args, paramLeagueID)
-			userID := getStr(args, paramUserID)
-			if userID == "" {
-				userID = s.defaultUserID
-			}
-			superflex := optionalSuperflex(args)
-			return s.query.EvaluateRoster(ctx, leagueID, userID, superflex)
+			return s.query.EvaluateRoster(ctx, getStr(args, paramLeagueID), teamUser(args), optionalSuperflex(args))
 		},
 	})
 

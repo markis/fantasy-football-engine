@@ -169,7 +169,7 @@ test. Leave them unset for the shipped budgets.
 | `JUDGE_MAX_TOKENS` | `2048` | `max_tokens` for the judge; too low and thinking models truncate before emitting the verdict |
 | `JUDGE_RESPONSE_FORMAT` | `json_object` | `response_format.type` for the judge; set `none` for endpoints without JSON mode |
 | `JUDGE_REASONING_EFFORT` | `low` | `reasoning_effort` for the judge; keeps thinking from consuming the token budget |
-| `PF_JUDGE_MAX_PER_CALL_CHARS` | `1500` | Per-tool-call evidence truncation fed to the judge; a call that returned a list gets five times as much. `eval/.env.example` pins `6000` |
+| `PF_JUDGE_MAX_PER_CALL_CHARS` | `1500` | Per-tool-call evidence truncation fed to the judge; a call that returned a list, a page or a lineup gets five times as much. `eval/.env.example` pins `6000` |
 | `PF_JUDGE_MAX_TOTAL_CHARS` | `18000` | Cap on total evidence across all tool calls in a trajectory. Unset, it grows past `18000` for runs of roughly 80 calls or more, so that each still shows some output; a value you set is a hard cap. `eval/.env.example` pins `40000` |
 | `SLEEPER_USER_ID` | Auto-discovered from `evaluate_roster` schema default | Sleeper owner `user_id` |
 | `EVAL_LEAGUE_ID` | Auto-discovered active dynasty league | League ID for roster/contention/fallback cases |
@@ -304,7 +304,7 @@ must compute a value the tools never printed.
    - Leaguemate trade-partner scouting dossier (`manager_profile` + `leaguemate_overlap`)
    - Cross-league `Breece Hall` top holder discovery + manager profile
    - Dynasty roster contention vs. rebuild audit (`get_league_info` + `get_league_rosters` + `evaluate_roster`)
-   - Weekly/playoff lineup readiness & starter injury audit
+   - Weekly/playoff lineup readiness & starter injury audit (`get_lineup` → news on the starters)
 
 3. **[`tests/edge_cases.yaml`](tests/edge_cases.yaml) (8 cases, `< 35000ms` budget):**
    - `"KTC rankings"` natural shorthand alias handling / recovery (`get_rankings`) *[smoke]*
