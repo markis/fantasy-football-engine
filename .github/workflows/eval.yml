@@ -113,8 +113,9 @@ jobs:
           # completion would replay an old server's answers and hide a regression.
           no-cache: "true"
           # 3 runs per case, 1 required. This is the rule PF_RUNS=3 make eval
-          # applies: a 2/3 flake is reported, only a case that passes none of its
-          # runs fails the job.
+          # applies without a baseline: a 2/3 flake is reported, only a case that
+          # passes none of its runs fails the job. The action cannot compare with
+          # eval/baseline-rates.json.
           repeat: "3"
           repeat-min-pass: "1"
           no-progress-bar: "true"

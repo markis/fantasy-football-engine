@@ -103,28 +103,38 @@ test('run artifacts are named from the alias and a UTC stamp', () => {
   assert.equal(runSlug({}), 'agent-default');
 });
 
-// What promptfoo would do, without a model: write the rows of its next run to --output.
+// What promptfoo would do, without a model: write the next row of each case that
+// --filter-pattern leaves to --output. A case without a next row is missing, as if
+// promptfoo stopped early.
 const FAKE_NPX = `#!/usr/bin/env node
 const fs = require('node:fs');
-const [results = [], ...later] = JSON.parse(fs.readFileSync('fake-runs.json', 'utf8'));
-fs.writeFileSync('fake-runs.json', JSON.stringify(later));
-fs.writeFileSync(process.argv[process.argv.indexOf('--output') + 1], JSON.stringify({ results: { results } }));
+const option = (name) => (process.argv.includes(name) ? process.argv[process.argv.lastIndexOf(name) + 1] : '');
+const cases = JSON.parse(fs.readFileSync('fake-cases.json', 'utf8'));
+const results = Object.entries(cases)
+  .filter(([id, rows]) => rows.length > 0 && new RegExp(option('--filter-pattern')).test('[' + id + '] What the case is about'))
+  .map(([id, rows]) => ({ testCase: { metadata: { id } }, ...rows.shift() }));
+fs.writeFileSync('fake-cases.json', JSON.stringify(cases));
+fs.writeFileSync(option('--output'), JSON.stringify({ results: { results } }));
 `;
 
 // Runs the runner in a repository of its own, so that the results of the real one
 // stay as they are, against an engine that reports the version that versionFor
-// returns for the harness commit. Each of the runs is the rows of one promptfoo run.
-// Returns the last artifact's context and what the runner printed.
-async function runEval(t, versionFor, runs = [[]]) {
+// returns for the harness commit. cases has the rows of each case, one per run.
+// Returns the context of the last full run, the rates if there are any, and the exit
+// code and output of the runner.
+async function runEval(t, versionFor, { cases = {}, env: settings = {}, baseline } = {}) {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'run-eval-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
-  for (const file of ['scripts/run-eval.mjs', 'providers/mcp_agent_provider.mjs']) {
+  for (const file of ['scripts/run-eval.mjs', 'scripts/baseline.mjs', 'providers/mcp_agent_provider.mjs']) {
     fs.cpSync(path.join(REPO_ROOT, 'eval', file), path.join(repo, 'eval', file));
   }
   const bin = path.join(repo, 'bin');
   fs.mkdirSync(bin);
   fs.writeFileSync(path.join(bin, 'npx'), FAKE_NPX, { mode: 0o755 });
-  fs.writeFileSync(path.join(repo, 'eval/fake-runs.json'), JSON.stringify(runs));
+  fs.writeFileSync(path.join(repo, 'eval/fake-cases.json'), JSON.stringify(cases));
+  if (baseline) {
+    fs.writeFileSync(path.join(repo, 'eval/baseline-rates.json'), JSON.stringify(baseline));
+  }
   // None of the machine's settings: they could sign the commit or bring a real token in.
   const env = { PATH: `${bin}:${path.dirname(process.execPath)}:${process.env.PATH}`, HOME: repo, GIT_CONFIG_NOSYSTEM: '1' };
   const git = (...args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' }).trim();
@@ -150,21 +160,23 @@ async function runEval(t, versionFor, runs = [[]]) {
       MCP_ENDPOINT: `http://127.0.0.1:${engine.address().port}/mcp`,
       AGENT_GATEWAY_URL: 'http://127.0.0.1:9',
       AGENT_GATEWAY_MODEL: 'fake',
-      PF_RUNS: String(runs.length),
+      ...settings,
     },
   });
   let output = '';
   child.stdout.on('data', (chunk) => (output += chunk));
   child.stderr.on('data', (chunk) => (output += chunk));
   const code = await new Promise((resolve) => child.on('close', resolve));
-  assert.equal(code, 0, output);
-  const artifact = JSON.parse(fs.readFileSync(path.join(repo, 'eval/results/latest.json'), 'utf8'));
-  return { harness, output, context: artifact.runContext };
+  const results = path.join(repo, 'eval/results');
+  const read = (name) => JSON.parse(fs.readFileSync(path.join(results, name), 'utf8'));
+  const ratesFile = fs.readdirSync(results).find((name) => name.endsWith('-rates.json'));
+  return { harness, code, output, context: read('latest.json').runContext, rates: ratesFile && read(ratesFile) };
 }
 
 test('an artifact names the engine build next to the harness commit', async (t) => {
   const deployed = '0123abc'.padEnd(40, '4');
-  const { harness, output, context } = await runEval(t, () => `v1.10.0+${deployed}`);
+  const { harness, code, output, context } = await runEval(t, () => `v1.10.0+${deployed}`);
+  assert.equal(code, 0, output);
   assert.equal(context.engineVersion, `v1.10.0+${deployed}`);
   assert.equal(context.engineCommit, deployed);
   assert.ok(harness.startsWith(context.gitSha), `gitSha = ${context.gitSha}, want ${harness}`);
@@ -184,19 +196,80 @@ test('the runner only warns about another or an unknown engine build', async (t)
 });
 
 test('repeats print the turns and prompt tokens that each case took', async (t) => {
-  const row = (id, turns, prompt) => ({
-    testCase: { metadata: { id } },
-    success: true,
-    response: { metadata: { turns }, tokenUsage: { prompt } },
+  const row = (turns, prompt) => ({ success: true, response: { metadata: { turns }, tokenUsage: { prompt } } });
+  const { output } = await runEval(t, () => 'dev', {
+    env: { PF_RUNS: '2' },
+    cases: {
+      steady: [row(3, 24100), row(3, 23900)],
+      varies: [row(3, 24100), row(5, 51499)],
+      native: [row(undefined, 9400), row(undefined, 9400)],
+    },
   });
-  const { output } = await runEval(t, () => 'dev', [
-    [row('steady', 3, 24100), row('varies', 3, 24100), row('native', undefined, 9400)],
-    [row('steady', 3, 23900), row('varies', 5, 51499), row('native', undefined, 9400)],
-  ]);
   assert.match(output, / 2\/2 100% {2}steady: 3 turns, 24k prompt tokens\n/);
   assert.match(output, / 2\/2 100% {2}varies: 3-5 turns, 24k-51k prompt tokens\n/);
   // promptfoo's own providers do not report their turns.
   assert.match(output, / 2\/2 100% {2}native: 9k prompt tokens\n/);
+});
+
+// The rows of a case that passes (P) or fails (F) its runs.
+const runs = (outcomes) => [...outcomes].map((outcome) => ({ success: outcome === 'P', failureReason: outcome === 'P' ? 0 : 1 }));
+const ratesOf = ({ cases }) => Object.fromEntries(cases.map(({ id, passes, runs: n }) => [id, `${passes}/${n}`]));
+
+test('repeats go on for the cases that flip', async (t) => {
+  const cases = { steady: runs('PPP'), flips: runs('PFPFFPPFPF'), broken: runs('FFF') };
+  const { output, rates, context } = await runEval(t, () => 'dev', { env: { PF_RUNS: '3' }, cases });
+  assert.deepEqual(ratesOf(rates), { broken: '0/3', flips: '5/10', steady: '3/3' });
+  assert.match(output, /more runs: flips\n/);
+  assert.equal(rates.complete, true);
+  assert.equal(rates.artifacts.length, 10);
+  // The newest result has every case, not only those that ran again.
+  assert.equal(context.run, 3);
+
+  const fewer = await runEval(t, () => 'dev', { env: { PF_RUNS: '3', PF_FLAKY_RUNS: '5' }, cases: { flips: runs('PFPFF') } });
+  assert.deepEqual(ratesOf(fewer.rates), { flips: '2/5' });
+  const none = await runEval(t, () => 'dev', { env: { PF_RUNS: '3', PF_FLAKY_RUNS: '0' }, cases: { flips: runs('PFP') } });
+  assert.deepEqual(ratesOf(none.rates), { flips: '2/3' });
+});
+
+test('an incomplete run fails the suite, whatever more runs could tell', async (t) => {
+  const { code, output, rates } = await runEval(t, () => 'dev', {
+    env: { PF_RUNS: '3' },
+    cases: { flips: runs('PFPFFPPFPF'), stopped: runs('PP') },
+  });
+  assert.equal(code, 1, output);
+  assert.equal(rates.complete, false);
+  assert.equal(rates.artifacts.length, 3);
+});
+
+test('with a baseline, only a case that got worse fails the suite', async (t) => {
+  const built = '0123abc'.padEnd(40, '4');
+  const { rates: recorded } = await runEval(t, () => `v1.10.0+${built}`, {
+    env: { PF_RUNS: '3' },
+    cases: { steady: runs('PPP'), flips: runs('PFPFFPPFPF'), broken: runs('FFF') },
+  });
+  const again = (cases, env = {}) =>
+    runEval(t, () => `v1.11.0+${'4'.repeat(40)}`, { env: { PF_RUNS: '3', ...env }, cases, baseline: recorded });
+
+  // Three failures of a case that passes every other time are no news, and neither is a
+  // case that never passed.
+  const same = await again({ steady: runs('PPP'), flips: runs('FFFPPFPFFP'), broken: runs('FFF') });
+  assert.equal(same.code, 0, same.output);
+  assert.deepEqual(ratesOf(same.rates), { broken: '0/3', flips: '4/10', steady: '3/3' });
+  assert.match(same.output, /baseline.*engine v1\.10\.0\+0123abc/);
+  assert.match(same.output, / 4\/10 {2}40% {2}flips.*5\/10 in the baseline/);
+
+  const worse = await again({ steady: runs('FFF'), flips: runs('PFPFFPPFPF'), broken: runs('FFF') });
+  assert.equal(worse.code, 1, worse.output);
+  assert.match(worse.output, / 0\/3 {3}0% {2}steady.*3\/3 in the baseline.*worse/);
+
+  // The baseline does not know this case, so it has to pass at least once.
+  const added = await again({ steady: runs('PPP'), added: runs('FFF') });
+  assert.equal(added.code, 1, added.output);
+
+  // Another judge grades in another way, so its rates say nothing about the engine.
+  const judge = await again({ steady: runs('PPP'), broken: runs('FFF') }, { JUDGE_MODEL: 'another' });
+  assert.equal(judge.code, 1, judge.output);
+  assert.match(judge.output, /Not compared with the baseline.*judgeModel/);
 });
 
 test('engineCommit reads the commit at the end of a version', () => {

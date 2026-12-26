@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeGatewayChatUrl } from '../providers/mcp_agent_provider.mjs';
+import { BASELINE_FILE, differentSettings, isWorse, needsMoreRuns, recordedRate } from './baseline.mjs';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PF_DIR = path.resolve(SCRIPT_DIR, '..');
@@ -21,6 +22,7 @@ const REPO_ROOT = path.resolve(PF_DIR, '..');
 const PROMPTFOO_VERSION = process.env.PF_PROMPTFOO_VERSION || '0.128.0';
 const DEFAULT_SINGLE_HOP_BUDGET_MS = 15000;
 const DEFAULT_MULTI_HOP_BUDGET_MS = 35000;
+const DEFAULT_FLAKY_RUNS = 10;
 const RESULTS_DIR = path.join(PF_DIR, 'results');
 // promptfoo's ResultFailureReason: 1 is a failed assertion, which sets row.error too.
 const FAILURE_REASON_ERROR = 2;
@@ -72,6 +74,10 @@ function buildRunContext(env, settings) {
     generatedAt: new Date().toISOString(),
     model: env.AGENT_GATEWAY_MODEL || env.GEMINI_MODEL || '',
     judgeModel: env.JUDGE_MODEL,
+    judgeEvidenceChars: {
+      perCall: env.PF_JUDGE_MAX_PER_CALL_CHARS || 'default',
+      total: env.PF_JUDGE_MAX_TOTAL_CHARS || 'default',
+    },
     promptfooVersion: PROMPTFOO_VERSION,
     gitSha: gitShortSha(),
     engineVersion: settings.engineVersion,
@@ -165,10 +171,57 @@ function effort({ turns, promptTokens }) {
   ].join(', ');
 }
 
-// failingCases is a case that passed none of its runs. A 2/3 has to be visible
-// as a flake, not absorbed into a verdict, so only 0/N counts as a failure.
-export function failingCases(cases) {
-  return cases.filter((entry) => entry.passes === 0);
+// failingCases are the cases that are worse than their baseline. One without a baseline
+// has to pass at least once: a 2/3 has to be visible as a flake, not absorbed into a
+// verdict.
+export function failingCases(cases, baseline) {
+  return cases.filter((entry) => {
+    const before = recordedRate(baseline, entry);
+    return before && entry.errors < entry.runs ? isWorse(before, entry) : entry.passes === 0;
+  });
+}
+
+// readBaseline returns the recorded rates, or null if there are none that a run with
+// these settings can be compared with.
+function readBaseline(context) {
+  if (!fs.existsSync(BASELINE_FILE)) {
+    return null;
+  }
+  const baseline = JSON.parse(fs.readFileSync(BASELINE_FILE, 'utf8'));
+  const { engineVersion, generatedAt } = baseline.runContext;
+  const recorded = `the baseline of ${generatedAt.slice(0, 10)}, engine ${engineVersion}`;
+  const different = differentSettings(baseline.runContext, context);
+  if (different.length > 0) {
+    console.log(`[eval] Not compared with ${recorded}: it has another ${different.join(', ')}.`);
+    return null;
+  }
+  console.log(`[eval] Compared with ${recorded}.`);
+  return baseline;
+}
+
+// caseLine is what the console shows about the runs of a case.
+function caseLine(entry, baseline) {
+  const describe = (rate) => {
+    const took = effort(rate);
+    return took ? `: ${took}` : '';
+  };
+  const rate = `${String(entry.passes).padStart(2)}/${entry.runs}`;
+  const pct = `${String(Math.round(entry.passRate * 100)).padStart(3)}%`;
+  const provider = entry.provider ? ` [${entry.provider}]` : '';
+  const before = recordedRate(baseline, entry);
+  const notes = [];
+  if (before) {
+    notes.push(`${before.passes}/${before.runs} in the baseline${describe(before)}`);
+  }
+  if (failingCases([entry], baseline).length > 0) {
+    notes.push(before ? 'worse than the baseline' : 'fails every run');
+  } else if (entry.passes < entry.runs) {
+    notes.push(entry.passes === 0 ? 'fails every run' : 'flaky');
+  }
+  if (entry.errors) {
+    notes.push(`${entry.errors} run${entry.errors === 1 ? '' : 's'} errored`);
+  }
+  return `  ${rate} ${pct}  ${[`${entry.id}${provider}${describe(entry)}`, ...notes].join(' | ')}`;
 }
 
 // hasIncompleteRun reports a run with no results, or with fewer than the fullest
@@ -563,6 +616,7 @@ async function main() {
   // Every run gets its own file. `--output` on the command line wins over the
   // config's outputPath, so two runs can no longer destroy each other.
   const runs = Math.max(1, Math.floor(Number(env.PF_RUNS || 1)) || 1);
+  const flakyRuns = Math.floor(Number(env.PF_FLAKY_RUNS || DEFAULT_FLAKY_RUNS)) || 0;
   const externalOutput = forwardedArgs.some((arg) => arg === '--output' || arg.startsWith('--output='));
   if (externalOutput) {
     console.log('[eval] --output was passed through: per-run artifacts and metadata are skipped.');
@@ -570,28 +624,24 @@ async function main() {
   fs.mkdirSync(RESULTS_DIR, { recursive: true });
   const stamp = utcStamp();
   const slug = runSlug(env);
+  const contextOf = (run) =>
+    buildRunContext(env, { engineVersion, configFile, providerFilter, isSmoke, run, runs });
   const artifacts = [];
   const artifactPaths = [];
   let anyRunFailed = false;
 
-  for (let run = 1; run <= runs; run++) {
+  const runSuite = async (run, filter = []) => {
     const baseName = `${slug}-${gitShortSha()}-${stamp}${runs > 1 ? `-r${run}` : ''}`;
     const artifactRel = path.join('results', `${baseName}.json`);
     const artifactPath = path.join(PF_DIR, artifactRel);
-    const context = buildRunContext(env, {
-      engineVersion,
-      configFile,
-      providerFilter,
-      isSmoke,
-      run,
-      runs,
-    });
-    if (runs > 1) {
+    if (filter.length > 0) {
+      console.log(`[eval] Run ${run} of the unclear cases -> ${artifactRel}`);
+    } else if (runs > 1) {
       console.log(`[eval] Run ${run}/${runs} -> ${artifactRel}`);
     } else {
       console.log(`[eval] Artifact -> ${artifactRel}`);
     }
-    const args = [...pfArgs];
+    const args = [...pfArgs, ...filter];
     if (!externalOutput) {
       args.push('--output', artifactRel);
     }
@@ -602,25 +652,48 @@ async function main() {
     const code = await runPromptfoo(args, env);
     anyRunFailed = anyRunFailed || code !== 0;
 
-    if (!externalOutput) {
-      const data = annotateArtifact(artifactPath, context);
-      artifacts.push(data);
-      artifactPaths.push(artifactPath);
-      if (data) {
-        fs.copyFileSync(artifactPath, path.join(RESULTS_DIR, 'latest.json'));
-      }
+    if (externalOutput) {
+      return null;
     }
+    const data = annotateArtifact(artifactPath, contextOf(run));
+    artifactPaths.push(artifactPath);
+    if (data && filter.length === 0) {
+      fs.copyFileSync(artifactPath, path.join(RESULTS_DIR, 'latest.json'));
+    }
+    return data;
+  };
+
+  for (let run = 1; run <= runs; run++) {
+    artifacts.push(await runSuite(run));
   }
 
   let cases = null;
+  let baseline = null;
+  let incomplete = false;
   if (!externalOutput && runs > 1) {
-    cases = summarizeRuns(artifacts);
+    baseline = readBaseline(contextOf(null));
+    // A few runs do not tell the rate of a case that flips, so those run again.
+    const unclear = summarizeRuns(artifacts).filter((entry) => needsMoreRuns(recordedRate(baseline, entry), entry));
+    const ids = [...new Set(unclear.map(({ id }) => id))];
+    const more = [];
+    incomplete = hasIncompleteRun(artifacts);
+    if (!incomplete && ids.length > 0 && flakyRuns > runs) {
+      console.log(`[eval] ${runs} runs do not settle these cases, so they get ${flakyRuns - runs} more runs: ${ids.join(', ')}`);
+      // The description of each case starts with its id in brackets.
+      const filter = ['--filter-pattern', `\\[(${ids.join('|')})\\]`];
+      for (let run = runs + 1; run <= flakyRuns; run++) {
+        more.push(await runSuite(run, filter));
+      }
+      incomplete = hasIncompleteRun(more);
+    }
+    cases = summarizeRuns([...artifacts, ...more]);
     const ratesPath = path.join(RESULTS_DIR, `${slug}-${gitShortSha()}-${stamp}-rates.json`);
     fs.writeFileSync(
       ratesPath,
       JSON.stringify(
         {
-          runContext: buildRunContext(env, { engineVersion, configFile, providerFilter, isSmoke, run: null, runs }),
+          runContext: contextOf(null),
+          complete: !incomplete,
           artifacts: artifactPaths.map((file) => path.relative(PF_DIR, file)),
           cases,
         },
@@ -628,39 +701,24 @@ async function main() {
         2,
       ),
     );
-    console.log(`[eval] Pass rates over ${runs} runs (${path.relative(PF_DIR, ratesPath)}):`);
+    console.log(`[eval] Pass rates (${path.relative(PF_DIR, ratesPath)}):`);
     for (const entry of cases) {
-      const rate = `${String(entry.passes).padStart(2)}/${entry.runs}`;
-      const pct = `${String(Math.round(entry.passRate * 100)).padStart(3)}%`;
-      let note = '';
-      if (entry.passes === 0) {
-        note = '  fails every run';
-      } else if (entry.passes < entry.runs) {
-        note = '  flaky';
-      }
-      if (entry.errors) {
-        note += ` (${entry.errors} run${entry.errors === 1 ? '' : 's'} errored)`;
-      }
-      const took = effort(entry);
-      console.log(
-        `  ${rate} ${pct}  ${entry.id}${entry.provider ? ` [${entry.provider}]` : ''}${took && `: ${took}`}${note}`,
-      );
+      console.log(caseLine(entry, baseline));
     }
   }
 
-  // With repeats, a flake is a measurement, not a failure: only a case that
-  // passes none of its runs, or an incomplete run, fails the suite. Otherwise
-  // sampling noise gates every PR.
+  // With repeats, a flake is a measurement, not a failure: only a case that is worse
+  // than its baseline (or passes none of its runs, without one) or an incomplete run
+  // fails the suite. Otherwise sampling noise gates every PR.
   let failed = anyRunFailed;
   if (cases) {
-    const incomplete = hasIncompleteRun(artifacts);
-    failed = incomplete || failingCases(cases).length > 0;
+    failed = incomplete || failingCases(cases, baseline).length > 0;
     if (incomplete) {
       console.error('[eval] At least one run wrote no results, or fewer than the others; treating the suite as failed.');
     }
     if (!failed && anyRunFailed) {
       console.log(
-        '[eval] One or more runs exited non-zero, but every case passed at least one run: reported as a rate.',
+        `[eval] One or more runs exited non-zero, but ${baseline ? 'no case is worse than its baseline' : 'every case passed at least one run'}: reported as a rate.`,
       );
     }
   }

@@ -13,7 +13,7 @@ MISE_EXEC := $(if $(shell command -v mise 2>/dev/null),mise exec --)
 GO := $(MISE_EXEC) go
 HK := $(MISE_EXEC) hk
 
-.PHONY: help build test test-integration test-coverage docker clean fmt lint lint-fix install-tools install-hooks check-all setup-dev deps run version eval eval-smoke eval-view eval-last eval-validate
+.PHONY: help build test test-integration test-coverage docker clean fmt lint lint-fix install-tools install-hooks check-all setup-dev deps run version eval eval-smoke eval-baseline eval-view eval-last eval-validate
 
 .DEFAULT_GOAL := help
 
@@ -81,6 +81,9 @@ eval: ## Run full Promptfoo end-to-end MCP evaluation suite
 eval-smoke: ## Run fast 3-case Promptfoo smoke check
 	PF_PROMPTFOO_VERSION=$(PROMPTFOO_VERSION) node ./eval/scripts/run-eval.mjs --smoke $(PF_ARGS)
 
+eval-baseline: ## Record the newest pass rates (or RATES=<file>) as the baseline of later runs
+	node ./eval/scripts/baseline.mjs $(RATES)
+
 eval-view: ## Launch Promptfoo web UI and print the newest result artifact
 	@ls -t eval/results/*.json 2>/dev/null | head -1 || true
 	cd eval && $(PROMPTFOO) view -y
@@ -89,7 +92,7 @@ eval-last: ## Print the newest eval result artifact
 	@ls -t eval/results/*.json 2>/dev/null | head -1
 
 eval-validate: ## Validate Promptfoo configs and run unit tests
-	node --test ./eval/assertions/mcp_assertions.test.mjs ./eval/providers/mcp_agent_provider.test.mjs ./eval/scripts/run-eval.test.mjs
+	node --test ./eval/assertions/mcp_assertions.test.mjs ./eval/providers/mcp_agent_provider.test.mjs ./eval/scripts/run-eval.test.mjs ./eval/scripts/baseline.test.mjs
 	cd eval && $(PROMPTFOO) validate config -c promptfooconfig.yaml
 	cd eval && $(PROMPTFOO) validate config -c promptfooconfig.agent.yaml
 	cd eval && $(PROMPTFOO) validate config -c promptfooconfig.ci.yaml
