@@ -1,7 +1,20 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
-import { runSlug, summarizeRuns, utcStamp } from './run-eval.mjs';
+import { REPO_ROOT, runSlug, summarizeRuns, utcStamp } from './run-eval.mjs';
+
+// REPO_ROOT has to be the repository itself: the git SHA in the artefact name
+// and the repo-root .env are both resolved from it. One '..' too many makes it
+// the parent directory, and then every run is named "unknown".
+test('REPO_ROOT is the repository root, not its parent', () => {
+  assert.equal(REPO_ROOT, path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..'));
+  assert.ok(fs.existsSync(path.join(REPO_ROOT, '.git')), `${REPO_ROOT} is not a git repository`);
+  assert.ok(fs.existsSync(path.join(REPO_ROOT, 'eval', 'promptfooconfig.yaml')), 'eval/ is not below REPO_ROOT');
+  assert.ok(fs.existsSync(path.join(REPO_ROOT, 'go.mod')), 'go.mod is not below REPO_ROOT');
+});
 
 // A case's outcome is a rate over runs, not one boolean. Two passes of three is
 // visibly different from three of three.

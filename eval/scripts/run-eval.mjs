@@ -14,7 +14,9 @@ import { normalizeGatewayChatUrl } from '../providers/mcp_agent_provider.mjs';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PF_DIR = path.resolve(SCRIPT_DIR, '..');
-const REPO_ROOT = path.resolve(PF_DIR, '..', '..');
+// eval/scripts -> eval -> repo root. The git SHA in the artifact names and the
+// repo-root .env are both resolved from here.
+const REPO_ROOT = path.resolve(PF_DIR, '..');
 const DEFAULT_REMOTE_MCP = 'https://ff-engine.markis.network/mcp';
 // Pinned to match eval/README.md; override with PF_PROMPTFOO_VERSION.
 const PROMPTFOO_VERSION = process.env.PF_PROMPTFOO_VERSION || '0.128.0';
@@ -556,4 +558,4 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   await main();
 }
 
-export { utcStamp, runSlug };
+export { REPO_ROOT, utcStamp, runSlug };
