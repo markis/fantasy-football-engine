@@ -933,6 +933,122 @@ test('formatOutputForJudge does not derive a bench from a matchup', () => {
   assert.doesNotMatch(evidence, /bench/);
 });
 
+// A team as evaluate_roster returns it, and evaluate_league for a full roster.
+function evaluatedTeam(team, size = 31) {
+  return {
+    league_id: '100000000000000001',
+    user_id: `5000000000000000${String(team).padStart(2, '0')}`,
+    source: 'FantasyCalc',
+    format: 'superflex',
+    as_of: '2026-12-26',
+    total_value: 60000 + team,
+    player_count: size,
+    win_now: 60000 + team,
+    win_now_rank: team,
+    future: 50000 + team,
+    future_rank: team + 1,
+    teams: 12,
+    zone: 'WIN-NOW-AGING',
+    value_by_position: { QB: 20000 + team, RB: 9000, WR: 25000, TE: 6000 },
+    age_bands: [
+      { ages: '23 and under', players: 3, value: 3873 },
+      { ages: '24-26', players: 12, value: 31074 },
+      { ages: '27-29', players: 10, value: 15054 },
+      { ages: '30 and over', players: 6, value: 10000 },
+    ],
+    roster: Array.from({ length: size }, (_, i) => ({
+      player_id: String(4000 + team * 100 + i),
+      full_name: `Player Number${team}x${i}`,
+      position: 'WR',
+      team: 'SF',
+      age: 21 + (i % 12),
+      trade_value: 9000 - i * 100,
+    })),
+  };
+}
+
+test('formatOutputForJudge shows the assessment of a roster, and every player', () => {
+  const call = (team) => ({ name: 'evaluate_roster', input: { user_id: String(team) }, output: JSON.stringify(evaluatedTeam(team)), is_error: false });
+  // Asked once, and often enough to be compacted.
+  for (const teams of [[7], [7, 8, 9]]) {
+    const evidence = formatOutputForJudge('Answer.', { metadata: { toolCalls: teams.map(call) } });
+    assert.doesNotMatch(evidence, /truncated/);
+    for (const fact of [
+      /"zone":"WIN-NOW-AGING"/,
+      /"win_now_rank":7/,
+      /"future":50007/,
+      /"value_by_position":\{"QB":20007,"RB":9000,"WR":25000,"TE":6000\}/,
+      /"ages":"24-26"[^}]*"value":31074/,
+      /Player Number7x30/,
+    ]) {
+      assert.match(evidence, fact);
+    }
+  }
+});
+
+test('formatOutputForJudge shows the zone and the best players of every team of a league', () => {
+  const teams = Array.from({ length: 12 }, (_, i) => {
+    const { roster, age_bands: _bands, value_by_position: _positions, ...team } = evaluatedTeam(i + 1);
+    const top_players = roster.slice(0, 5).map(({ player_id, full_name, position, trade_value }) => ({ player_id, full_name, position, trade_value }));
+    return { ...team, roster_id: i + 1, top_players };
+  });
+  const evidence = judgeEvidence({ name: 'evaluate_league', input: {}, output: JSON.stringify(teams) }, 1500, 18000);
+  assert.match(evidence, /\[compacted\]/);
+  assert.doesNotMatch(evidence, /truncated/);
+  assert.equal(evidence.match(/"zone":"WIN-NOW-AGING"/g).length, 12);
+  assert.match(evidence, /Player Number12x4/);
+});
+
+test('formatOutputForJudge shows the dossier, the standings and the holdings of a manager', () => {
+  const profile = {
+    username: 'rival',
+    display_name: 'Rival',
+    user_id: '500000000000000043',
+    leagues: Array.from({ length: 13 }, (_, i) => ({
+      name: `League Number ${i}`,
+      league_id: `1000000000000000${String(i).padStart(2, '0')}`,
+      is_owner_league: i < 3,
+      status: 'post_season',
+      has_superflex: true,
+      is_best_ball: false,
+      team_name: `Team Name ${i}`,
+      wins: i,
+      losses: 14 - i,
+      ties: 0,
+      roster_id: i + 1,
+    })),
+    standings: { leagues: 13, wins: 78, losses: 104, ties: 0, leagues_with_standings: 13, avg_win_pct: 0.429 },
+    most_held: Array.from({ length: 25 }, (_, i) => ({
+      player_id: String(4000 + i),
+      name: `Held Player${i}`,
+      position: 'RB',
+      team: 'SF',
+      injury_status: '',
+      leagues_owned: 5,
+      in_my_leagues: 1,
+      starting_somewhere: true,
+    })),
+    dossier: 'Rival holds 14 running backs against an average of 9.1. Ask for one of them. '.repeat(6).trim(),
+    dossier_date: '2026-12-20',
+  };
+  const call = (username) => ({ name: 'manager_profile', input: { username }, output: JSON.stringify(profile), is_error: false });
+  // Only a repeated call is compacted, and then the least held players go.
+  for (const [names, heldPlayers] of [[['rival'], 25], [['rival', 'rival2', 'rival3'], 15]]) {
+    const evidence = judgeEvidence(names.map(call), 6000, 40000);
+    assert.doesNotMatch(evidence, /truncated/);
+    for (const fact of [
+      profile.dossier,
+      '"dossier_date":"2026-12-20"',
+      '"wins":78',
+      'League Number 12',
+      'Team Name 12',
+      `Held Player${heldPlayers - 1}`,
+    ]) {
+      assert.ok(evidence.includes(fact), `${names.length} calls: no ${fact}`);
+    }
+  }
+});
+
 test('extractVerdictFromMessage falls back to reasoning when content is empty or elided', () => {
   const verdict = '{"reason": "matches the tool payload", "pass": true, "score": 1}';
 
@@ -1051,8 +1167,8 @@ test('formatOutputForJudge keeps most_held, standings and every league of a mana
       starting_somewhere: true,
       player_id: `p${i}`,
       // Bulk the real payload carries but the judge does not need; it pushes
-      // the output over the per-call budget so compaction runs.
-      bio: 'x'.repeat(400),
+      // the output over the budget of a list call so compaction runs.
+      bio: 'x'.repeat(1500),
     }));
     const profile = {
       username: 'ltreu',

@@ -152,13 +152,22 @@ func TestEvaluateRosterResults(t *testing.T) {
 	assertSameJSON(t, "EvaluateRoster", got, map[string]any{
 		"league_id": "lg", "user_id": "me", "total_value": 9000, "player_count": 3,
 		"source": "Dynasty Daddy", "format": "1QB",
+		"win_now": 9000, "win_now_rank": 1, "future": 9000, "future_rank": 1, "teams": 3, "zone": "CONTENDER",
+		"value_by_position": map[string]any{"QB": 9000, "K": 0},
+		"age_bands": []map[string]any{
+			{"ages": "23 and under", "players": 0, "value": 0},
+			{"ages": "24-26", "players": 0, "value": 0},
+			{"ages": "27-29", "players": 0, "value": 0},
+			{"ages": "30 and over", "players": 1, "value": 9000},
+			{"ages": "unknown", "players": 1, "value": 0},
+		},
 		"roster": []map[string]any{
 			{"player_id": "1", "full_name": "Josh Allen", "position": "QB", "team": "BUF", "age": 30, "trade_value": 9000},
 			{"player_id": "2", "found": false},
 			{"player_id": "3", "full_name": "Unranked", "position": "K", "team": "", "trade_value": 0},
 		},
 	})
-	db.assertLastStatement(t, []string{`= ANY( '{1,2,3}' )`}, nil)
+	db.assertLastStatement(t, []string{`= ANY( '{9,1,2,3}' )`}, nil)
 
 	got, err = db.svc.EvaluateRoster(t.Context(), "lg", "empty", new(false))
 	if err != nil {
@@ -167,10 +176,15 @@ func TestEvaluateRosterResults(t *testing.T) {
 	assertSameJSON(t, "EvaluateRoster of an empty roster", got, map[string]any{
 		"league_id": "lg", "user_id": "empty", "total_value": 0, "player_count": 0, "roster": []any{},
 		"source": "Dynasty Daddy", "format": "1QB",
+		"win_now": 0, "win_now_rank": 2, "future": 0, "future_rank": 2, "teams": 3, "zone": "TANKING",
+		"value_by_position": map[string]any{},
+		"age_bands": []map[string]any{
+			{"ages": "23 and under", "players": 0, "value": 0},
+			{"ages": "24-26", "players": 0, "value": 0},
+			{"ages": "27-29", "players": 0, "value": 0},
+			{"ages": "30 and over", "players": 0, "value": 0},
+		},
 	})
-	if last := db.last(t); !asksValuesDate(last) {
-		t.Errorf("an empty roster needs no lookup, got %s", last)
-	}
 
 	if got, err := db.svc.EvaluateRoster(t.Context(), "lg", "stranger", new(false)); !errors.Is(err, errRosterNotFound) {
 		t.Errorf("stranger: got %v with error %v, want errRosterNotFound", got, err)

@@ -31,8 +31,8 @@ func (s *Service) GetLineup(ctx context.Context, leagueID, userID string, week i
 	if err != nil {
 		return nil, err
 	}
-	roster := findRoster(rosters, userID)
-	if roster == nil {
+	mine := sleeper.RosterOf(rosters, userID)
+	if mine < 0 {
 		return nil, fmt.Errorf("%w for user %s in league %s", errRosterNotFound, userID, leagueID)
 	}
 	users, err := s.sleeper.GetLeagueUsers(ctx, leagueID)
@@ -44,8 +44,8 @@ func (s *Service) GetLineup(ctx context.Context, leagueID, userID string, week i
 		return nil, err
 	}
 
-	own, opposing := findMatchup(matchups, roster.RosterID)
-	team := *roster
+	team := rosters[mine]
+	own, opposing := findMatchup(matchups, team.RosterID)
 	if own != nil && len(own.Players) > 0 {
 		team.Players, team.Starters = own.Players, own.Starters
 	}

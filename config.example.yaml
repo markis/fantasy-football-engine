@@ -52,7 +52,7 @@ sleeper:
   #     market: 2              # FantasyCalc values for one format: 1 = 12-team 1QB, PPR; 2 = 12-team
   #                            # superflex, PPR, tight end premium (TEP 1.0); 3 = 10-team superflex,
   #                            # half PPR. If none of them fits, omit it for Dynasty Daddy values
-  #     type: "dynasty"        # or "redraft", which assess_teams skips
+  #     type: "dynasty"        # or "redraft": no team zones, and assess_teams skips it
 
 sources:
   - name: "Rotowire Fantasy News"

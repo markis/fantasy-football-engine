@@ -34,6 +34,7 @@ const (
 	standingsSQL    = "SELECT COALESCE(sum(lm.wins)"
 	tradeCountSQL   = "count(DISTINCT t.transaction_id) FILTER"
 	pickCountSQL    = "a.asset_type = 'pick'"
+	positionsSQL    = "GROUP BY p.position"
 	signalUpsertSQL = "INSERT INTO leaguemate_signal"
 	valuePlayersSQL = "SELECT p.sleeper_player_id, p.full_name, p.position, p.age"
 )
@@ -109,6 +110,11 @@ func signalScript(managers []string, overrides ...wireStmt) []wireStmt {
 		wireStmt{match: pickCountSQL, params: perUser, cols: counts(3), reply: func(wireCall) wireReply {
 			return wireReply{rows: [][]any{{4, 5, -1}}}
 		}},
+		wireStmt{
+			match: positionsSQL, params: []uint32{pgtype.TextOID, pgtype.TextArrayOID},
+			cols:  []uint32{pgtype.TextOID, pgtype.Int8OID, pgtype.Float8OID},
+			reply: func(wireCall) wireReply { return wireReply{rows: [][]any{{"RB", 14, 9.5}}} },
+		},
 		wireStmt{match: signalUpsertSQL},
 	)
 }
@@ -167,7 +173,7 @@ func TestLeaguemateAssessSnapshotsSignals(t *testing.T) {
 
 // A dossier on half the signals would block the manager for the whole week.
 func TestLeaguemateAssessSkipsManagerWithUnreadableSignals(t *testing.T) {
-	for _, broken := range []string{managerNameSQL, leagueCountSQL, standingsSQL, tradeCountSQL, pickCountSQL} {
+	for _, broken := range []string{managerNameSQL, leagueCountSQL, standingsSQL, tradeCountSQL, pickCountSQL, positionsSQL} {
 		t.Run(broken, func(t *testing.T) {
 			script := signalScript([]string{"alex", "blair"})
 			for i := range script {
@@ -245,7 +251,7 @@ func valuationStmt(rows ...[]any) wireStmt {
 	}
 }
 
-func TestTeamAssessValuesOwnRosterPerLeagueFormat(t *testing.T) {
+func TestTeamAssessValuesEveryRosterPerLeagueFormat(t *testing.T) {
 	routes := map[string]string{}
 	wantMarkets := []int32{}
 	var skipped string
@@ -276,8 +282,8 @@ func TestTeamAssessValuesOwnRosterPerLeagueFormat(t *testing.T) {
 	valued := database.calls(valuePlayersSQL)
 	markets := make([]int32, 0, len(valued))
 	for _, call := range valued {
-		if call.args[0] != "FantasyCalc" || !slices.Equal(call.args[2].([]any), []any{"4046", "6794"}) {
-			t.Errorf("valued %v, want owner's players on FantasyCalc", call.args)
+		if call.args[0] != "FantasyCalc" || !slices.Equal(call.args[2].([]any), []any{"9", "4046", "6794"}) {
+			t.Errorf("valued %v, want the players of the whole league on FantasyCalc", call.args)
 		}
 		markets = append(markets, call.args[1].(int32))
 	}
@@ -288,6 +294,36 @@ func TestTeamAssessValuesOwnRosterPerLeagueFormat(t *testing.T) {
 	}
 	if got, want := len(api.requested("/rosters")), len(wantMarkets)+1; got != want {
 		t.Errorf("read rosters of %d leagues, want %d (no redraft leagues)", got, want)
+	}
+}
+
+// The same players make a contender in one league and a weak team in another.
+func TestTeamAssessComparesWithTheLeague(t *testing.T) {
+	database := newWireDB(t, valuationStmt(
+		[]any{"mine", "Mine", "RB", 28, 6000, nil, nil}, // half of the value is left with age
+		[]any{"better", "Better", "WR", 24, 9000, nil, nil},
+		[]any{"best", "Best", "WR", 25, 9500, nil, nil},
+		[]any{"worse", "Worse", "WR", 24, 2000, nil, nil},
+		[]any{"worst", "Worst", "TE", 24, 1000, nil, nil},
+	))
+	const mine = `{"roster_id":1,"owner_id":"` + testOwnerID + `","players":["mine"]}`
+	api := newWireSleeper(t, map[string]string{
+		"/league/weak/rosters":   `[` + mine + `,{"roster_id":2,"players":["worse"]},{"roster_id":3,"players":["worst"]}]`,
+		"/league/strong/rosters": `[` + mine + `,{"roster_id":2,"players":["better"]},{"roster_id":3,"players":["best"]}]`,
+	})
+	assessor := NewTeamAssessor(database.pool, api.client)
+	assessor.SetOwner(testOwnerID, map[string]models.LeagueFormat{"weak": {Market: new(1)}, "strong": {Market: new(1)}})
+	logs := captureLogs(t)
+	if _, err := assessor.Assess(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"league_id=weak source=FantasyCalc market=1 sf=false win_now=6000 win_now_rank=1 future=3000 future_rank=1 teams=3 zone=CONTENDER",
+		"league_id=strong source=FantasyCalc market=1 sf=false win_now=6000 win_now_rank=3 future=3000 future_rank=3 teams=3 zone=TANKING",
+	} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("no %q in:\n%s", want, logs)
+		}
 	}
 }
 

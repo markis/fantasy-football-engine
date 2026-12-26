@@ -42,6 +42,8 @@ const KEY_FIELDS = [
   'title',
   'published_at',
   'published',
+  'zone',
+  'ages',
   'trade_value',
   'value',
   'tier',
@@ -58,6 +60,8 @@ const KEY_FIELDS = [
   'ties',
   'waiver_position',
   'waiver_budget_used',
+  'dossier',
+  'dossier_date',
 ];
 // Stat fields survive compaction: rubrics ground on numbers (PPR points, games,
 // snaps), so dropping them turns a passing case into a groundedness failure.
@@ -86,22 +90,24 @@ const MAX_FIELDS_PER_RECORD = 18;
 const MAX_NESTED_RECORDS = 15;
 // Nested lists that carry the grounded facts a repeated tool call must still
 // show: a manager's leagues hold the wins/losses records, ownership holds the
-// managers, a trade holds its assets.
+// managers, a trade holds its assets, an evaluated team its age bands and players.
 const NESTED_RECORD_FIELDS = [
   'leagues',
   'most_held',
   'owners',
   'packaged_with',
   'traded_for',
+  'age_bands',
   'roster',
+  'top_players',
   'items',
   'give',
   'get',
 ];
 // Nested objects that carry grounded facts: a roster's settings hold its
-// wins/losses and waiver position, a lineup names the opponent and a manager has
-// the standings over all leagues.
-const NESTED_OBJECT_FIELDS = ['settings', 'opponent', 'standings'];
+// wins/losses and waiver position, a lineup names the opponent, an evaluated team has
+// its value by position and a manager the standings over all leagues.
+const NESTED_OBJECT_FIELDS = ['settings', 'opponent', 'value_by_position', 'standings'];
 // The slots of a fantasy roster, in the order in which their names make way when
 // an output is over its budget.
 const SLOT_FIELDS = ['bench', 'starters', 'taxi', 'reserve'];
@@ -249,9 +255,10 @@ function compactOutput(parsed, namedSlots) {
 }
 
 // Names the field with the rows of an output that is a list with a header: the
-// items of a page, or the players of a lineup.
+// items of a page, the players of a lineup or an evaluated roster, or the leagues of
+// a manager.
 function rowsField(parsed) {
-  return ['items', 'players'].find((field) => Array.isArray(parsed?.[field]));
+  return ['items', 'players', 'roster', 'leagues'].find((field) => Array.isArray(parsed?.[field]));
 }
 
 // Compacts a JSON output to its key fields. Truncation cuts off the last records,

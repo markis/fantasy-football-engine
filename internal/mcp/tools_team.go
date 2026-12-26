@@ -50,7 +50,10 @@ func (s *Server) registerTeamTools() {
 	})
 	s.registerTool(Tool{
 		Name: "evaluate_roster",
-		Description: "Get structured roster data with trade values for a user in a league. " + descValueSource +
+		Description: "Get a user's roster in a league with trade values, and what it adds up to: value_by_position, " +
+			"age_bands, win_now (the value today) and future (what is left of it as the players age). zone is the " +
+			"team's place among all teams of the league by those two: CONTENDER, WIN-NOW-AGING, FRINGE/RETOOL (the " +
+			"middle), REBUILDING or TANKING. Quote these instead of adding up players. " + descValueSource +
 			"Returns data only — the agent does the reasoning.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
@@ -103,10 +106,10 @@ func (s *Server) registerTeamTools() {
 		Name: "evaluate_league",
 		Description: "Evaluate several teams in a league with trade values in one call, instead of calling " +
 			"evaluate_roster once per team. Each entry is the shape evaluate_roster returns, plus roster_id " +
-			"(the full roster, as before). Set include_players=false for a summary with total_value, " +
-			"player_count and the top_players by trade value. Pass user_ids to price only those managers; a " +
-			"manager without a roster reports found=false. roster_id prices only that team; it cannot be " +
-			"combined with user_ids.",
+			"(the full roster, as before). Set include_players=false for a summary with the totals, the zone and " +
+			"the top_players by trade value. Pass user_ids for only those managers; a manager without a roster " +
+			"reports found=false. roster_id returns only that team; it cannot be combined with user_ids. The " +
+			"zone always compares with every team of the league.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{

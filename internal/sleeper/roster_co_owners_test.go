@@ -31,3 +31,24 @@ func TestRosterCoOwnersRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+func TestRosterOf(t *testing.T) {
+	rosters := []Roster{
+		{RosterID: 1, CoOwners: FlexStringSlice{"both", "co"}},
+		{RosterID: 2, OwnerID: new(FlexString("both"))},
+		{RosterID: 3, OwnerID: new(FlexString("other")), CoOwnerID: new(FlexString("co-id"))},
+		{RosterID: 4},
+	}
+	for userID, want := range map[string]int{
+		"both":     1, // their own team goes before one that they co-manage
+		"co":       0,
+		"co-id":    2,
+		"stranger": -1,
+		" ":        -1,
+		"":         -1, // not the team without an owner
+	} {
+		if got := RosterOf(rosters, userID); got != want {
+			t.Errorf("RosterOf(%q) = %d, want %d", userID, got, want)
+		}
+	}
+}

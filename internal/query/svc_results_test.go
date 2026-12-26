@@ -295,14 +295,23 @@ func TestServiceEvaluateRosterResults(t *testing.T) {
 	assertSameJSON(t, "EvaluateRoster", got, map[string]any{
 		"league_id": svcLeagueWithMarket, "user_id": "me", "total_value": 7000, "player_count": 3,
 		"source": "FantasyCalc", "format": "1QB",
+		"win_now": 7000, "win_now_rank": 1, "future": 6300, "future_rank": 1, "teams": 2, "zone": "CONTENDER",
+		"value_by_position": map[string]any{"QB": 7000, "WR": 0},
+		"age_bands": []map[string]any{
+			{"ages": "23 and under", "players": 0, "value": 0},
+			{"ages": "24-26", "players": 0, "value": 0},
+			{"ages": "27-29", "players": 0, "value": 0},
+			{"ages": "30 and over", "players": 1, "value": 7000},
+			{"ages": "unknown", "players": 1, "value": 0},
+		},
 		"roster": []map[string]any{
 			{"player_id": "4046", "full_name": "Patrick Mahomes", "position": "QB", "team": "KC", "age": 31, "trade_value": 7000},
 			{"player_id": "1", "full_name": "Unranked Player", "position": "WR", "team": "SF", "trade_value": 0},
 			{"player_id": "404", "found": false},
 		},
 	})
-	if args := wire.statements("FROM player p")[0].args; !slices.Equal(args, []string{"FantasyCalc", "1", "{4046,1,404}"}) {
-		t.Errorf("arguments = %q, want the league's market and only the user's players", args)
+	if args := wire.statements("FROM player p")[0].args; !slices.Equal(args, []string{"FantasyCalc", "1", "{9,4046,1,404}"}) {
+		t.Errorf("arguments = %q, want the league's market and the players of the whole league", args)
 	}
 
 	_, err = service.EvaluateRoster(context.Background(), svcLeagueWithMarket, "stranger", new(false))

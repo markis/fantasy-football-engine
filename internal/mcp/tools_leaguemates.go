@@ -39,9 +39,11 @@ func (s *Server) registerLeaguemateTools() {
 	})
 	s.registerTool(Tool{
 		Name: "manager_profile",
-		Description: "Build a cross-league dossier for a leaguemate by their Sleeper @username or " +
-			"display_name: their tracked leagues (is_owner_league flags yours), aggregate standings, and " +
-			"players they hold in >=2 of these leagues. Use before any trade negotiation.",
+		Description: "Build a cross-league profile of a leaguemate by their Sleeper @username or " +
+			"display_name: their tracked leagues (is_owner_league flags yours), aggregate standings, " +
+			"players they hold in >=2 of these leagues, and the latest dossier on how to trade with them, " +
+			"written on dossier_date from their record, trades, picks and positions (absent if there is none). " +
+			"Use before any trade negotiation.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{

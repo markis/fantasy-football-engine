@@ -116,6 +116,8 @@ func (f *assessFixture) answer(backend *pgproto3.Backend, sql string) {
 		rows = [][]string{{"6", "1", "1"}}
 	case strings.Contains(sql, "a.pick_round = 1"):
 		rows = [][]string{{"17", "11", "-2"}}
+	case strings.Contains(sql, "GROUP BY p.position"):
+		// No roster is known.
 	case strings.Contains(sql, "interval '30 days'"):
 		rows = [][]string{{"23", "13"}}
 	case strings.Contains(sql, "count(DISTINCT"):
@@ -225,6 +227,7 @@ func TestAssess_SkipsLeaguemateWithIncompleteSignals(t *testing.T) {
 		"standings": "wins",
 		"trades":    "interval '30 days'",
 		"picks":     "a.pick_round = 1",
+		"positions": "GROUP BY p.position",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

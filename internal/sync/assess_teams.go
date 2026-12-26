@@ -70,32 +70,33 @@ func (a *TeamAssessor) Assess(ctx context.Context) (*TeamAssessResult, error) {
 			continue
 		}
 
-		myRoster := findRoster(rosters, a.userID)
-		if myRoster == nil {
+		mine := sleeper.RosterOf(rosters, a.userID)
+		if mine < 0 {
 			slog.Warn("no roster of the user in league", "league", leagueID, "user", a.userID)
 			continue
 		}
 
-		players := myRoster.Players
 		source, market, useSF := valuationTarget(&lf)
-		valuation, err := a.valuePlayers(ctx, players, source, market, useSF)
+		teams, err := a.valueTeams(ctx, rosters, source, market, useSF)
 		outcomes.Record(err)
 		if err != nil {
 			slog.Warn("value players", "league", leagueID, "err", err)
 			continue
 		}
 
-		winNow, future := scoreRoster(players, valuation)
-		zone := classifyZone(winNow, future)
+		standing := models.RankTeams(teams)[mine]
 		slog.Info("team assessment",
 			"league", lf.Name,
 			"league_id", leagueID,
 			"source", source,
 			"market", market,
 			"sf", useSF,
-			"win_now", winNow,
-			"future", future,
-			"zone", zone,
+			"win_now", teams[mine].WinNow,
+			"win_now_rank", standing.WinNowRank,
+			"future", teams[mine].Future,
+			"future_rank", standing.FutureRank,
+			"teams", len(teams),
+			"zone", standing.Zone,
 		)
 		result.LeaguesAssessed++
 	}
@@ -104,20 +105,31 @@ func (a *TeamAssessor) Assess(ctx context.Context) (*TeamAssessResult, error) {
 	return result, outcomes.Err(ctx, "assess teams")
 }
 
-// findRoster returns the roster that the user owns, else one that they
-// co-manage, or nil.
-func findRoster(rosters []sleeper.Roster, userID string) *sleeper.Roster {
-	var coManaged *sleeper.Roster
+// valueTeams returns the value of every roster of a league, in the order given.
+func (a *TeamAssessor) valueTeams(
+	ctx context.Context,
+	rosters []sleeper.Roster,
+	source string,
+	market int,
+	useSF bool,
+) ([]models.TeamValue, error) {
+	var players []string
 	for i := range rosters {
-		ownerID := util.StrOrEmpty(rosters[i].OwnerID.Ptr())
-		if ownerID == userID {
-			return &rosters[i]
-		}
-		if coManaged == nil && contains(rosterCoOwnerIDs(&rosters[i], ownerID), userID) {
-			coManaged = &rosters[i]
+		players = append(players, rosters[i].Players...)
+	}
+	valuation, err := a.valuePlayers(ctx, players, source, market, useSF)
+	if err != nil {
+		return nil, err
+	}
+	teams := make([]models.TeamValue, len(rosters))
+	for i := range rosters {
+		for _, sid := range rosters[i].Players {
+			if pv := valuation[sid]; pv != nil {
+				teams[i].Add(pv.tradeValue, pv.position, pv.age)
+			}
 		}
 	}
-	return coManaged
+	return teams, nil
 }
 
 type playerValuation struct {
@@ -126,19 +138,6 @@ type playerValuation struct {
 	position   string
 	age        *int
 	tradeValue float64
-}
-
-func scoreRoster(players []string, valuation map[string]*playerValuation) (float64, float64) {
-	var winNow, future float64
-	for _, sid := range players {
-		pv := valuation[sid]
-		if pv == nil {
-			continue
-		}
-		winNow += pv.tradeValue
-		future += pv.tradeValue * models.AgeFactor(pv.position, pv.age)
-	}
-	return winNow, future
 }
 
 // valuePlayers looks up the values of the given players. It returns an error
@@ -195,25 +194,4 @@ func (a *TeamAssessor) valuePlayers(
 		return nil, fmt.Errorf("iterate player values: %w", err)
 	}
 	return result, nil
-}
-
-// classifyZone maps a roster's current (winNow) and age-retained (future)
-// dynasty value to a competitive zone. Because models.AgeFactor is always in
-// (0, 1.0], future <= winNow for every roster; REBUILDING is therefore
-// identified by a modest current value paired with high youth retention
-// (futureRatio = future / winNow >= 0.75).
-func classifyZone(winNow, future float64) string {
-	if winNow > 50000 && future > 40000 {
-		return "CONTENDER"
-	}
-	if winNow > 40000 && future < 30000 {
-		return "WIN-NOW-AGING"
-	}
-	if winNow < 20000 {
-		return "TANKING"
-	}
-	if winNow < 30000 && future/winNow >= 0.75 {
-		return "REBUILDING"
-	}
-	return "FRINGE/RETOOL"
 }

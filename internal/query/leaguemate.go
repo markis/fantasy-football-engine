@@ -129,7 +129,8 @@ func (s *Service) LeaguemateOverlap(
 	}, nil
 }
 
-// ManagerProfile builds a cross-league dossier for a leaguemate.
+// ManagerProfile returns a leaguemate's leagues, standings and repeated players, and
+// the latest dossier about them.
 func (s *Service) ManagerProfile(ctx context.Context, username string) (map[string]any, error) {
 	handle := strings.TrimPrefix(strings.TrimSpace(username), "@")
 	if handle == "" {
@@ -185,14 +186,39 @@ func (s *Service) ManagerProfile(ctx context.Context, username string) (map[stri
 		return nil, err
 	}
 
-	return map[string]any{
+	profile := map[string]any{
 		"username":     util.StrOrEmpty(uname),
 		"display_name": util.StrOrEmpty(dname),
 		colUserID:      uid,
 		colLeagues:     leagues,
 		"standings":    standings,
 		"most_held":    mostHeld,
-	}, nil
+	}
+	if err := s.addDossier(ctx, uid, profile); err != nil {
+		return nil, err
+	}
+	return profile, nil
+}
+
+// addDossier adds the latest dossier that the assess_leaguemates job wrote about a
+// manager and the day it did, if there is one.
+func (s *Service) addDossier(ctx context.Context, uid string, profile map[string]any) error {
+	var dossier string
+	var written time.Time
+	err := s.pool.QueryRow(ctx, `
+		SELECT dossier, created_at FROM leaguemate_signal
+		WHERE user_id = $1 AND dossier <> ''
+		ORDER BY snapshot_date DESC LIMIT 1
+	`, uid).Scan(&dossier, &written)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("query the dossier of %s: %w", uid, err)
+	}
+	profile["dossier"] = dossier
+	profile["dossier_date"] = written.UTC().Format(time.DateOnly)
+	return nil
 }
 
 // fetchManagerLeagues lists the leagues a user manages, the owner's leagues first.

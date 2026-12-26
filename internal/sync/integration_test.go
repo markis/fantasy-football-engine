@@ -3,9 +3,11 @@ package sync
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -207,11 +209,24 @@ func TestIntegration_AssessLeaguemates(t *testing.T) {
 			('older', 'B', 'pick', 2, 1, 5),
 			('others', 'A', 'pick', 1, 1, 3),
 			('failed', 'A', 'pick', 1, 1, 2)`,
+		`INSERT INTO player (sleeper_player_id, position) VALUES
+			('q', 'QB'), ('r1', 'RB'), ('r2', 'RB'), ('w', 'WR'), ('kicker', 'K'), ('t', 'TE')`,
+		// League A has three teams with players and B two. The kicker, the player that
+		// nobody knows, and the leagues that are over or without 43 do not count.
+		`INSERT INTO leaguemate_roster_player (league_id, roster_id, sleeper_player_id) VALUES
+			('A', 2, 'r1'), ('A', 2, 'r2'), ('A', 2, 'kicker'), ('A', 2, 'nobody'),
+			('A', 1, 'q'), ('A', 1, 'w'), ('A', 3, 'r1'),
+			('B', 1, 'r1'), ('B', 1, 'q'), ('B', 2, 'w'),
+			('old', 2, 't'), ('C', 1, 't')`,
 	} {
 		dbtest.Exec(t, pool, sql)
 	}
 
-	chat := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	chat := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		const want = "Players by position (average team in the same leagues): QB 1 (0.8), RB 3 (1.5), WR 0 (0.8), TE 0 (0.0)"
+		if body, err := io.ReadAll(r.Body); err != nil || !strings.Contains(string(body), want) {
+			t.Errorf("prompt has no %q: %s, %v", want, body, err)
+		}
 		if _, err := w.Write([]byte(`{"choices":[{"message":{"content":"Offer picks."}}]}`)); err != nil {
 			t.Errorf("write answer: %v", err)
 		}
@@ -235,9 +250,10 @@ func TestIntegration_AssessLeaguemates(t *testing.T) {
 	assess(1)
 	got := dbtest.Rows[string](t, pool, `
 		SELECT concat_ws(' ', username, 'leagues', leagues_count, 'score', contender_score,
-			'trades', trade_count, trade_count_30d, 'picks', picks_acquired, picks_traded, net_firsts, dossier)
+			'trades', trade_count, trade_count_30d, 'picks', picks_acquired, picks_traded, net_firsts, position_bias, dossier)
 		FROM leaguemate_signal WHERE snapshot_date = $1 AND user_id <> '44'`, week)
-	if want := []string{"rival leagues 2 score 60 trades 2 1 picks 2 1 1 Offer picks."}; !slices.Equal(got, want) {
+	want := []string{`rival leagues 2 score 60 trades 2 1 picks 2 1 1 {"QB": 1, "RB": 3, "TE": 0, "WR": 0} Offer picks.`}
+	if !slices.Equal(got, want) {
 		t.Errorf("signals = %q, want %q", got, want)
 	}
 	assess(0) // everybody has a snapshot for this week
