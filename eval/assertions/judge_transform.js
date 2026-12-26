@@ -71,14 +71,22 @@ const SCALAR_PRIORITY = [
   'season',
 ];
 const MAX_FIELDS_PER_RECORD = 18;
-const MAX_NESTED_RECORDS = 10;
+const MAX_NESTED_RECORDS = 15;
 // Nested lists that carry the grounded facts a repeated tool call must still
 // show: a manager's leagues hold the wins/losses records, ownership holds the
 // managers, a trade holds its assets.
-const NESTED_RECORD_FIELDS = ['leagues', 'owners', 'packaged_with', 'traded_for', 'roster', 'items'];
+const NESTED_RECORD_FIELDS = [
+  'leagues',
+  'most_held',
+  'owners',
+  'packaged_with',
+  'traded_for',
+  'roster',
+  'items',
+];
 // Nested objects whose numbers carry grounded facts: a roster's settings hold
 // its wins/losses and waiver position.
-const NESTED_OBJECT_FIELDS = ['settings'];
+const NESTED_OBJECT_FIELDS = ['settings', 'standings'];
 
 function envNumber(name, fallback) {
   const raw = typeof process !== 'undefined' ? process.env?.[name] : undefined;

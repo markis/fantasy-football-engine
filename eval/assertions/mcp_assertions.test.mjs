@@ -703,3 +703,56 @@ test('single-hop cases fail when the model over-fetches, not only on latency', (
   assert.equal(checkToolCallCeiling(trace, { category: 'single_tool' }).pass, false);
   assert.equal(checkToolCallCeiling({ exposed: false, calls: [] }, { category: 'single_tool' }).pass, true);
 });
+
+test('formatOutputForJudge keeps most_held, standings and every league of a manager profile', () => {
+  const previousPerCall = process.env.PF_JUDGE_MAX_PER_CALL_CHARS;
+  const previousTotal = process.env.PF_JUDGE_MAX_TOTAL_CHARS;
+  // The workflow's window (eval/.env.example pins the same values).
+  process.env.PF_JUDGE_MAX_PER_CALL_CHARS = '6000';
+  process.env.PF_JUDGE_MAX_TOTAL_CHARS = '40000';
+  try {
+    const leagues = Array.from({ length: 13 }, (_, i) => ({
+      name: `League ${i + 1}`,
+      league_id: String(1312178509908545536n + BigInt(i)),
+      status: 'post_season',
+      wins: 20 - i,
+      losses: i,
+      ties: 0,
+      roster_id: i + 1,
+    }));
+    const mostHeld = Array.from({ length: 25 }, (_, i) => ({
+      name: i === 0 ? 'Garrett Wilson' : `Player ${i}`,
+      position: 'WR',
+      team: 'NYJ',
+      injury_status: null,
+      leagues_owned: 3,
+      in_my_leagues: false,
+      starting_somewhere: true,
+      player_id: `p${i}`,
+      // Bulk the real payload carries but the judge does not need; it pushes
+      // the output over the per-call budget so compaction runs.
+      bio: 'x'.repeat(400),
+    }));
+    const profile = {
+      username: 'ltreu',
+      display_name: 'LTreu',
+      leagues,
+      standings: { leagues: 13, wins: 52, losses: 18, ties: 0, leagues_with_standings: 13, avg_win_pct: 0.69 },
+      most_held: mostHeld,
+    };
+    const formatted = formatOutputForJudge('He is 52-18 and owns Garrett Wilson.', {
+      metadata: { toolCalls: [{ name: 'manager_profile', input: { username: 'ltreu' }, output: JSON.stringify(profile), is_error: false }] },
+    });
+    // The judge used to see 10 leagues with neither most_held nor standings, and
+    // then ruled the model's real portfolio data a hallucination.
+    assert.match(formatted, /\[compacted\]/);
+    assert.match(formatted, /Garrett Wilson/);
+    assert.match(formatted, /"wins":52/);
+    assert.match(formatted, /League 13/);
+  } finally {
+    if (previousPerCall === undefined) delete process.env.PF_JUDGE_MAX_PER_CALL_CHARS;
+    else process.env.PF_JUDGE_MAX_PER_CALL_CHARS = previousPerCall;
+    if (previousTotal === undefined) delete process.env.PF_JUDGE_MAX_TOTAL_CHARS;
+    else process.env.PF_JUDGE_MAX_TOTAL_CHARS = previousTotal;
+  }
+});
