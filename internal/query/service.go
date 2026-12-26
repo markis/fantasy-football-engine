@@ -1000,6 +1000,7 @@ func (s *Service) EvaluateRoster(ctx context.Context, leagueID, userID string, s
 	if err != nil {
 		return nil, err
 	}
+	items[0][colUserID] = userID // the user asked for, who can be a co-manager
 	return items[0], nil
 }
 
@@ -1056,16 +1057,28 @@ func pricedRoster(leagueID string, roster *sleeper.Roster, found map[string]rost
 	}
 }
 
+// maxLeagueUsers bounds the users of one EvaluateLeague request: no fantasy
+// league has more teams than this.
+const maxLeagueUsers = 32
+
+// errTooManyUserIDs reports an EvaluateLeague request over maxLeagueUsers.
+var errTooManyUserIDs = errors.New("too many user ids")
+
 // EvaluateLeague returns a priced roster for every team in a league, or for the
 // users named in userIDs. With userIDs the result follows that order, and a user
 // without a roster reports found=false; without them it follows the league's
 // roster order. A nil superflex is looked up, see leagueSuperflex.
+//
+// user_id is the user asked for, who can be a co-manager, or else the owner.
 func (s *Service) EvaluateLeague(
 	ctx context.Context,
 	leagueID string,
 	userIDs []string,
 	superflex *bool,
 ) ([]map[string]any, error) {
+	if len(userIDs) > maxLeagueUsers {
+		return nil, fmt.Errorf("%w: %d requested, at most %d", errTooManyUserIDs, len(userIDs), maxLeagueUsers)
+	}
 	rosters, err := s.sleeper.GetLeagueRosters(ctx, leagueID)
 	if err != nil {
 		return nil, err
@@ -1107,6 +1120,7 @@ func (s *Service) EvaluateLeague(
 			continue
 		}
 		items[next]["roster_id"] = r.RosterID
+		items[next][colUserID] = userIDs[i]
 		result = append(result, items[next])
 		next++
 	}
@@ -1212,8 +1226,12 @@ func (s *Service) GetLeagueRostersWithPlayers(ctx context.Context, leagueID stri
 }
 
 // findRoster returns the roster that the user owns, else one that they
-// co-manage, or nil.
+// co-manage, or nil. A blank userID finds nothing: it would match a team without
+// an owner.
 func findRoster(rosters []sleeper.Roster, userID string) *sleeper.Roster {
+	if strings.TrimSpace(userID) == "" {
+		return nil
+	}
 	var coManaged *sleeper.Roster
 	for i := range rosters {
 		r := &rosters[i]

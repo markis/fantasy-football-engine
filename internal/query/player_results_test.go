@@ -186,6 +186,9 @@ func TestEvaluateRosterOfCoManager(t *testing.T) {
 			if got["player_count"] != tc.players {
 				t.Errorf("player_count = %v, want %d", got["player_count"], tc.players)
 			}
+			if got["user_id"] != "me" {
+				t.Errorf("user_id = %v, want the user asked for", got["user_id"])
+			}
 		})
 	}
 }

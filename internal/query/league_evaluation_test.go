@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -103,5 +104,40 @@ func TestEvaluateRosterKeepsItsShape(t *testing.T) {
 	}
 	if _, ok := roster["roster_id"]; ok {
 		t.Errorf("roster = %v, want no roster_id: evaluate_roster never reported one", roster)
+	}
+}
+
+// A co-manager gets the team under the ID they asked for, and a blank ID must not
+// find the team that has no owner.
+func TestEvaluateLeagueOfCoManagerAndBlankUser(t *testing.T) {
+	const rosters = `[{"roster_id":1,"owner_id":null,"players":["1"]},
+		{"roster_id":2,"owner_id":"partner","co_owners":["me"],"players":["2"]}]`
+	db := newStagedDB(t, rosters, stagedReply{"player_ranking r", fakeResult{}})
+
+	teams, err := db.svc.EvaluateLeague(t.Context(), "lg", []string{"me", "", "partner"}, new(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(teams) != 3 {
+		t.Fatalf("got %d teams, want one per requested user", len(teams))
+	}
+	for i, want := range []string{"me", "", "partner"} {
+		if teams[i]["user_id"] != want {
+			t.Errorf("teams[%d] has user_id %v, want %q", i, teams[i]["user_id"], want)
+		}
+	}
+	if teams[1]["found"] != false {
+		t.Errorf("blank user = %v, want found=false", teams[1])
+	}
+}
+
+func TestEvaluateLeagueRejectsTooManyUsers(t *testing.T) {
+	service, wire := newLeagueEvaluationService(t)
+	_, err := service.EvaluateLeague(context.Background(), "L1", make([]string, maxLeagueUsers+1), new(false))
+	if !errors.Is(err, errTooManyUserIDs) {
+		t.Errorf("err = %v, want errTooManyUserIDs", err)
+	}
+	if n := len(wire.statements("FROM player p")); n != 0 {
+		t.Errorf("issued %d value queries, want none", n)
 	}
 }
