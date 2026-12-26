@@ -230,8 +230,10 @@ func TestProviderTimeoutIsNotRetried(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = prov.GenerateTurn(t.Context(), &eval.TurnRequest{}); err == nil || requests.Load() != 1 {
-		t.Errorf("err=%v requests=%d, want a failure after one", err, requests.Load())
+	// On a busy machine the client can give up before its request gets to the
+	// handler, so none is fine too. Only a second one is a retry.
+	if _, err = prov.GenerateTurn(t.Context(), &eval.TurnRequest{}); err == nil || requests.Load() > 1 {
+		t.Errorf("err=%v requests=%d, want a failure without a retry", err, requests.Load())
 	}
 }
 
