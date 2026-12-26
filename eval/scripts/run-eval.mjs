@@ -105,7 +105,8 @@ function annotateArtifact(file, context) {
 }
 
 // summarizeRuns turns N artifacts into a pass rate per case and provider, so a 2/3
-// flake is not reported as a coin flip.
+// flake is not reported as a coin flip. It also lists the turns and prompt tokens of
+// each run, or null for one that did not report them.
 export function summarizeRuns(artifacts) {
   const byCase = new Map();
   for (const data of artifacts) {
@@ -122,8 +123,18 @@ export function summarizeRuns(artifacts) {
       // to tell them apart.
       const provider = row?.provider?.label || row?.provider?.id;
       const key = JSON.stringify([id, provider]);
-      const entry = byCase.get(key) || { id, ...(provider && { provider }), passes: 0, runs: 0, errors: 0 };
+      const entry = byCase.get(key) || {
+        id,
+        ...(provider && { provider }),
+        passes: 0,
+        runs: 0,
+        errors: 0,
+        turns: [],
+        promptTokens: [],
+      };
       entry.runs += 1;
+      entry.turns.push(row?.response?.metadata?.turns ?? null);
+      entry.promptTokens.push(row?.response?.tokenUsage?.prompt ?? null);
       if (row?.success) {
         entry.passes += 1;
       } else if (row?.failureReason === FAILURE_REASON_ERROR) {
@@ -135,6 +146,23 @@ export function summarizeRuns(artifacts) {
   return [...byCase.values()]
     .map((entry) => ({ ...entry, passRate: entry.runs ? entry.passes / entry.runs : 0 }))
     .sort((a, b) => a.id.localeCompare(b.id) || (a.provider ?? '').localeCompare(b.provider ?? ''));
+}
+
+// effort is what the runs of a case took, such as "3-5 turns, 24k-51k prompt tokens".
+// It leaves out what no run reported.
+function effort({ turns, promptTokens }) {
+  const range = (values, unit, format = String) => {
+    const known = values.filter((value) => value !== null);
+    if (known.length === 0) {
+      return [];
+    }
+    const ends = [Math.min(...known), Math.max(...known)].map(format);
+    return [`${[...new Set(ends)].join('-')} ${unit}`];
+  };
+  return [
+    ...range(turns, 'turns'),
+    ...range(promptTokens, 'prompt tokens', (tokens) => `${Math.round(tokens / 1000)}k`),
+  ].join(', ');
 }
 
 // failingCases is a case that passed none of its runs. A 2/3 has to be visible
@@ -613,7 +641,10 @@ async function main() {
       if (entry.errors) {
         note += ` (${entry.errors} run${entry.errors === 1 ? '' : 's'} errored)`;
       }
-      console.log(`  ${rate} ${pct}  ${entry.id}${entry.provider ? ` [${entry.provider}]` : ''}${note}`);
+      const took = effort(entry);
+      console.log(
+        `  ${rate} ${pct}  ${entry.id}${entry.provider ? ` [${entry.provider}]` : ''}${took && `: ${took}`}${note}`,
+      );
     }
   }
 

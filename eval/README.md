@@ -191,13 +191,30 @@ up as latency. By default a `single_tool` case may use at most **3 tool calls an
 4 turns**; either ceiling can be overridden per case with `max_tool_calls` /
 `max_turns`, and `0` disables it (a blank or non-numeric value keeps the
 default). Multi-hop and edge cases have no default ceiling — they are expected to
-need several tools — but the same keys apply when a case should be held to one
-(the CMC profile case is capped at 2 calls and 3 turns).
+need several tools — but the same keys apply when a case should be held to one.
+`max_prompt_tokens` limits the prompts of all turns together, and no category has a
+default for it.
+
+Four cases are held to turns and prompt tokens, and to no latency budget
+(`max_latency_ms: 0`). Those two are up to the model; the time per turn is up to the
+gateway, and varied from 1 to 20 s between runs (#138).
+
+| Case | Turns | Prompt tokens | With one call per turn |
+| --- | --- | --- | --- |
+| `single_player_lookup_cmc` (at most 2 calls) | 3 | 30,000 | 3 turns, 17,000 tokens |
+| `multihop_sf_waiver_drop_add_audit` | 6 | 100,000 | 6 turns, 52,000 tokens |
+| `multihop_roster_contention_audit` | 6 | 100,000 | 5 turns, 48,000 tokens |
+| `multihop_playoff_readiness_audit` | 6 | 100,000 | 5 turns, 46,000 tokens |
+
+The last column was not measured with a model: it is a scripted loop on the engine
+with a league of 12 teams and 31 players per team, counted with the `o200k_base`
+tokenizer. The list of tools alone is about 5,300 tokens, in every turn.
 
 The system prompt also asks for the shortest loop that answers the question: a
 player, stats, rankings, scores or news question is one call; a league-wide question
-uses `evaluate_league`/`evaluate_roster` once instead of one call per team; and market
-comps are added only when the question asks for them. It says nothing about how to
+uses `evaluate_league`/`evaluate_roster` once instead of one call per team; market
+comps are added only when the question asks for them; and calls that do not need each
+other's results go into one turn. It says nothing about how to
 find a player id: every player tool takes a name. The final answer counts as a turn,
 so a profile needs 2.
 
@@ -221,7 +238,10 @@ Every answer has the version too, as `metadata.engineVersion`. The GitHub workfl
 not use the runner, so in its artifact this is the only record of the engine.
 
 `PF_RUNS=3 make eval` runs every case three times and writes a `*-rates.json`
-summary with a `passes/runs` rate per case and provider. The console summary marks
+summary with a `passes/runs` rate per case and provider, and the `turns` and
+`promptTokens` of each run. The console shows the range of both, so
+`PF_RUNS=10 make eval PF_ARGS="--filter-pattern single_player_lookup_cmc"` tells how
+often that case keeps to its ceilings. The console summary also marks
 each case that passes some but not all of its runs as `flaky` and each 0/N as
 `fails every run`. With repeats the exit status is non-zero only when a case passes
 **none** of its runs on a provider, or when a run is incomplete (it wrote no results,
@@ -239,7 +259,9 @@ Promptfoo UI.
 ## Latency budgets and evidence truncation
 
 The shipped budgets (`15000ms` single-hop, `35000ms` multi-hop) were calibrated for a
-fast hosted model. The gateway aliases this suite is often pointed at spend 5–18s per
+fast hosted model. They come from the category of a case. A `max_latency_ms` on the case
+wins over `PF_SINGLE_HOP_BUDGET_MS` and `PF_MULTI_HOP_BUDGET_MS`, so set it only to `0`,
+for no budget. The gateway aliases this suite is often pointed at spend 5–18s per
 turn, so a multi-hop case over 35s may be *turn count*, not provider slowness. Prefer
 `PF_MAX_TURNS` plus the convergence notice in `providers/mcp_agent_provider.mjs` over
 raising the budget; if a case still exceeds it after the loop converges, set
@@ -346,7 +368,6 @@ Append an entry to `tests/single_tool.yaml`, `tests/multi_hop.yaml`, or `tests/e
       value: file://assertions/mcp_assertions.js:assertMcpCase
       config:
         category: multi_hop
-        max_latency_ms: 35000
         must_call:
           - get_league_info
           - evaluate_roster|get_league_rosters # '|' allows valid alternatives

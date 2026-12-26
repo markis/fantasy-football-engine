@@ -375,11 +375,16 @@ function budgetFromEnv(name, fallback) {
 
 function checkLatencyBudget(context, config) {
   const latencyMs = context?.providerResponse?.latencyMs ?? context?.latencyMs;
-  const baseBudget =
-    Number(config?.max_latency_ms) ||
-    (config?.category === 'single_tool'
+  const baseBudget = configuredLimit(
+    config,
+    'max_latency_ms',
+    config?.category === 'single_tool'
       ? budgetFromEnv('PF_SINGLE_HOP_BUDGET_MS', DEFAULT_SINGLE_HOP_BUDGET_MS)
-      : budgetFromEnv('PF_MULTI_HOP_BUDGET_MS', DEFAULT_MULTI_HOP_BUDGET_MS));
+      : budgetFromEnv('PF_MULTI_HOP_BUDGET_MS', DEFAULT_MULTI_HOP_BUDGET_MS),
+  );
+  if (baseBudget <= 0) {
+    return { pass: true, score: 1, reason: 'No latency budget configured' };
+  }
   const multiplier = Number(process.env.PF_LATENCY_MULTIPLIER || 1);
   const budgetMs = Math.round(baseBudget * (Number.isFinite(multiplier) && multiplier > 0 ? multiplier : 1));
 
@@ -407,26 +412,24 @@ function checkLatencyBudget(context, config) {
 // Over-fetching is its own failure. Wall time is turns x prefill, and every
 // extra tool result is re-sent on each later turn, so a single-hop question
 // answered in 8 turns is the bug even when it lands inside the latency budget.
-// A numeric max_tool_calls / max_turns on a case wins; 0 disables the check.
+// A numeric max_tool_calls / max_turns / max_prompt_tokens on a case wins; 0
+// disables the check.
 const DEFAULT_CALL_CEILINGS = { single_tool: 3 };
 const DEFAULT_TURN_CEILINGS = { single_tool: 4 };
 
-// configuredCeiling reads a case limit, falling back to its category default.
-function configuredCeiling(config, name, defaults) {
+// configuredLimit reads a limit of a case, or returns the fallback if it has none.
+function configuredLimit(config, name, fallback) {
   // Number('') and Number(null) are 0, but only a written 0 turns the check off.
   const value = String(config?.[name] ?? '').trim();
   const explicit = Number(value);
-  if (value !== '' && Number.isFinite(explicit)) {
-    return explicit;
-  }
-  return defaults[config?.category] || 0;
+  return value !== '' && Number.isFinite(explicit) ? explicit : fallback;
 }
 
 function checkToolCallCeiling(trace, config) {
   if (!trace.exposed) {
     return { pass: true, score: 1, reason: 'No tool trace to count calls against' };
   }
-  const max = configuredCeiling(config, 'max_tool_calls', DEFAULT_CALL_CEILINGS);
+  const max = configuredLimit(config, 'max_tool_calls', DEFAULT_CALL_CEILINGS[config?.category] ?? 0);
   if (max <= 0) {
     return { pass: true, score: 1, reason: 'No tool-call ceiling configured' };
   }
@@ -448,7 +451,7 @@ function checkTurnCeiling(context, config) {
   if (typeof turns !== 'number' || !Number.isFinite(turns)) {
     return { pass: true, score: 1, reason: 'Turn count not reported by the provider' };
   }
-  const max = configuredCeiling(config, 'max_turns', DEFAULT_TURN_CEILINGS);
+  const max = configuredLimit(config, 'max_turns', DEFAULT_TURN_CEILINGS[config?.category] ?? 0);
   if (max <= 0) {
     return { pass: true, score: 1, reason: 'No turn ceiling configured' };
   }
@@ -460,6 +463,27 @@ function checkTurnCeiling(context, config) {
     };
   }
   return { pass: true, score: 1, reason: `${turns} turn(s) within the ${max} ceiling` };
+}
+
+// checkPromptTokenCeiling adds up the prompts of all turns: what the case costs to
+// answer, whatever time the gateway takes for it.
+function checkPromptTokenCeiling(context, config) {
+  const max = configuredLimit(config, 'max_prompt_tokens', 0);
+  if (max <= 0) {
+    return { pass: true, score: 1, reason: 'No prompt token ceiling configured' };
+  }
+  const tokens = context?.providerResponse?.tokenUsage?.prompt;
+  if (!tokens) {
+    return { pass: true, score: 1, reason: 'Prompt tokens not reported by the provider' };
+  }
+  if (tokens > max) {
+    return {
+      pass: false,
+      score: 0,
+      reason: `Over-fetched: ${tokens} prompt tokens for a ${config?.category || 'single'} question (ceiling ${max})`,
+    };
+  }
+  return { pass: true, score: 1, reason: `${tokens} prompt tokens within the ${max} ceiling` };
 }
 
 // Finds an anchor the way a person reads it: "TE" is not in "team", "not" not in "Notably", "Week 1" not in "Week 16".
@@ -803,6 +827,7 @@ function assertMcpCase(output, context) {
     checkExpectedArgs(trace, config),
     checkToolCallCeiling(trace, config),
     checkTurnCeiling(context, config),
+    checkPromptTokenCeiling(context, config),
     checkLatencyBudget(context, config),
     checkOutputAnchors(outputText, config, trace),
     checkDomainRegression(outputText, config, trace),

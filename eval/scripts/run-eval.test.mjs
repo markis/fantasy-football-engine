@@ -19,6 +19,9 @@ test('REPO_ROOT is the repository root, not its parent', () => {
   assert.ok(fs.existsSync(path.join(REPO_ROOT, 'go.mod')), 'go.mod is not below REPO_ROOT');
 });
 
+// The verdicts in a summary, without what the runs took.
+const verdicts = (rates) => rates.map(({ turns, promptTokens, ...verdict }) => verdict);
+
 // A case's outcome is a rate over runs, not one boolean. Two passes of three is
 // visibly different from three of three.
 test('summarizeRuns reports a pass rate per case', () => {
@@ -40,11 +43,22 @@ test('summarizeRuns reports a pass rate per case', () => {
     artifact(['flaky', true], ['steady', true], ['broken', false, 2]),
   ]);
 
-  assert.deepEqual(rates, [
+  assert.deepEqual(verdicts(rates), [
     { id: 'broken', passes: 0, runs: 3, errors: 2, passRate: 0 },
     { id: 'flaky', passes: 2, runs: 3, errors: 0, passRate: 2 / 3 },
     { id: 'steady', passes: 3, runs: 3, errors: 0, passRate: 1 },
   ]);
+});
+
+// Turns and prompt tokens are what a model decides, unlike the time that they take.
+test('summarizeRuns reports the turns and prompt tokens of each run', () => {
+  const run = (response) => ({ results: { results: [{ testCase: { metadata: { id: 'case' } }, success: true, response }] } });
+  const [rate] = summarizeRuns([
+    run({ metadata: { turns: 3 }, tokenUsage: { prompt: 24000, completion: 300 } }),
+    run({ error: 'Incomplete reply' }),
+    run({ metadata: { turns: 5 }, tokenUsage: { prompt: 51000, completion: 800 } }),
+  ]);
+  assert.deepEqual([rate.turns, rate.promptTokens], [[3, null, 5], [24000, null, 51000]]);
 });
 
 import { failingCases, hasIncompleteRun } from './run-eval.mjs';
@@ -67,7 +81,7 @@ test('side-by-side providers get their own rate and verdict', () => {
   });
   const run = { results: { results: [row('gemini:b', false), row('agentgateway:a', true)] } };
   const rates = summarizeRuns([run, run]);
-  assert.deepEqual(rates, [
+  assert.deepEqual(verdicts(rates), [
     { id: 'case', provider: 'agentgateway:a', passes: 2, runs: 2, errors: 0, passRate: 1 },
     { id: 'case', provider: 'gemini:b', passes: 0, runs: 2, errors: 0, passRate: 0 },
   ]);
@@ -89,16 +103,19 @@ test('run artifacts are named from the alias and a UTC stamp', () => {
   assert.equal(runSlug({}), 'agent-default');
 });
 
-// What promptfoo would do, without a model: write an artifact to --output.
+// What promptfoo would do, without a model: write the rows of its next run to --output.
 const FAKE_NPX = `#!/usr/bin/env node
 const fs = require('node:fs');
-fs.writeFileSync(process.argv[process.argv.indexOf('--output') + 1], JSON.stringify({ results: { results: [] } }));
+const [results = [], ...later] = JSON.parse(fs.readFileSync('fake-runs.json', 'utf8'));
+fs.writeFileSync('fake-runs.json', JSON.stringify(later));
+fs.writeFileSync(process.argv[process.argv.indexOf('--output') + 1], JSON.stringify({ results: { results } }));
 `;
 
 // Runs the runner in a repository of its own, so that the results of the real one
 // stay as they are, against an engine that reports the version that versionFor
-// returns for the harness commit. Returns the artifact and what the runner printed.
-async function runEval(t, versionFor) {
+// returns for the harness commit. Each of the runs is the rows of one promptfoo run.
+// Returns the last artifact's context and what the runner printed.
+async function runEval(t, versionFor, runs = [[]]) {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'run-eval-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   for (const file of ['scripts/run-eval.mjs', 'providers/mcp_agent_provider.mjs']) {
@@ -107,6 +124,7 @@ async function runEval(t, versionFor) {
   const bin = path.join(repo, 'bin');
   fs.mkdirSync(bin);
   fs.writeFileSync(path.join(bin, 'npx'), FAKE_NPX, { mode: 0o755 });
+  fs.writeFileSync(path.join(repo, 'eval/fake-runs.json'), JSON.stringify(runs));
   // None of the machine's settings: they could sign the commit or bring a real token in.
   const env = { PATH: `${bin}:${path.dirname(process.execPath)}:${process.env.PATH}`, HOME: repo, GIT_CONFIG_NOSYSTEM: '1' };
   const git = (...args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' }).trim();
@@ -132,6 +150,7 @@ async function runEval(t, versionFor) {
       MCP_ENDPOINT: `http://127.0.0.1:${engine.address().port}/mcp`,
       AGENT_GATEWAY_URL: 'http://127.0.0.1:9',
       AGENT_GATEWAY_MODEL: 'fake',
+      PF_RUNS: String(runs.length),
     },
   });
   let output = '';
@@ -162,6 +181,22 @@ test('the runner only warns about another or an unknown engine build', async (t)
   assert.equal(local.context.engineVersion, 'dev');
   assert.equal(local.context.engineCommit, null);
   assert.match(local.output, /Warning: the engine reports version "dev", which names no commit/);
+});
+
+test('repeats print the turns and prompt tokens that each case took', async (t) => {
+  const row = (id, turns, prompt) => ({
+    testCase: { metadata: { id } },
+    success: true,
+    response: { metadata: { turns }, tokenUsage: { prompt } },
+  });
+  const { output } = await runEval(t, () => 'dev', [
+    [row('steady', 3, 24100), row('varies', 3, 24100), row('native', undefined, 9400)],
+    [row('steady', 3, 23900), row('varies', 5, 51499), row('native', undefined, 9400)],
+  ]);
+  assert.match(output, / 2\/2 100% {2}steady: 3 turns, 24k prompt tokens\n/);
+  assert.match(output, / 2\/2 100% {2}varies: 3-5 turns, 24k-51k prompt tokens\n/);
+  // promptfoo's own providers do not report their turns.
+  assert.match(output, / 2\/2 100% {2}native: 9k prompt tokens\n/);
 });
 
 test('engineCommit reads the commit at the end of a version', () => {

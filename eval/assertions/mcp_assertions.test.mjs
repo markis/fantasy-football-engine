@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
 import { createRequire } from 'node:module';
 
@@ -320,6 +321,40 @@ test('checkLatencyBudget honours the per-alias budget overrides', () => {
   } finally {
     restore('PF_MULTI_HOP_BUDGET_MS', beforeMs);
     restore('PF_LATENCY_MULTIPLIER', beforeMult);
+  }
+});
+
+// How long a turn takes says more about the gateway than about the model, so a case can be held to what the model
+// decides: its turns and the prompt tokens that they add up to.
+test('a case can have a prompt token ceiling instead of a latency budget', () => {
+  const run = (config, tokenUsage) =>
+    assertMcpCase('Start Bijan Robinson.', {
+      config: { category: 'multi_hop', ...config },
+      providerResponse: { latencyMs: 90000, tokenUsage },
+    });
+
+  const limits = { max_prompt_tokens: 50000, max_latency_ms: 0 };
+  assert.equal(run(limits, { prompt: 50000, completion: 900 }).pass, true);
+  const over = run(limits, { prompt: 50001, completion: 900 });
+  assert.equal(over.pass, false);
+  assert.equal(over.reason, 'Over-fetched: 50001 prompt tokens for a multi_hop question (ceiling 50000)');
+  // Not every endpoint reports its usage. The provider adds that up to 0.
+  for (const usage of [undefined, {}, { prompt: 0 }]) {
+    assert.equal(run(limits, usage).pass, true, JSON.stringify(usage));
+  }
+
+  // Without them, a case has its category's latency budget and no token ceiling.
+  assert.match(run({}, { prompt: 9e9 }).reason, /^Latency 90000ms exceeded budget of 35000ms$/);
+  assert.match(run({ max_latency_ms: null }, undefined).reason, /budget of 35000ms/);
+});
+
+// PF_SINGLE_HOP_BUDGET_MS and PF_MULTI_HOP_BUDGET_MS replace the budget of a category. A case with a budget of its own
+// would not notice.
+test('the shipped cases leave their latency budget to their category, or have none', () => {
+  for (const file of ['single_tool', 'multi_hop', 'edge_cases']) {
+    const cases = fs.readFileSync(new URL(`../tests/${file}.yaml`, import.meta.url), 'utf8');
+    const budgets = [...cases.matchAll(/max_latency_ms: *(\S+)/g)].map((match) => match[1]);
+    assert.deepEqual(budgets.filter((budget) => budget !== '0'), [], file);
   }
 });
 
