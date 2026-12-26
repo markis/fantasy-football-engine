@@ -610,14 +610,17 @@ func (p *playerRow) scan(row pgx.Row, more ...any) error {
 	return nil
 }
 
-// profile returns the player as the tools show one.
+// profile returns the player as the tools show one. What Sleeper does not say is
+// left out, except for an injury: a model that misses the field goes on looking for
+// one in other tools.
 func (p *playerRow) profile() map[string]any {
 	item := map[string]any{
-		colPlayerID: p.id,
-		colFullName: util.StrOrEmpty(p.fullName),
-		colPosition: util.StrOrEmpty(p.position),
-		colTeam:     util.StrOrEmpty(p.team),
-		"active":    p.active,
+		colPlayerID:     p.id,
+		colFullName:     util.StrOrEmpty(p.fullName),
+		colPosition:     util.StrOrEmpty(p.position),
+		colTeam:         util.StrOrEmpty(p.team),
+		"active":        p.active,
+		colInjuryStatus: nil,
 	}
 	if p.age != nil {
 		item["age"] = *p.age

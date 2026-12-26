@@ -109,10 +109,17 @@ func TestGetLineup(t *testing.T) {
 				"player_id": "10", "full_name": "Josh Allen", "position": "QB", "team": "BUF",
 				"slot": "starter", "injury_status": "Questionable", "points": 24.1,
 			},
-			{"player_id": "KC", "full_name": "Kansas City Chiefs", "position": "DEF", "team": "KC", "slot": "starter", "points": 10.4},
-			{"player_id": "11", "full_name": "Young Receiver", "position": "WR", "team": "NYJ", "slot": "bench", "points": 3},
+			// No injury is an answer too: without the field, a model would ask another tool.
+			{
+				"player_id": "KC", "full_name": "Kansas City Chiefs", "position": "DEF", "team": "KC",
+				"slot": "starter", "injury_status": nil, "points": 10.4,
+			},
+			{
+				"player_id": "11", "full_name": "Young Receiver", "position": "WR", "team": "NYJ",
+				"slot": "bench", "injury_status": nil, "points": 3,
+			},
 			{"player_id": "12", "found": false, "slot": "bench"},
-			{"player_id": "13", "full_name": "Rookie Back", "position": "RB", "team": "LV", "slot": "taxi"},
+			{"player_id": "13", "full_name": "Rookie Back", "position": "RB", "team": "LV", "slot": "taxi", "injury_status": nil},
 			// On reserve is where the manager put him, out is what the NFL team reports.
 			{
 				"player_id": "14", "full_name": "Hurt End", "position": "TE", "team": "SF",

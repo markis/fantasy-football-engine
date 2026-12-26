@@ -33,7 +33,7 @@ func TestSearchPlayersResults(t *testing.T) {
 			"active": true, "age": 30, "years_exp": 8, "depth_chart_position": "QB",
 			"injury_status": "Questionable", "injury_body_part": "Foot", "injury_notes": "In a boot",
 		},
-		{"player_id": "17", "full_name": "", "position": "", "team": "", "active": false},
+		{"player_id": "17", "full_name": "", "position": "", "team": "", "active": false, "injury_status": nil},
 	})
 	db.assertLastStatement(t, []string{"p.position = 'QB'", "LIMIT '7'"}, nil)
 }

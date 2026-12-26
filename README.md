@@ -81,7 +81,7 @@ of them as `candidates`, the most valuable first, instead of picking one. Only
 `sleeper_create_transaction` takes IDs only, because it changes a roster.
 
 - `search_players` — full profiles by a part of the name, with an optional position filter
-- `get_player` — full player profile
+- `get_player` — full player profile; `injury_status` is null when no injury is listed
 - `get_players` — the same profiles for up to 100 players in one call
 - `get_rankings` — dynasty trade values (1QB / SF); a bare list as before, or `envelope=true` for `total`/`offset`/`next_offset`
 - `get_trending_players` — Sleeper trending (add/drop) with names, positions and teams; same bare-list default and opt-in envelope

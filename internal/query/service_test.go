@@ -133,11 +133,13 @@ func TestPlayerProfile(t *testing.T) {
 		"injury_notes":         "Limited in practice",
 	})
 
-	// What Sleeper does not say is left out.
-	minimal := playerRow{id: "9999", injuryNotes: new("")}
-	assertSameJSON(t, "minimal profile", minimal.profile(), map[string]any{
-		colPlayerID: "9999", colFullName: "", colPosition: "", colTeam: "", "active": false,
-	})
+	// What Sleeper does not say is left out, but a player without an injury says so.
+	for _, status := range []*string{nil, new("")} {
+		minimal := playerRow{id: "9999", injuryStatus: status, injuryNotes: new("")}
+		assertSameJSON(t, "minimal profile", minimal.profile(), map[string]any{
+			colPlayerID: "9999", colFullName: "", colPosition: "", colTeam: "", "active": false, "injury_status": nil,
+		})
+	}
 }
 
 func assertSQLContains(t *testing.T, sql string, fragments ...string) {
