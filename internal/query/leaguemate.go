@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,10 +24,14 @@ import (
 var (
 	errUsernameRequired   = errors.New("username is required")
 	errLeaguemateNotFound = errors.New("no leaguemate found")
+	errUnknownTxnType     = errors.New("unknown transaction type: use trade, waiver, free_agent or commissioner")
 )
 
+var restTxnTypes = []string{"trade", "waiver", "free_agent", "commissioner"}
+
 // LeaguemateOverlap shows which leaguemates own a player across all their leagues.
-// limit caps the owner list (a popular player has 150+ owners); limit <= 0 keeps
+// limit caps the owner list (a popular player has 150+ owners) but never drops an
+// owner in one of your leagues, the only ones you can trade with; limit <= 0 keeps
 // every owner. owner_count is always the full count.
 func (s *Service) LeaguemateOverlap(
 	ctx context.Context,
@@ -76,7 +81,7 @@ func (s *Service) LeaguemateOverlap(
 		WHERE r.sleeper_player_id = $1
 		AND NOT EXISTS (SELECT 1 FROM league renewed WHERE renewed.previous_league_id = l.league_id) `+excludeOwner+`
 		GROUP BY m.user_id, su.username, su.display_name
-		ORDER BY total_leagues DESC, in_my_leagues_count DESC
+		ORDER BY total_leagues DESC, in_my_leagues_count DESC, m.user_id
 	`, playerID)
 	if err != nil {
 		return nil, fmt.Errorf("query leaguemate overlap owners: %w", err)
@@ -84,6 +89,7 @@ func (s *Service) LeaguemateOverlap(
 	defer rows.Close()
 
 	var owners []map[string]any
+	ownerCount := 0
 	for rows.Next() {
 		var userID string
 		var uname, dname *string
@@ -91,6 +97,10 @@ func (s *Service) LeaguemateOverlap(
 		var inMyCount, inOtherCount, total int
 		var leagues *string
 		if scanErr := rows.Scan(&userID, &uname, &dname, &inMy, &inMyCount, &inOtherCount, &total, &leagues); scanErr != nil {
+			continue
+		}
+		ownerCount++
+		if limit > 0 && ownerCount > limit && !inMy {
 			continue
 		}
 		owners = append(owners, map[string]any{
@@ -110,16 +120,11 @@ func (s *Service) LeaguemateOverlap(
 	if owners == nil {
 		owners = []map[string]any{}
 	}
-	ownerCount := len(owners)
-	truncated := limit > 0 && ownerCount > limit
-	if truncated {
-		owners = owners[:limit]
-	}
 	return map[string]any{
 		colPlayer:     player,
 		"owner_owns":  ownerOwns,
 		"owner_count": ownerCount,
-		"truncated":   truncated,
+		"truncated":   len(owners) < ownerCount,
 		"owners":      owners,
 	}, nil
 }
@@ -590,7 +595,7 @@ func leagueSummary(l *sleeper.League) map[string]any {
 	putFlexString(item, "season_type", l.SeasonType)
 	putFlexString(item, "previous_league_id", l.PreviousLeagueID)
 	if settings := l.Settings; settings != nil {
-		item["settings"] = map[string]any{
+		format := map[string]any{
 			colType:              int(settings.Type),
 			"num_teams":          int(settings.NumTeams),
 			"draft_rounds":       int(settings.DraftRounds),
@@ -604,6 +609,9 @@ func leagueSummary(l *sleeper.League) map[string]any {
 			"reserve_slots":      int(settings.ReserveSlots),
 			"best_ball":          int(settings.BestBall),
 		}
+		// Older leagues lack some of these, and a 0 would read as a real value.
+		maps.DeleteFunc(format, func(key string, _ any) bool { return !settings.Has(key) })
+		item["settings"] = format
 	}
 	scoring := make(map[string]any, len(formatScoringKeys))
 	for _, key := range formatScoringKeys {
@@ -611,43 +619,62 @@ func leagueSummary(l *sleeper.League) map[string]any {
 			scoring[key] = value
 		}
 	}
+	for _, key := range optionalScoringKeys {
+		if value, ok := l.ScoringSettings[key].(float64); ok && value != 0 {
+			scoring[key] = value
+		}
+	}
 	item["scoring"] = scoring
 	return item
 }
 
-// formatScoringKeys are the scoring values that decide how a player is valued;
-// the rest are yardage fractions and defensive quirks.
+// formatScoringKeys are the scoring values that every league has and that decide
+// how a player is valued. Yardage fractions and defensive scoring are left out.
 var formatScoringKeys = [...]string{
 	"rec", "bonus_rec_te", "pass_td", "pass_int", "rush_td", "rec_td", "fum_lost",
 }
 
-// LeagueTransactionSummaries returns a week's transactions filtered by type and
-// capped at limit, without Sleeper's opaque settings/metadata envelopes. limit
-// <= 0 uses the REST default; it never returns the whole 100+ row week unless
-// asked.
+// optionalScoringKeys shift value between positions too: receptions by position
+// or by length, first downs, and points per attempt. Most leagues leave them at
+// 0, so only a non-zero one is shown.
+var optionalScoringKeys = [...]string{
+	"bonus_rec_rb", "bonus_rec_wr",
+	"rec_0_4", "rec_5_9", "rec_10_19", "rec_20_29", "rec_30_39", "rec_40p",
+	"pass_fd", "rush_fd", "rec_fd", "bonus_fd_qb", "bonus_fd_rb", "bonus_fd_wr", "bonus_fd_te",
+	"rush_att", "pass_att", "pass_cmp", "pass_inc",
+}
+
+// LeagueTransactionSummaries returns one page of a week's transactions, filtered
+// by type and without Sleeper's opaque settings/metadata envelopes. limit <= 0
+// uses the REST default; a week can hold 100+ rows, so the page tells the total.
 func (s *Service) LeagueTransactionSummaries(
 	ctx context.Context,
 	leagueID string,
 	week int,
 	txnType string,
-	limit int,
-) ([]map[string]any, error) {
+	limit, offset int,
+) (map[string]any, error) {
+	if txnType != "" && !slices.Contains(restTxnTypes, strings.ToLower(txnType)) {
+		return nil, fmt.Errorf("%w, got %q", errUnknownTxnType, txnType)
+	}
 	txns, err := s.GetLeagueTransactions(ctx, leagueID, week)
 	if err != nil {
 		return nil, err
 	}
 	limit = min(orDefaultPositive(limit, defaultRestTxnLimit), maxRestTxnLimit)
-	out := make([]map[string]any, 0, min(len(txns), limit))
+	offset = pageOffset(offset)
+	items := make([]map[string]any, 0, min(len(txns), limit))
+	total := 0
 	for i := range txns {
 		if txnType != "" && !strings.EqualFold(string(txns[i].Type), txnType) {
 			continue
 		}
-		out = append(out, transactionSummary(&txns[i]))
-		if len(out) == limit {
-			break
+		if total >= offset && len(items) < limit {
+			items = append(items, transactionSummary(&txns[i]))
 		}
+		total++
 	}
-	return out, nil
+	return page(items, total, offset, limit, "created desc"), nil
 }
 
 // transactionSummary keeps who moved and what changed, not the envelope that
@@ -673,6 +700,10 @@ func transactionSummary(txn *sleeper.Transaction) map[string]any {
 	}
 	if picks := draftPickSummaries(txn.DraftPicks); len(picks) > 0 {
 		item["draft_picks"] = picks
+	}
+	// FAAB that changed hands in a trade. Sleeper sends an empty list if none did.
+	if faab, ok := txn.WaiverBudget.([]any); ok && len(faab) > 0 {
+		item["waiver_budget"] = faab
 	}
 	if bid, ok := txn.Settings["waiver_bid"]; ok {
 		item["waiver_bid"] = bid

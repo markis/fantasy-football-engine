@@ -2,6 +2,7 @@ package query
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -236,9 +237,52 @@ func TestGetUserLeagueSummariesTrimFormat(t *testing.T) {
 	}
 }
 
-// A Week 1 transaction list is 100+ rows with every failed waiver claim; the
-// tool filters, caps and drops the envelopes.
-func TestLeagueTransactionSummariesFilterCapAndTrim(t *testing.T) {
+// The summary must not hide a scoring format, nor report a setting that Sleeper
+// did not send: an older league without a trade deadline key has no deadline 0.
+func TestGetUserLeagueSummariesShowOnlyWhatTheLeagueHas(t *testing.T) {
+	raw := `[{"league_id":"1","settings":{"type":0,"num_teams":10,"best_ball":0},` +
+		`"scoring_settings":{"rec":0.5,"bonus_rec_te":0,"bonus_rec_rb":0.25,"rec_fd":0.5,"rush_fd":0,"rec_40p":0}},` +
+		`{"league_id":"2"}]`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, raw)
+	}))
+	defer server.Close()
+
+	got, err := New(nil, nil, sleeper.New(server.URL)).GetUserLeagueSummaries(t.Context(), "u1", "2026")
+	if err != nil || len(got) != 2 {
+		t.Fatalf("got %v err %v, want two leagues", got, err)
+	}
+	assertSameJSON(t, "settings", got[0]["settings"], map[string]any{"type": 0, "num_teams": 10, "best_ball": 0})
+	assertSameJSON(t, "scoring", got[0]["scoring"],
+		map[string]any{"rec": 0.5, "bonus_rec_te": 0, "bonus_rec_rb": 0.25, "rec_fd": 0.5})
+	if settings, ok := got[1]["settings"]; ok {
+		t.Errorf("a league without settings got %v", settings)
+	}
+	assertSameJSON(t, "scoring of a league without any", got[1]["scoring"], map[string]any{})
+}
+
+// FAAB is part of what a trade moved. Sleeper sends an empty list if none did.
+func TestTransactionSummaryShowsTradedFAAB(t *testing.T) {
+	var txns []sleeper.Transaction
+	if err := json.Unmarshal([]byte(`[
+		{"transaction_id":"1","type":"trade","waiver_budget":[{"sender":2,"receiver":3,"amount":55}]},
+		{"transaction_id":"2","type":"trade","waiver_budget":[]},
+		{"transaction_id":"3","type":"trade"}]`), &txns); err != nil {
+		t.Fatal(err)
+	}
+	assertSameJSON(t, "waiver_budget", transactionSummary(&txns[0])["waiver_budget"],
+		[]map[string]any{{"sender": 2, "receiver": 3, "amount": 55}})
+	for i := range txns[1:] {
+		if faab, ok := transactionSummary(&txns[i+1])["waiver_budget"]; ok {
+			t.Errorf("a trade without FAAB got waiver_budget %v", faab)
+		}
+	}
+}
+
+// newTransactionWeekService returns a service whose league has 12 transactions
+// in every week, t0 to t11, with four of each type.
+func newTransactionWeekService(t *testing.T) *Service {
+	t.Helper()
 	rows := make([]map[string]any, 0, 12)
 	for i := range 12 {
 		rows = append(rows, map[string]any{
@@ -258,14 +302,23 @@ func TestLeagueTransactionSummariesFilterCapAndTrim(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(body)
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
+	return New(nil, nil, sleeper.New(server.URL))
+}
 
-	svc := New(nil, nil, sleeper.New(server.URL))
-	all, err := svc.LeagueTransactionSummaries(t.Context(), "lg", 1, "", 0)
+// A Week 1 transaction list is 100+ rows with every failed waiver claim; the
+// tool filters, caps and drops the envelopes.
+func TestLeagueTransactionSummariesFilterCapAndTrim(t *testing.T) {
+	svc := newTransactionWeekService(t)
+	allPage, err := svc.LeagueTransactionSummaries(t.Context(), "lg", 1, "", 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(all) != defaultRestTxnLimit {
+	all := allPage["items"].([]map[string]any)
+	if allPage["total"] != 12 || allPage["has_more"] != true {
+		t.Errorf("page = %v", allPage)
+	}
+	if len(all) != defaultRestTxnLimit || allPage["next_offset"] != defaultRestTxnLimit {
 		t.Errorf("default limit: got %d rows, want %d", len(all), defaultRestTxnLimit)
 	}
 	if _, ok := all[0]["settings"]; ok {
@@ -278,16 +331,37 @@ func TestLeagueTransactionSummariesFilterCapAndTrim(t *testing.T) {
 		t.Errorf("the failure note must survive: %v", all[0])
 	}
 
-	trades, err := svc.LeagueTransactionSummaries(t.Context(), "lg", 1, "trade", 100)
+	tradePage, err := svc.LeagueTransactionSummaries(t.Context(), "lg", 1, "trade", 100, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(trades) != 4 {
-		t.Errorf("type filter: got %d trades, want 4", len(trades))
+	trades := tradePage["items"].([]map[string]any)
+	if len(trades) != 4 || tradePage["total"] != 4 || tradePage["has_more"] != false {
+		t.Errorf("type filter: got %d trades in %v, want all 4", len(trades), tradePage)
 	}
 	for _, txn := range trades {
 		if txn["type"] != "trade" {
 			t.Errorf("type filter kept %v", txn["type"])
 		}
+	}
+}
+
+func TestLeagueTransactionSummariesPageAndCheckTheType(t *testing.T) {
+	svc := newTransactionWeekService(t)
+	rest, err := svc.LeagueTransactionSummaries(t.Context(), "lg", 1, "", 0, defaultRestTxnLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if items := rest["items"].([]map[string]any); len(items) != 2 || items[0]["transaction_id"] != "t10" || rest["has_more"] != false {
+		t.Errorf("second page = %v, want t10 and t11", rest)
+	}
+
+	// An unknown type must not read as "there were none"; no commissioner move is an answer.
+	if _, typeErr := svc.LeagueTransactionSummaries(t.Context(), "lg", 1, "trades", 0, 0); !errors.Is(typeErr, errUnknownTxnType) {
+		t.Errorf(`type "trades": got error %v, want errUnknownTxnType`, typeErr)
+	}
+	none, err := svc.LeagueTransactionSummaries(t.Context(), "lg", 1, "commissioner", 0, 0)
+	if err != nil || none["total"] != 0 {
+		t.Errorf("commissioner moves: got %v (%v), want an empty page", none, err)
 	}
 }

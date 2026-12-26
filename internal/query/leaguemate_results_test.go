@@ -94,6 +94,45 @@ func TestLeaguemateOverlapLimitsOwners(t *testing.T) {
 	}
 }
 
+// The owners in your own leagues are the ones to trade with, so the limit must not
+// hide them behind managers you share no league with.
+func TestLeaguemateOverlapLimitKeepsOwnersInYourLeagues(t *testing.T) {
+	stranger := []string{"u1", "bob", "Bob", "f", "0", "3", "3", "A, B, C"}
+	other := []string{"u2", "amy", "Amy", "f", "0", "2", "2", "D, E"}
+	mate := []string{"u3", "joe", "Joe", "t", "1", "0", "1", "Home"}
+	for _, tt := range []struct {
+		rows      [][]string
+		want      []string
+		truncated bool
+	}{
+		{[][]string{stranger, other, mate}, []string{"u1", "u3"}, true},
+		{[][]string{stranger, mate}, []string{"u1", "u3"}, false},
+	} {
+		db := newStagedDB(t, "",
+			stagedReply{"FROM player WHERE", fakeResult{}},
+			stagedReply{"SELECT EXISTS", leaguemateTestRow([]uint32{pgtype.BoolOID}, "f")},
+			stagedReply{"GROUP BY m.user_id", fakeResult{
+				types: []uint32{
+					pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.BoolOID,
+					pgtype.Int8OID, pgtype.Int8OID, pgtype.Int8OID, pgtype.TextOID,
+				},
+				rows: tt.rows,
+			}},
+		)
+		got, err := db.svc.LeaguemateOverlap(t.Context(), "4984", false, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		owners, _ := got["owners"].([]map[string]any)
+		if ids := values(owners, "user_id"); !slices.Equal(ids, tt.want) {
+			t.Errorf("limit 1 of %d owners kept %q, want %q", len(tt.rows), ids, tt.want)
+		}
+		if got["owner_count"] != len(tt.rows) || got["truncated"] != tt.truncated {
+			t.Errorf("%d owners: got count=%v truncated=%v", len(tt.rows), got["owner_count"], got["truncated"])
+		}
+	}
+}
+
 // A player who is missing from the player table can still be on rosters.
 func TestLeaguemateOverlapUnknownPlayerWithoutOwners(t *testing.T) {
 	db := newStagedDB(t, "",

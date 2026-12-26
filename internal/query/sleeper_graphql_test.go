@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -67,7 +69,7 @@ func TestStatViewsKeepOnlyQuotedColumns(t *testing.T) {
 			"q1_rec_yd": 196, "rec_0_4": 10, "bonus_rec_wr": 109, "off_snp": 734,
 		},
 	}
-	compact := statViews([]sleeper.PlayerStat{row}, true)[0]["stats"].(map[string]any)
+	compact := statViews([]sleeper.PlayerStat{row}, quotedStatKeys[:])[0]["stats"].(map[string]any)
 	for _, key := range []string{"pts_ppr", "gp", "rec", "rec_yd", "pos_rank_ppr"} {
 		if _, ok := compact[key]; !ok {
 			t.Errorf("compact stats dropped %q: %v", key, compact)
@@ -78,9 +80,51 @@ func TestStatViewsKeepOnlyQuotedColumns(t *testing.T) {
 			t.Errorf("compact stats kept %q: %v", key, compact)
 		}
 	}
-	full := statViews([]sleeper.PlayerStat{row}, false)[0]["stats"].(map[string]any)
+	full := statViews([]sleeper.PlayerStat{row}, nil)[0]["stats"].(map[string]any)
 	if len(full) != len(row.Stats) {
 		t.Errorf("all-stats view kept %d of %d columns", len(full), len(row.Stats))
+	}
+}
+
+// The headline columns are those of NFL results. The stat that ranks the rows
+// stays too, and other sports and projections have columns of their own.
+func TestStatListsKeepTheRankingColumnAndOtherSports(t *testing.T) {
+	const reply = `{"data":{"stats":[{"player_id":"1","stats":{"pts_ppr":1,"off_snp":2,"idp_tkl_solo":3,` +
+		`"anytime_tds":4,"pass_2pt":5,"q1_rec_yd":6,"adp_dd_ppr":7,"pts_reb_ast":8}}]}}`
+	all := []string{"adp_dd_ppr", "anytime_tds", "idp_tkl_solo", "off_snp", "pass_2pt", "pts_ppr", "pts_reb_ast", "q1_rec_yd"}
+	headline := []string{"anytime_tds", "idp_tkl_solo", "pass_2pt", "pts_ppr"}
+	for _, tt := range []struct {
+		name     string
+		query    sleeper.StatQuery
+		allStats bool
+		want     []string
+	}{
+		{"default", sleeper.StatQuery{}, false, headline},
+		{"spelled-out defaults", sleeper.StatQuery{Sport: "nfl", Category: "stat", OrderBy: "pts_ppr"}, false, headline},
+		{
+			"another ranking stat",
+			sleeper.StatQuery{OrderBy: "off_snp"},
+			false,
+			[]string{"anytime_tds", "idp_tkl_solo", "off_snp", "pass_2pt", "pts_ppr"},
+		},
+		{"projections", sleeper.StatQuery{Category: "proj"}, false, all},
+		{"another sport", sleeper.StatQuery{Sport: "nba"}, false, all},
+		{"every column", sleeper.StatQuery{}, true, all},
+	} {
+		svc, _ := newGraphQLReadsService(t, "", reply)
+		for list, call := range map[string]func(context.Context, *sleeper.StatQuery, bool) ([]map[string]any, error){
+			"season": svc.SeasonStats, "weekly": svc.WeeklyStats,
+		} {
+			q := tt.query
+			rows, err := call(t.Context(), &q, tt.allStats)
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("%s, %s: got %v (%v), want one row", tt.name, list, rows, err)
+			}
+			stats, _ := rows[0]["stats"].(map[string]any)
+			if got := slices.Sorted(maps.Keys(stats)); !slices.Equal(got, tt.want) {
+				t.Errorf("%s, %s: columns %v, want %v", tt.name, list, got, tt.want)
+			}
+		}
 	}
 }
 

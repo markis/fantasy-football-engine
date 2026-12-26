@@ -83,7 +83,7 @@ The tools that list rows from the database return at most 500 of them.
 - `get_league_rosters` — every roster in a league, or one by `roster_id`; `include_players` resolves IDs to names and values
 - `get_league_users` — the managers of a league
 - `get_league_matchups` — a week's matchups
-- `get_league_transactions` — a week's trades, waiver claims and free agent moves; the 10 newest by default, filter with `type` or raise `limit`
+- `get_league_transactions` — a week's trades, waiver claims and free agent moves; the 10 newest by default, with the total; filter with `type`, raise `limit` or page with `offset`
 - `get_league_drafts` — a league's drafts
 - `get_league_traded_picks` — a league's traded picks
 
@@ -92,7 +92,7 @@ The tools that list rows from the database return at most 500 of them.
 These read the stored leagues: all of yours, and some of the others that your
 leaguemates play in.
 
-- `leaguemate_overlap` — which managers own a player, and in how many leagues; the top 20 by overlap (`limit` to see more)
+- `leaguemate_overlap` — which managers own a player, and in how many leagues; the top 20 by overlap plus the owners in your own leagues (`limit` to see more)
 - `manager_profile` — one leaguemate's leagues, standings and repeated players
 - `player_trade_value` — what a player was actually traded for
 
@@ -110,7 +110,7 @@ These use the GraphQL API behind the Sleeper apps (`sleeper.graphqlUrl`).
 - `sleeper_my_leagues` — the leagues of the configured account
 - `sleeper_league_transactions` — a league's transactions, with optional filters
 - `sleeper_player_stats` — one player's season totals, or one week's game
-- `sleeper_season_stats` — players ranked by a season stat, with the headline stat columns (`include_all_stats` for every column)
+- `sleeper_season_stats` — players ranked by a season stat; pass `positions`, or team totals lead the list. NFL results have the headline stat columns (`include_all_stats` for every column)
 - `sleeper_weekly_stats` — players ranked by a stat for one week, same columns and flag
 - `sleeper_scores` — NFL games with teams, scores and game state
 - `sleeper_create_transaction` — add and drop players on your roster; this changes the league at once

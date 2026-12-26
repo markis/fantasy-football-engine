@@ -29,6 +29,7 @@ const KEY_FIELDS = [
   'full_name',
   'player_name',
   'name',
+  'username',
   'position',
   'team',
   'injury_status',
@@ -200,11 +201,11 @@ function compactJsonOutput(text) {
 }
 
 // Drops the indentation of a JSON output, which costs budget and tells the judge
-// nothing, and reports whether the output is a list.
+// nothing, and reports whether the output is a list, bare or in a page envelope.
 function minifyJson(text) {
   try {
     const parsed = JSON.parse(text);
-    return { text: JSON.stringify(parsed), isList: Array.isArray(parsed) };
+    return { text: JSON.stringify(parsed), isList: Array.isArray(parsed) || Array.isArray(parsed?.items) };
   } catch {
     return { text, isList: false };
   }

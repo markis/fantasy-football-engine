@@ -113,10 +113,13 @@ func TestGetLeagueTransactionsSummarizesFiltersAndDropsEnvelope(t *testing.T) {
 	if failed {
 		t.Fatalf("get_league_transactions: %s", text)
 	}
-	var rows []map[string]any
-	if err := json.Unmarshal([]byte(text), &rows); err != nil || len(rows) != 2 {
+	var got struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(text), &got); err != nil || len(got.Items) != 2 {
 		t.Fatalf("got %q (%v), want two transactions", text, err)
 	}
+	rows := got.Items
 	if _, ok := rows[0]["settings"]; ok {
 		t.Errorf("summary kept the raw settings envelope: %v", rows[0])
 	}
@@ -132,8 +135,8 @@ func TestGetLeagueTransactionsSummarizesFiltersAndDropsEnvelope(t *testing.T) {
 	if failed {
 		t.Fatalf("type filter: %s", filtered)
 	}
-	rows = nil
-	if err := json.Unmarshal([]byte(filtered), &rows); err != nil || len(rows) != 1 || rows[0]["transaction_id"] != "t2" {
+	got.Items = nil
+	if err := json.Unmarshal([]byte(filtered), &got); err != nil || len(got.Items) != 1 || got.Items[0]["transaction_id"] != "t2" {
 		t.Errorf("type=waiver returned %q", filtered)
 	}
 }

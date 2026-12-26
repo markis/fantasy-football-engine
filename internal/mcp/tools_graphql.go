@@ -88,8 +88,10 @@ func (s *Server) registerSleeperGraphQLTools() {
 	s.registerTool(Tool{
 		Name: "sleeper_season_stats",
 		Description: "Rank a season's players by a stat (default: PPR points) and return the top rows. " +
-			"Each row is a player's season totals with the headline stats (points, ranks, and core " +
-			"passing/rushing/receiving lines); set include_all_stats=true for every Sleeper column.",
+			"Pass positions to rank players: without them team totals (player_id TEAM_*) fill the top rows. " +
+			"Each row is a player's season totals. NFL results keep the headline stats (points, ranks, the " +
+			"order_by stat and the core passing/rushing/receiving/kicking/defense lines); set " +
+			"include_all_stats=true for every Sleeper column. Projections and other sports keep every column.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
@@ -118,8 +120,9 @@ func (s *Server) registerSleeperGraphQLTools() {
 	s.registerTool(Tool{
 		Name: "sleeper_weekly_stats",
 		Description: "Rank one week's players by a stat (default: PPR points) and return the top rows. " +
-			"Each row is one player's game that week, with the headline stats; set include_all_stats=true " +
-			"for every Sleeper column.",
+			"Pass positions to rank players: without them team totals (player_id TEAM_*) fill the top rows. " +
+			"Each row is one player's game that week. NFL results keep the headline stats and the order_by " +
+			"stat; set include_all_stats=true for every Sleeper column.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{

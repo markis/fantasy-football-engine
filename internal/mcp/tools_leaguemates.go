@@ -10,8 +10,8 @@ func (s *Server) registerLeaguemateTools() {
 		Description: "For a Sleeper player_id, show which managers own that player across the tracked " +
 			"leagues (yours + some of your leaguemates' others), with overlap counts. owner_owns tells " +
 			"whether you own the player yourself. A leaguemate who owns a player in many leagues values " +
-			"them above market. Returns the top 20 managers by overlap; raise limit (0 = every owner) to see " +
-			"the rest. Resolve a name to player_id with search_players first.",
+			"them above market. Returns the top 20 managers by overlap, plus everyone who owns the player in " +
+			"one of your leagues; raise limit (0 = every owner) to see the rest. Resolve a name to player_id with search_players first.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
@@ -22,7 +22,7 @@ func (s *Server) registerLeaguemateTools() {
 				paramLimit: map[string]any{
 					schemaType:        schemaTypeInteger,
 					schemaDefault:     defaultOverlapOwners,
-					schemaDescription: "Owners to list, most leagues first; 0 lists all of them",
+					schemaDescription: "Owners to list, most leagues first; those in your own leagues are always listed. 0 lists everyone",
 				},
 			},
 			schemaRequired: []string{paramPlayerID},

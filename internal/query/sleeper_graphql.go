@@ -117,7 +117,7 @@ func (s *Service) PlayerStats(ctx context.Context, playerID string, q *sleeper.S
 	if err != nil {
 		return nil, withGraphQLErrorHint(err)
 	}
-	return statViews(rows, false), nil
+	return statViews(rows, nil), nil
 }
 
 // SeasonStats returns season totals for a season's players, best first. With
@@ -134,7 +134,7 @@ func (s *Service) SeasonStats(ctx context.Context, q *sleeper.StatQuery, allStat
 	if err != nil {
 		return nil, withGraphQLErrorHint(err)
 	}
-	return statViews(rows, !allStats), nil
+	return statViews(rows, quotedColumns(q, allStats)), nil
 }
 
 // WeeklyStats returns the game rows of one week across the league, best first.
@@ -154,7 +154,7 @@ func (s *Service) WeeklyStats(ctx context.Context, q *sleeper.StatQuery, allStat
 	if err != nil {
 		return nil, withGraphQLErrorHint(err)
 	}
-	return statViews(rows, !allStats), nil
+	return statViews(rows, quotedColumns(q, allStats)), nil
 }
 
 // Scores returns the games of a week, or one game when gameID is set.
@@ -369,48 +369,60 @@ func statView(row *sleeper.PlayerStat) map[string]any {
 	return item
 }
 
-// statViews converts stat rows. With compact set, each row's stats map is cut
-// to the columns a fantasy answer quotes.
-func statViews(rows []sleeper.PlayerStat, compact bool) []map[string]any {
+// statViews converts stat rows. With columns set, each row's stats map is cut
+// to those columns.
+func statViews(rows []sleeper.PlayerStat, columns []string) []map[string]any {
 	items := make([]map[string]any, 0, len(rows))
 	for i := range rows {
-		if compact {
-			items = append(items, statSummaryView(&rows[i]))
-			continue
+		item := statView(&rows[i])
+		if columns != nil {
+			item["stats"] = pickStats(rows[i].Stats, columns)
 		}
-		items = append(items, statView(&rows[i]))
+		items = append(items, item)
 	}
 	return items
 }
 
-// quotedStatKeys are the stat columns a fantasy answer cites. A Sleeper stat
+// quotedStatKeys are the NFL stat columns a fantasy answer cites. A Sleeper stat
 // row also carries quarter and half splits, distance buckets, red-zone and
-// first-down splits, and IDP counters — several times as many keys, and every
-// one is re-sent to the model on each turn. include_all_stats returns them.
+// first-down splits — several times as many keys, and every one is re-sent to
+// the model on each turn. include_all_stats returns them.
 var quotedStatKeys = [...]string{
 	"gp", "gms_active",
 	"pts_ppr", "pts_half_ppr", "pts_std", "pts_idp",
 	"rank_ppr", "pos_rank_ppr", "rank_half_ppr", "pos_rank_half_ppr", "rank_std", "pos_rank_std",
-	"pass_att", "pass_cmp", "pass_yd", "pass_td", "pass_int", "pass_rtg",
+	"pass_att", "pass_cmp", "pass_yd", "pass_td", "pass_int", "pass_rtg", "pass_2pt",
 	"rush_att", "rush_yd", "rush_td", "rush_2pt",
 	"rec", "rec_tgt", "rec_yd", "rec_td", "rec_2pt",
-	"fum", "fum_lost", "any_td",
+	"fum", "fum_lost", "anytime_tds",
 	"fgm", "fga", "fgmiss", "xpm", "xpa", "xpmiss",
-	"sack", "int", "ff", "fum_rec", "def_td", "pts_allow", "yds_allow", "tkl", "tkl_loss",
+	// Team defenses.
+	"sack", "int", "ff", "fum_rec", "safe", "def_td", "def_st_td", "pts_allow", "yds_allow", "tkl", "tkl_loss",
+	// Defensive players: Sleeper prefixes all of their counters.
+	"idp_tkl", "idp_tkl_solo", "idp_tkl_ast", "idp_tkl_loss", "idp_sack", "idp_qb_hit",
+	"idp_int", "idp_pass_def", "idp_ff", "idp_fum_rec", "idp_def_td",
 }
 
-// statSummaryView is statView with only the quoted stats.
-func statSummaryView(row *sleeper.PlayerStat) map[string]any {
-	item := statView(row)
-	stats := make(map[string]any, len(quotedStatKeys))
-	for i := range quotedStatKeys {
-		key := quotedStatKeys[i]
-		if value, ok := row.Stats[key]; ok {
-			stats[key] = value
+// quotedColumns returns the columns a list query is cut to, or nil for every
+// column. The list names the columns of NFL results: another sport has other
+// stats, and a projection row is short and carries the ADPs. The column that
+// ranks the rows always stays.
+func quotedColumns(q *sleeper.StatQuery, allStats bool) []string {
+	if allStats || q.Sport != sportNFL || orDefault(q.Category, "stat") != "stat" {
+		return nil
+	}
+	return append(quotedStatKeys[:len(quotedStatKeys):len(quotedStatKeys)], q.OrderBy)
+}
+
+// pickStats keeps the wanted columns a stats map has.
+func pickStats(stats map[string]any, columns []string) map[string]any {
+	kept := make(map[string]any, len(columns))
+	for _, key := range columns {
+		if value, ok := stats[key]; ok {
+			kept[key] = value
 		}
 	}
-	item["stats"] = stats
-	return item
+	return kept
 }
 
 // scoreParts are the metadata keys that add up to a team's score.

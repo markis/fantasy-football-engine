@@ -520,6 +520,26 @@ test('compaction keeps headline stats for repeated tools', () => {
   assert.doesNotMatch(formatted, /x{100}/);
 });
 
+test('formatOutputForJudge gives a page envelope the budget of a list', () => {
+  const items = Array.from({ length: 10 }, (_, i) => ({ transaction_id: `t${i}`, notes: 'x'.repeat(300) }));
+  const formatted = formatOutputForJudge('Answer.', {
+    metadata: {
+      toolCalls: [{ name: 'get_league_transactions', input: {}, output: JSON.stringify({ items, total: 111 }), is_error: false }],
+    },
+  });
+  assert.match(formatted, /"transaction_id":"t9"/);
+  assert.match(formatted, /"total":111/);
+});
+
+test('formatOutputForJudge keeps the usernames of compacted owners', () => {
+  const owners = Array.from({ length: 10 }, (_, i) => ({ user_id: String(i), username: `manager${i}`, total_leagues: 9, leagues: 'x'.repeat(300) }));
+  const formatted = formatOutputForJudge('Answer.', {
+    metadata: { toolCalls: [{ name: 'leaguemate_overlap', input: {}, output: JSON.stringify({ owners }), is_error: false }] },
+  });
+  assert.match(formatted, /\[compacted\]/);
+  assert.match(formatted, /"username":"manager9"/);
+});
+
 test('formatOutputForJudge keeps nested league records when a tool repeats', () => {
   const profile = {
     display_name: 'jeffmcdougal',

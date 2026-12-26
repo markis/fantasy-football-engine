@@ -32,8 +32,9 @@ func (s *Server) registerLeagueTools() {
 	s.registerTool(Tool{
 		Name: "get_user_leagues",
 		Description: "Fetch a Sleeper user's leagues for a season (sport nfl). Each league carries its id, " +
-			"name, format (dynasty/redraft, teams, scoring) and roster slots. Set full=true for Sleeper's " +
-			"raw league objects, settings and scoring included.",
+			"name, format (dynasty/redraft, teams, scoring) and roster slots. Reception bonuses for RB/WR or by " +
+			"length, first-down points and points per attempt are listed only when they are not 0. Set full=true " +
+			"for Sleeper's raw league objects, with every setting and scoring value.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
@@ -141,8 +142,9 @@ func (s *Server) registerLeagueTools() {
 	s.registerTool(Tool{
 		Name: "get_league_transactions",
 		Description: "Fetch transactions (trades, waivers and free agent moves) for a Sleeper league in a given week: " +
-			"adds, drops, draft picks and any failure note, newest first. Returns at most 10 rows by default; " +
-			"raise limit or set type to trade/waiver/free_agent for a narrower view.",
+			"adds, drops, draft picks, FAAB moved in a trade (waiver_budget) and any failure note, newest first. " +
+			"Returns {items,total,offset,has_more,next_offset} with 10 rows by default. Waiver claims can fill " +
+			"them all, so set type to look for trades; raise limit or pass offset for more.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
@@ -150,13 +152,14 @@ func (s *Server) registerLeagueTools() {
 				paramWeek:     map[string]any{schemaType: schemaTypeInteger},
 				paramType: map[string]any{
 					schemaType:        schemaTypeString,
-					schemaDescription: `e.g. "trade", "waiver", "free_agent"`,
+					schemaDescription: `Only "trade", "waiver", "free_agent" or "commissioner" moves; all types when empty`,
 				},
 				paramLimit: map[string]any{
 					schemaType:        schemaTypeInteger,
 					schemaDefault:     defaultRestTxnRows,
 					schemaDescription: "At most 500; a week can hold 100+ failed waiver claims",
 				},
+				paramOffset: map[string]any{schemaType: schemaTypeInteger, schemaDefault: 0},
 			},
 			schemaRequired: []string{paramLeagueID, paramWeek},
 		},
@@ -168,6 +171,7 @@ func (s *Server) registerLeagueTools() {
 				getInt(args, paramWeek, 0),
 				getStr(args, paramType),
 				getInt(args, paramLimit, 0),
+				getInt(args, paramOffset, 0),
 			)
 		},
 	})
