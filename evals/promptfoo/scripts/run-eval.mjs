@@ -112,6 +112,7 @@ export function summarizeRuns(artifacts) {
 function runPromptfoo(pfArgs, env) {
   return new Promise((resolve) => {
     const child = spawn('npx', pfArgs, { cwd: PF_DIR, env, stdio: 'inherit' });
+    child.on('error', () => resolve(1));
     child.on('exit', (code, signal) => {
       if (signal) {
         process.kill(process.pid, signal);
