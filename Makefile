@@ -13,7 +13,7 @@ MISE_EXEC := $(if $(shell command -v mise 2>/dev/null),mise exec --)
 GO := $(MISE_EXEC) go
 HK := $(MISE_EXEC) hk
 
-.PHONY: help build test test-integration test-coverage docker clean fmt lint lint-fix install-tools install-hooks check-all setup-dev deps run version eval eval-agent eval-pf eval-pf-smoke eval-pf-view eval-pf-last eval-pf-validate
+.PHONY: help build test test-integration test-coverage docker clean fmt lint lint-fix install-tools install-hooks check-all setup-dev deps run version eval eval-smoke eval-view eval-last eval-validate
 
 .DEFAULT_GOAL := help
 
@@ -45,7 +45,7 @@ docker: ## Build Docker image
 	docker build -t $(BINARY_NAME):$(VERSION) -t $(BINARY_NAME):latest -f Containerfile .
 
 clean: ## Clean build artifacts
-	rm -f $(BINARY_NAME) mcp-eval coverage.out coverage.html
+	rm -f $(BINARY_NAME) coverage.out coverage.html
 
 fmt: ## Format code
 	$(HK) fix --all --step golangci-lint-fmt
@@ -75,29 +75,23 @@ deps: ## Tidy and download dependencies
 run: ## Run the application with config.yaml
 	$(GO) run ./cmd/fantasy-football-engine -config config.yaml
 
-eval: ## Run Layer 1 MCP contract, edge-case & budget evaluation
-	$(GO) run ./cmd/mcp-eval --mode=contract $(EVAL_ARGS)
+eval: ## Run full Promptfoo end-to-end MCP evaluation suite
+	PF_PROMPTFOO_VERSION=$(PROMPTFOO_VERSION) node ./eval/scripts/run-eval.mjs $(PF_ARGS)
 
-eval-agent: ## Run Layer 1 + Layer 2 LLM trajectory evaluation (requires GEMINI_API_KEY or AGENT_GATEWAY_URL and AGENT_GATEWAY_MODEL)
-	$(GO) run ./cmd/mcp-eval --mode=all $(EVAL_ARGS)
+eval-smoke: ## Run fast 3-case Promptfoo smoke check
+	PF_PROMPTFOO_VERSION=$(PROMPTFOO_VERSION) node ./eval/scripts/run-eval.mjs --smoke $(PF_ARGS)
 
-eval-pf: ## Run full Promptfoo end-to-end MCP evaluation suite
-	PF_PROMPTFOO_VERSION=$(PROMPTFOO_VERSION) node ./evals/promptfoo/scripts/run-eval.mjs $(PF_ARGS)
+eval-view: ## Launch Promptfoo web UI and print the newest result artifact
+	@ls -t eval/results/*.json 2>/dev/null | head -1 || true
+	cd eval && $(PROMPTFOO) view -y
 
-eval-pf-smoke: ## Run fast 3-case Promptfoo smoke check
-	PF_PROMPTFOO_VERSION=$(PROMPTFOO_VERSION) node ./evals/promptfoo/scripts/run-eval.mjs --smoke $(PF_ARGS)
+eval-last: ## Print the newest eval result artifact
+	@ls -t eval/results/*.json 2>/dev/null | head -1
 
-eval-pf-view: ## Launch Promptfoo web UI and print the newest result artifact
-	@ls -t evals/promptfoo/results/*.json 2>/dev/null | head -1 || true
-	cd evals/promptfoo && $(PROMPTFOO) view -y
-
-eval-pf-last: ## Print the newest eval result artifact
-	@ls -t evals/promptfoo/results/*.json 2>/dev/null | head -1
-
-eval-pf-validate: ## Validate Promptfoo configs and run unit tests
-	node --test ./evals/promptfoo/assertions/mcp_assertions.test.mjs ./evals/promptfoo/providers/mcp_agent_provider.test.mjs ./evals/promptfoo/scripts/run-eval.test.mjs
-	cd evals/promptfoo && $(PROMPTFOO) validate config -c promptfooconfig.yaml
-	cd evals/promptfoo && $(PROMPTFOO) validate config -c promptfooconfig.agent.yaml
+eval-validate: ## Validate Promptfoo configs and run unit tests
+	node --test ./eval/assertions/mcp_assertions.test.mjs ./eval/providers/mcp_agent_provider.test.mjs ./eval/scripts/run-eval.test.mjs
+	cd eval && $(PROMPTFOO) validate config -c promptfooconfig.yaml
+	cd eval && $(PROMPTFOO) validate config -c promptfooconfig.agent.yaml
 
 version: ## Show version
 	@echo $(VERSION)

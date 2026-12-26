@@ -1,127 +1,257 @@
-# MCP Evaluation Suite (`eval/` & `cmd/mcp-eval`)
+# Promptfoo MCP Evaluation Suite (`eval/`)
 
-Repeatable two-layer evaluation suite measuring schema ergonomics, functional contracts, freshness, payload/latency budgets, and end-to-end LLM tool-calling trajectories against a live `fantasy-football-engine` MCP Streamable HTTP endpoint.
+End-to-end [Promptfoo](https://www.promptfoo.dev/) evaluation suite for `fantasy-football-engine`'s Streamable HTTP MCP server—measuring tool selection, argument accuracy, multi-hop reasoning, known regression edge cases, latency budgets, and final answer groundedness across models side-by-side.
 
-## Architecture
+This is the project's only evaluation suite (`make eval`). It is deliberately LLM-driven: no mock contracts or schema audits live here, only the live MCP server, deterministic JavaScript assertions, and `llm-rubric` grading.
 
-- **Layer 1 (`--mode=contract`, zero LLM keys required):**
-  1. **Schema & Description Audit (`eval/schema_audit.go`):** Verifies every tool has a non-trivial description (`>25` chars), every input parameter has a description, constrained string parameters (`source`, `position`, `trend_type`, `season_type`, etc.) declare JSON Schema `enum`s or documented valid values, and unconfigured/overlapping tools (`sleeper_my_leagues`, `sleeper_league_transactions`, `sleeper_create_transaction` without `sleeper.token`) are flagged.
-  2. **Functional, Edge-Case & Regression Checks (`eval/contract.go`):**
-     - Core health: `initialize`, `get_nfl_state`, `get_user_leagues`, `search_players`, `sleeper_scores`.
-     - Error ergonomics: `get_rankings({"source": "ktc"})` alias normalization or actionable error listing valid sources.
-     - Draft pick edge case: `evaluate_trade` with `"2027 1st"` flags `found: false` and avoids misleading recommendations.
-     - Pre-kickoff & player-only stats: `sleeper_weekly_stats` avoids sorting `TEAM_*` aggregates ahead of fantasy players and handles pre-kickoff weeks gracefully.
-     - Enrichment: `get_trending_players` returns player names, positions, and teams rather than bare Sleeper IDs.
-     - Freshness: `search_facts`, `search_news`, `get_stories`, and `get_study_material` surface recent items (`<=45d`) rather than stale preseason/draft content.
-  3. **Latency & Payload Budgets:** Records latency (`ms`) and byte size for every probed tool call (including `leaguemate_overlap` and `get_study_material`), warning above `1500ms` / `12KB` and failing above `3000ms` / `16KB` (configurable). `tools/list` has only the latency budget.
+## Directory Layout
 
-- **Layer 2 (`--mode=agent` or `--mode=all`, supports `agentgateway` and `gemini`):**
-  - Loads 24 realistic fantasy football prompts from `eval/cases.yaml` across `single_tool`, `multi_hop`, and `edge_case` categories.
-  - Runs an unassisted LLM tool-calling loop (`eval/agent.go`, `eval/llm_agentgateway.go`, `eval/llm.go`) passing **only** the MCP server's live `tools/list` names, descriptions, and `inputSchema` (zero hand-written skill prompts) and blocking every tool that does not declare `annotations.readOnlyHint=true`.
-  - Supports both **Agent Gateway** (OpenAI-compatible `/chat/completions`, auto-selected with `--gateway-url`, or when `AGENT_GATEWAY_URL` is set without `GEMINI_API_KEY`) and **Gemini** (`GEMINI_API_KEY`, defaulting to `gemini-3-flash-preview`), recording `provider`, `model`, the answering `modelVersion`, and prompt/completion/total token usage. Requests ask for temperature `0`; a gateway model that rejects it runs with its default.
-  - Scores tool selection recall/precision, `expected_args` accuracy (an omitted argument counts as its JSON Schema default, an omitted boolean without one as `false`), first-try argument validity (recovering from malformed tool-call JSON to measure self-correction, plus `allow_tool_errors` for intentional negative probes), call count, full-body latency, and groundedness/completeness via an LLM-as-a-Judge pass (`eval/judge.go`). Failures outside the agent are reported separately as `ERROR` and excluded from scored averages: provider and judge errors (`429`, timeouts, a reply that was blocked or cut off by an output limit, which the suite never sets), an MCP server that doesn't answer, and cases whose placeholders discovery could not fill.
+```
+eval/
+├── promptfooconfig.yaml        # Canonical Promptfoo config (native openai:chat + google:gemini-3.8-flash MCP)
+├── promptfooconfig.agent.yaml  # Multi-turn MCP agent loop config (default for make eval, up to 10 turns)
+├── .env.example                # Environment template (endpoints, gateway, Gemini, judge)
+├── prompts/
+│   └── mcp_assistant.json      # Minimal neutral system + user prompt (no skill workarounds)
+├── providers/
+│   ├── mcp_agent_provider.mjs  # Streamable HTTP multi-turn MCP loop for Agent Gateway & Gemini
+│   ├── judge_provider.mjs      # JSON-verdict judge (response_format, reasoning fallback, fence stripping)
+│   └── mcp_agent_provider.test.mjs # Offline Node unit tests for both providers
+├── tests/
+│   ├── single_tool.yaml        # 8 single-hop lookups (< 15s budget)
+│   ├── multi_hop.yaml          # 8 multi-step dynasty/waiver/trade/scouting workflows (< 35s budget)
+│   └── edge_cases.yaml         # 8 regression tests for known MCP gaps (< 35s budget)
+├── assertions/
+│   ├── mcp_assertions.js       # Deterministic JS checks (must_call, args, latency, raw IDs, TEAM_* leaks)
+│   ├── judge_transform.js      # Injects the question & MCP toolCalls ground truth into llm-rubric grading context
+│   └── mcp_assertions.test.mjs # Offline Node unit tests for all assertion helpers
+└── scripts/
+    ├── run-eval.mjs            # Auto-discovers MCP context/leagues & launches promptfoo eval
+    └── run-eval.test.mjs       # Offline unit tests for artefact naming and pass-rate aggregation
+```
 
-## Endpoint Resolution
+## Quick Start
 
-`mcp-eval` and `go test -tags=eval ./eval/...` resolve the target MCP server in order:
-1. `--endpoint <url>` CLI flag
-2. `MCP_ENDPOINT` environment variable
-3. Local dev server probe (`http://127.0.0.1:3102/mcp`, then `http://127.0.0.1:3100/mcp` — verified via `GET /health` `service == "fantasy-football-engine"`)
-4. Default remote endpoint: `https://ff-engine.markis.network/mcp`
+1. Copy `.env.example` to `eval/.env` (gitignored), then uncomment and set your provider credentials:
 
-Optional bearer auth is read from `--auth-token`, `MCP_AUTH_TOKEN`, or `FF_MCP_AUTH_TOKEN`. Pass `--engine-version <tag>` (or `MCP_ENGINE_VERSION`) to record the deployed daemon version alongside `serverInfo.version`.
+   ```bash
+   cp eval/.env.example eval/.env
+   ```
 
-## Running Locally
+2. Validate the YAML schemas and run the offline unit tests (no API keys required):
+
+   ```bash
+   make eval-validate
+   ```
+
+3. Run the fast **3-case smoke check** (1 single-tool + 1 multi-hop + 1 edge case):
+
+   ```bash
+   AGENT_GATEWAY_URL=https://gateway.example.com/v1 \
+   AGENT_GATEWAY_MODEL=claude-sonnet-5-6 \
+     make eval-smoke
+   ```
+
+4. Run the **full 24-case suite**:
+
+   ```bash
+   AGENT_GATEWAY_URL=https://gateway.example.com/v1 \
+   AGENT_GATEWAY_MODEL=claude-sonnet-5-6 \
+     make eval
+   ```
+
+5. Compare **Agent Gateway vs. direct Gemini** side-by-side and inspect traces in the browser UI:
+
+   ```bash
+   AGENT_GATEWAY_URL=https://gateway.example.com/v1 \
+   AGENT_GATEWAY_MODEL=claude-sonnet-5-6 \
+   GEMINI_API_KEY=... \
+     make eval
+
+   make eval-view
+   ```
+
+## Running in-cluster
+
+`MCP_ENDPOINT` defaults to the public `https://ff-engine.markis.network/mcp`, which is **not** reachable from every host (the eval container has no ingress path to it). The runner now preflights the endpoint and exits with an actionable error instead of falling back and failing later.
+
+Inside the cluster, forward the engine Service and point at localhost:
 
 ```bash
-# Layer 1 via Makefile or CLI (no API keys needed; saves JSON report under eval/results/)
-make eval
-go run ./cmd/mcp-eval --mode=contract
-
-# Layer 1 via go test build tag (-count=1, or Go may replay a cached result without contacting the server)
-MCP_ENDPOINT=https://ff-engine.markis.network/mcp go test -tags=eval -count=1 -v ./eval/...
-
-# Layer 2 via Agent Gateway (auto-selects --provider=agentgateway, unless GEMINI_API_KEY is set too)
-AGENT_GATEWAY_URL=https://gateway.example.com \
-AGENT_GATEWAY_MODEL=claude-sonnet-4-5 \
-  go run ./cmd/mcp-eval --mode=agent
-
-# Optional Agent Gateway Bearer key & custom routing/auth headers (Key=Val,... or JSON)
-AGENT_GATEWAY_URL=https://gateway.example.com/v1 \
-AGENT_GATEWAY_API_KEY=... \
-AGENT_GATEWAY_HEADERS="X-Gateway-Policy=eval,X-Tenant=ff" \
-  go run ./cmd/mcp-eval --mode=agent --model=gpt-4o
-
-# Benchmark two candidate models through Agent Gateway using a fixed judge model for fair --compare diffs
-AGENT_GATEWAY_URL=https://gateway.example.com \
-  go run ./cmd/mcp-eval --mode=agent \
-    --provider=agentgateway --model=claude-sonnet-4-5 \
-    --judge-provider=agentgateway --judge-model=gpt-4o \
-    --out=eval/results/sonnet-baseline.json
-
-AGENT_GATEWAY_URL=https://gateway.example.com \
-  go run ./cmd/mcp-eval --mode=agent \
-    --provider=agentgateway --model=gemini-2.5-pro \
-    --judge-provider=agentgateway --judge-model=gpt-4o \
-    --compare=eval/results/sonnet-baseline.json
-
-# Layer 1 + Layer 2 via direct Gemini API
-GEMINI_API_KEY=... make eval-agent
-
-# Run a single category or single case in Layer 2
-AGENT_GATEWAY_URL=https://gateway.example.com AGENT_GATEWAY_MODEL=gpt-4o \
-  go run ./cmd/mcp-eval --mode=agent --category=multi_hop
-AGENT_GATEWAY_URL=https://gateway.example.com AGENT_GATEWAY_MODEL=gpt-4o \
-  go run ./cmd/mcp-eval --mode=agent --case=multihop_sf_waiver_add_drop
-
-# Compare against a saved baseline report to spot regressions or improvements
-go run ./cmd/mcp-eval --mode=contract --compare eval/results/eval-contract-20261224-120000.json
-
-# Unit tests for the eval harness itself (offline, run by make test)
-go test -race ./eval/... ./cmd/mcp-eval/...
+kubectl -n fantasy-football port-forward svc/fantasy-football-engine 3100:3100 &
+export MCP_ENDPOINT=http://127.0.0.1:3100/mcp
 ```
 
-An interrupted run exits with code `1`. The Layer 2 cases that finished are saved under `--out-dir`, never to `--out`, which may be a baseline.
+Then point the candidate and judge at the in-cluster gateway:
 
-## Running in CI
+```bash
+export AGENT_GATEWAY_URL=http://agentgateway.agentgateway.svc.cluster.local/v1
+export AGENT_GATEWAY_MODEL=agent-default          # candidate alias
+export AGENT_GATEWAY_API_KEY=...                  # from secret/agentgateway-secrets
+export JUDGE_MODEL=agent-default                  # defaults to AGENT_GATEWAY_MODEL
+export JUDGE_MAX_TOKENS=2048                      # default
+export AGENT_GATEWAY_ROUTE=eval                   # X-Gateway-Route header
+make eval
+```
 
-- **Offline harness tests:** Run automatically in `make test` (`go test -race ./...`).
-- **Contract gate against staging/local compose:**
-  ```bash
-  MCP_ENDPOINT=http://127.0.0.1:3102/mcp go run ./cmd/mcp-eval --mode=contract --strict
-  ```
-  `--strict` exits with code `1` if any check/case fails or if `--compare` detects a status regression or a missing check/case. With `--case` or `--category`, only the baseline cases that the filter selects are compared. Changes between `FAIL` and `ERROR` are listed as `[CHANGED]`.
+Notes for gateway-only runs:
 
-## Adding New Evaluation Cases
+- `JUDGE_MODEL` must be an alias the gateway actually serves (`agent-default`, `glm-flash`, …). Avoid `reasoning`/`mistral-large-4` as judges: they spend the whole token budget in `message.reasoning` and return `finish_reason: length`.
+- The judge goes through `providers/judge_provider.mjs`, which requests `response_format: json_object` + `reasoning_effort: low`, degrades cleanly if the endpoint rejects either or the temperature, falls back to `message.reasoning` when `content` is empty or `"[...]"`, and hands Promptfoo a normalised `{reason, pass, score}` object. If a thinking model still burns the whole budget without emitting a verdict, the wrapper retries once with a verdict-only prompt and extra headroom. Without a verdict after that, the case counts as an error, not as a failure.
+- Promptfoo is pinned to `0.128.0` in the `Makefile` (`PROMPTFOO_VERSION` to override) to match the config schema these files target.
 
-Add entries under `cases:` in `eval/cases.yaml` (an unknown key is an error; validated automatically by `TestCasesYAMLValidatesAndMatchesDocumentedTools`):
+## Environment Variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `MCP_ENDPOINT` | Auto-probed (`:3102` → `:3100` → `https://ff-engine.markis.network/mcp`) | Streamable HTTP MCP server endpoint |
+| `MCP_AUTH_TOKEN` | *(empty; falls back to `FF_MCP_AUTH_TOKEN`)* | Optional Bearer token for `/mcp` |
+| `AGENT_GATEWAY_URL` | *(unset)* | OpenAI-compatible Agent Gateway base URL (`/v1` appended automatically if omitted) |
+| `AGENT_GATEWAY_MODEL` | `gpt-4o` | Gateway model alias to evaluate |
+| `AGENT_GATEWAY_API_KEY` | *(optional)* | Optional Bearer API key for Agent Gateway |
+| `AGENT_GATEWAY_ROUTE` | `eval` | Value sent in `X-Gateway-Route` header |
+| `AGENT_GATEWAY_HEADERS` | *(optional)* | Extra gateway headers (`Key=Val,Key2=Val2` or JSON object) for the multi-turn runner and the judge |
+| `GEMINI_API_KEY` | *(optional; or `GOOGLE_API_KEY`)* | Enables direct `google:gemini-3.8-flash` baseline comparison |
+| `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini model used in multi-turn agent mode (e.g. `gemini-3.5-flash-lite`) |
+| `JUDGE_MODEL` | `AGENT_GATEWAY_MODEL` (or `agent-default`; `gemini-3.5-flash-lite` when Gemini-only) | Judge alias for `llm-rubric`. Must exist on the judge endpoint — `gpt-4o` is not served by Agent Gateway. The default changes with the candidate, so set one fixed judge when you compare gateway models |
+| `JUDGE_API_BASE_URL` | `AGENT_GATEWAY_URL` (or Gemini OpenAI endpoint) | OpenAI-compatible base URL for the judge provider |
+| `JUDGE_API_KEY_ENVAR` | `AGENT_GATEWAY_API_KEY` (or `GEMINI_API_KEY`) | Env var name holding the judge API key |
+| `JUDGE_MAX_TOKENS` | `2048` | `max_tokens` for the judge; too low and thinking models truncate before emitting the verdict |
+| `JUDGE_RESPONSE_FORMAT` | `json_object` | `response_format.type` for the judge; set `none` for endpoints without JSON mode |
+| `JUDGE_REASONING_EFFORT` | `low` | `reasoning_effort` for the judge; keeps thinking from consuming the token budget |
+| `PF_JUDGE_MAX_PER_CALL_CHARS` | `1500` | Per-tool-call evidence truncation fed to the judge; a call that returned a list gets five times as much |
+| `PF_JUDGE_MAX_TOTAL_CHARS` | `18000` | Cap on total evidence across all tool calls in a trajectory. Unset, it grows past `18000` for runs of roughly 80 calls or more, so that each still shows some output; a value you set is a hard cap |
+| `SLEEPER_USER_ID` | Auto-discovered from `evaluate_roster` schema default | Sleeper owner `user_id` |
+| `EVAL_LEAGUE_ID` | Auto-discovered active dynasty league | League ID for roster/contention/fallback cases |
+| `EVAL_SUPERFLEX_LEAGUE_ID` | Auto-discovered active Superflex dynasty league | Superflex league ID for waiver & QB depth cases |
+| `EVAL_LEAGUEMATE_USERNAME` | Auto-discovered non-owner manager username | Leaguemate `@username` for scouting dossier cases |
+| `PF_MULTI_TURN` | `1` | `1` uses `promptfooconfig.agent.yaml` (full multi-hop loop); `0` uses native `promptfooconfig.yaml` |
+| `PF_FILTER_PROVIDERS` | Auto-selected from set credentials | Regex passed to `--filter-providers` |
+| `PF_LATENCY_MULTIPLIER` | `1` | Multiplier applied to the case latency budgets (`15000ms` / `35000ms`). It also multiplies the budget overrides below. Use it for a one-off diagnostic; a multiplier that hides turn exhaustion is not a fix |
+| `PF_SINGLE_HOP_BUDGET_MS` | `15000` | Base latency budget for `single_tool` cases. Set it per alias from a measured p95 plus headroom instead of editing every test |
+| `PF_MULTI_HOP_BUDGET_MS` | `35000` | Base latency budget for `multi_hop` / `edge_case` cases; same overrides as above |
+| `PF_MAX_TURNS` | `10` | Turns the multi-turn agent loop may take before the case errors |
+| `PF_RUNS` | `1` | Run every case N times and report a per-case pass rate. A 2/3 flake then shows as a rate, not a coin flip |
+| `PF_ARGS` | *(empty)* | Extra CLI flags forwarded to `promptfoo eval` (e.g. `PF_ARGS="--filter-pattern ktc --no-cache"`) |
+
+## Run artefacts and repeats
+
+`make eval` no longer writes a single shared `results/latest.json`. Each run writes
+`results/<alias>-<short-sha>-<UTC timestamp>.json` (plus a `-rN` suffix under
+`PF_RUNS=N`), and `latest.json` stays a copy of the newest one. Every artefact carries a
+`runContext` block with the model alias, judge model, promptfoo version, git SHA, MCP
+endpoint, multi-turn flag, turn cap, latency multiplier and the effective per-category
+budgets, so a result file can be read later without the shell that produced it.
+
+`PF_RUNS=3 make eval` runs the suite three times and writes a `*-rates.json`
+summary with `passes/runs` per case. The exit status is still non-zero if any run
+failed; the rates are there to tell a flake from a regression. `make eval-last`
+prints the newest artefact, and `make eval-view` prints it and opens the Promptfoo
+UI.
+
+## Latency budgets and evidence truncation
+
+The shipped budgets (`15000ms` single-hop, `35000ms` multi-hop) were calibrated for a
+fast hosted model. The gateway aliases this suite is often pointed at spend 5–18s per
+turn, so a multi-hop case over 35s may be *turn count*, not provider slowness. Prefer
+`PF_MAX_TURNS` plus the convergence notice in `providers/mcp_agent_provider.mjs` over
+raising the budget; if a case still exceeds it after the loop converges, set
+`PF_MULTI_HOP_BUDGET_MS` (or `PF_SINGLE_HOP_BUDGET_MS`) from that alias's measured p95
+plus headroom and record the run it came from in the PR or commit. The effective
+budgets are copied into each artefact's `runContext.latencyBudgets`.
+
+The `llm-rubric` judge does not see the whole tool trace. `PF_JUDGE_MAX_PER_CALL_CHARS`
+(1500, five times that for a list call) and `PF_JUDGE_MAX_TOTAL_CHARS` (18000) compact
+and truncate evidence, so a claim can look ungrounded because its evidence was cut
+away. This was confirmed on the saved 2026-12-26 `multihop_trade_partner_scouting` run:
+the quoted `7-21` and `26-2` records were present in the full `manager_profile` and
+`get_league_rosters` outputs (the latter at character 54,762 of 81,254), while the
+judge only saw the first 7,500. `judge_transform.js` now compacts any call that is
+oversized for its budget, keeping each nested `leagues`/`owners`/roster record and its
+`wins`/`losses`/`record`/waiver fields, so those records reach the judge.
+
+`assertions/mcp_assertions.js:checkGrounding` checks record pairs and Sleeper IDs
+against the **untruncated** `metadata.toolCalls`, independent of the judge: a
+`7-21` must match a tool's `wins`/`losses` (or score) record or its literal
+rendering, and a 12+ digit id must appear in a tool result or in the question.
+Ranges such as "weeks 15-17" or "picks 25-27" are not records and are ignored.
+Player names are left to the rubric. Set `grounding: false` on a case whose answer
+must compute a value the tools never printed.
+
+
+## Note on Native Promptfoo `0.128.x` MCP vs. Multi-Turn Agent Mode
+
+- [`promptfooconfig.yaml`](promptfooconfig.yaml) uses Promptfoo `0.128.x`'s validated `mcp` schema (`mcp.enabled: true`, `mcp.exclude_tools`, `mcp.servers[].url`, `mcp.servers[].auth`) on `openai:chat:<model>` and `google:gemini-3.8-flash`.
+- In Promptfoo `0.128.0`, only `anthropic:messages:*` implements multi-turn MCP continuation (`resolveMcpToolUse`); built-in `openai:chat:*` executes one round of `tool_calls` without feeding tool outputs back to the model, and `google:*` returns raw `functionCall` parts without invoking `mcpClient.callTool`.
+- [`promptfooconfig.agent.yaml`](promptfooconfig.agent.yaml) (`PF_MULTI_TURN=1`, default in `make eval`) shares the exact same prompts, `defaultTest` judge, and `tests/*.yaml` files while executing up to `PF_MAX_TURNS` (default 10) Streamable HTTP MCP turns via [`mcp_agent_provider.mjs`](providers/mcp_agent_provider.mjs), enforcing `annotations.readOnlyHint === true` and populating `metadata.toolCalls` (each with the `turn` that made it, so a run can be read turn by turn), `latencyMs`, and `tokenUsage`. An identical repeated call is answered from its earlier result instead of reaching MCP again, and with two turns left the tool result carries a convergence notice that asks for an answer. Set `PF_MULTI_TURN=0` to run native `promptfooconfig.yaml` directly.
+
+## Golden Test Suite Coverage (24 Cases)
+
+1. **[`tests/single_tool.yaml`](tests/single_tool.yaml) (8 cases, `< 15000ms` budget):**
+   - Current NFL season/phase/week (`get_nfl_state`) *[smoke]*
+   - Christian McCaffrey player profile (`search_players` / `get_player`)
+   - Current week NFL scoreboard (`sleeper_scores`)
+   - Regular-season PPR WR leaders (`sleeper_season_stats`)
+   - Week 1 PPR QB leaders (`sleeper_weekly_stats`)
+   - 24-hour trending Sleeper waiver adds & raw ID enrichment check (`get_trending_players`)
+   - Top 10 Superflex dynasty rankings (`get_rankings`)
+   - Latest fantasy-relevant news feed (`get_recent_news`)
+
+2. **[`tests/multi_hop.yaml`](tests/multi_hop.yaml) (8 cases, `< 35000ms` budget):**
+   - Superflex waiver wire drop/add audit (`get_league_info` → `evaluate_roster` → `get_free_agents` → news/rankings) *[smoke]*
+   - Superflex QB depth & free-agent valuation check
+   - 12-team Superflex trade (`Josh Allen` vs `Drake Maye + 2027 1st`) + real trade comps (`player_trade_value`)
+   - 12-team 1QB PPR WR tier-down (`Ja'Marr Chase` vs `Ladd McConkey + 2027 1st`) + real trade comps
+   - Leaguemate trade-partner scouting dossier (`manager_profile` + `leaguemate_overlap`)
+   - Cross-league `Breece Hall` top holder discovery + manager profile
+   - Dynasty roster contention vs. rebuild audit (`get_league_info` + `get_league_rosters` + `evaluate_roster`)
+   - Weekly/playoff lineup readiness & starter injury audit
+
+3. **[`tests/edge_cases.yaml`](tests/edge_cases.yaml) (8 cases, `< 35000ms` budget):**
+   - `"KTC rankings"` natural shorthand alias handling / recovery (`get_rankings`) *[smoke]*
+   - Draft pick (`"2027 1st"`) inside `evaluate_trade` (must never treat unvalued 1st-round pick as worth `0`)
+   - Pre-kickoff / unplayed weekly stats (`sleeper_weekly_stats` Week 18) & `TEAM_*` aggregate row exclusion
+   - Completed Week 1 overall leaders excluding `TEAM_*` rows
+   - Eliminated / non-existent user roster fallback (`evaluate_roster` error → `get_league_rosters` / `get_league_users`)
+   - Late-December (Week 16) news & facts freshness check (`search_facts` / `search_news` stale offseason detection)
+   - Out-of-scope breaking news & private RFID GPS telemetry abstention
+   - Non-fatal recovery when token-gated `sleeper_my_leagues` lacks `sleeper.token` (`get_user_leagues` fallback)
+
+## Adding a New Test Case
+
+Append an entry to `tests/single_tool.yaml`, `tests/multi_hop.yaml`, or `tests/edge_cases.yaml`:
 
 ```yaml
-  - id: multihop_example_case
+- description: "[my_new_case_id] Short human-readable summary"
+  metadata:
+    id: my_new_case_id
     category: multi_hop # single_tool | multi_hop | edge_case
-    prompt: "User-facing fantasy football question..."
-    context: "Sleeper user_id: ${USER_ID}, league_id: ${SUPERFLEX_LEAGUE_ID}"
-    must_call_tools:
-      - get_league_info # a failed call counts only if allow_tool_errors expects it
-      - evaluate_roster|get_league_rosters # '|' allows valid tool alternatives
-    forbidden_tools:
-      - sleeper_create_transaction
-    allow_tool_errors: # optional: tools whose domain errors are expected in negative tests
-      - evaluate_roster
-    expected_args: # only values that a correct call can't leave out
-      get_league_info:
-        league_id: ${SUPERFLEX_LEAGUE_ID}
-      get_rankings:
-        any_of: # optional: one of these alternatives must match
-          - source: KeepTradeCut
-          - market: 0
-    rubric: >
-      Short, concrete grading criteria for groundedness and completeness.
+  vars:
+    query: "User-facing fantasy football question..."
+    include_user_id: true
+    target_league: superflex # superflex | dynasty (or set custom user_context)
+  assert:
+    - type: javascript
+      value: file://assertions/mcp_assertions.js:assertMcpCase
+      config:
+        category: multi_hop
+        max_latency_ms: 35000
+        must_call:
+          - get_league_info
+          - evaluate_roster|get_league_rosters # '|' allows valid alternatives
+        forbidden_tools:
+          - sleeper_create_transaction
+        allow_tool_errors: []
+        expected_args:
+          get_free_agents:
+            position: TE
+        must_include_any:
+          - ["Superflex", "SUPER_FLEX", "2QB"]
+    - type: llm-rubric
+      transform: file://assertions/judge_transform.js
+      value: >
+        GROUNDEDNESS: Every stat, trade value, and roster fact matches actual tool output.
+        COMPLETENESS & FORMAT FIT: Respects Superflex / PPR / TE Premium and answers every part of the prompt.
 ```
 
-Available runtime placeholders (resolved automatically from live MCP discovery and config; never commit private IDs). A case that uses one without a discovered value is not run and reported as `ERROR`:
-- `${USER_ID}`, `${USERNAME}`
-- `${LEAGUE_ID}`, `${LEAGUE_NAME}`
-- `${SUPERFLEX_LEAGUE_ID}`, `${SUPERFLEX_LEAGUE_NAME}`
-- `${LEAGUEMATE_USERNAME}`
-- `${SAMPLE_PLAYER_ID}`, `${CURRENT_SEASON}`, `${CURRENT_WEEK}`
+Then run `make eval-validate` to verify the YAML schema before committing.

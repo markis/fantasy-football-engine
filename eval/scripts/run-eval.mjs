@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Launcher for Promptfoo MCP evaluations:
-// 1. Loads .env files (repo root + evals/promptfoo/.env) without overwriting exported env vars.
+// 1. Loads .env files (repo root + eval/.env) without overwriting exported env vars.
 // 2. Auto-resolves MCP_ENDPOINT (local dev :3102/:3100 -> https://ff-engine.markis.network/mcp).
 // 3. Auto-discovers SLEEPER_USER_ID, active dynasty/Superflex league IDs, and a leaguemate username
 //    from the live MCP server when omitted so private IDs never need to be committed.
@@ -16,7 +16,7 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PF_DIR = path.resolve(SCRIPT_DIR, '..');
 const REPO_ROOT = path.resolve(PF_DIR, '..', '..');
 const DEFAULT_REMOTE_MCP = 'https://ff-engine.markis.network/mcp';
-// Pinned to match evals/promptfoo/README.md; override with PF_PROMPTFOO_VERSION.
+// Pinned to match eval/README.md; override with PF_PROMPTFOO_VERSION.
 const PROMPTFOO_VERSION = process.env.PF_PROMPTFOO_VERSION || '0.128.0';
 const DEFAULT_SINGLE_HOP_BUDGET_MS = 15000;
 const DEFAULT_MULTI_HOP_BUDGET_MS = 35000;
@@ -230,7 +230,7 @@ async function assertMcpReachable(endpoint, authToken) {
     const detail = err instanceof Error ? err.message : String(err);
     console.error(
       [
-        `[eval-pf] MCP endpoint is not reachable: ${endpoint}`,
+        `[eval] MCP endpoint is not reachable: ${endpoint}`,
         `          ${detail}`,
         '',
         'Nothing was run. Pick one:',
@@ -388,7 +388,7 @@ async function discoverMcpContext(endpoint, env) {
     }
   } catch (err) {
     console.warn(
-      `[eval-pf] Warning: live MCP context discovery skipped (${err instanceof Error ? err.message : String(err)})`,
+      `[eval] Warning: live MCP context discovery skipped (${err instanceof Error ? err.message : String(err)})`,
     );
   }
 }
@@ -410,11 +410,11 @@ async function main() {
   if (!hasGateway && !hasGemini) {
     console.error(
       [
-        '[eval-pf] Missing LLM provider credentials.',
-        'Set at least one of the following (in environment or evals/promptfoo/.env):',
+        '[eval] Missing LLM provider credentials.',
+        'Set at least one of the following (in environment or eval/.env):',
         '  1. Agent Gateway: AGENT_GATEWAY_URL=https://... and AGENT_GATEWAY_MODEL=<model>',
         '  2. Direct Gemini: GEMINI_API_KEY=...',
-        '  (Set BOTH to compare Agent Gateway and Gemini side-by-side in `make eval-pf-view`.)',
+        '  (Set BOTH to compare Agent Gateway and Gemini side-by-side in `make eval-view`.)',
       ].join('\n'),
     );
     process.exit(1);
@@ -444,7 +444,7 @@ async function main() {
     env.MCP_ENDPOINT,
     (env.MCP_AUTH_TOKEN || env.FF_MCP_AUTH_TOKEN || '').trim(),
   );
-  console.log(`[eval-pf] MCP preflight ok (${toolCount} tools)`);
+  console.log(`[eval] MCP preflight ok (${toolCount} tools)`);
 
   await discoverMcpContext(env.MCP_ENDPOINT, env);
 
@@ -473,7 +473,7 @@ async function main() {
   pfArgs.push(...forwardedArgs);
 
   console.log(
-    `[eval-pf] Endpoint=${env.MCP_ENDPOINT} | Config=${configFile} | Judge=${env.JUDGE_MODEL} (max_tokens=${env.JUDGE_MAX_TOKENS}) | Filter=${providerFilter || 'all (side-by-side)'} | Smoke=${isSmoke}`,
+    `[eval] Endpoint=${env.MCP_ENDPOINT} | Config=${configFile} | Judge=${env.JUDGE_MODEL} (max_tokens=${env.JUDGE_MAX_TOKENS}) | Filter=${providerFilter || 'all (side-by-side)'} | Smoke=${isSmoke}`,
   );
 
   // Every run gets its own file. `--output` on the command line wins over the
@@ -481,7 +481,7 @@ async function main() {
   const runs = Math.max(1, Math.floor(Number(env.PF_RUNS || 1)) || 1);
   const externalOutput = forwardedArgs.some((arg) => arg === '--output' || arg.startsWith('--output='));
   if (externalOutput) {
-    console.log('[eval-pf] --output was passed through: per-run artifacts and metadata are skipped.');
+    console.log('[eval] --output was passed through: per-run artifacts and metadata are skipped.');
   }
   fs.mkdirSync(RESULTS_DIR, { recursive: true });
   const stamp = utcStamp();
@@ -502,9 +502,9 @@ async function main() {
       runs,
     });
     if (runs > 1) {
-      console.log(`[eval-pf] Run ${run}/${runs} -> ${artifactRel}`);
+      console.log(`[eval] Run ${run}/${runs} -> ${artifactRel}`);
     } else {
-      console.log(`[eval-pf] Artifact -> ${artifactRel}`);
+      console.log(`[eval] Artifact -> ${artifactRel}`);
     }
     const args = [...pfArgs];
     if (!externalOutput) {
@@ -543,7 +543,7 @@ async function main() {
         2,
       ),
     );
-    console.log(`[eval-pf] Pass rates over ${runs} runs (${path.relative(PF_DIR, ratesPath)}):`);
+    console.log(`[eval] Pass rates over ${runs} runs (${path.relative(PF_DIR, ratesPath)}):`);
     for (const entry of cases) {
       console.log(`  ${String(entry.passes).padStart(2)}/${entry.runs}  ${entry.id}${entry.errors ? ` (${entry.errors} errors)` : ''}`);
     }
