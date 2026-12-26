@@ -45,7 +45,7 @@ const playerNewsSQL = `
 		ORDER BY COALESCE(ni.published_at, ni.fetched_at) DESC NULLS LAST
 		LIMIT $3
 	) AS ni
-	ORDER BY wanted.n, COALESCE(ni.published_at, ni.fetched_at) DESC NULLS LAST`
+	ORDER BY wanted.n, ni.published_at DESC NULLS LAST`
 
 // GetPlayerNews returns the newest articles that name each player, in one query
 // for all of them. A player that the player table does not know reports
