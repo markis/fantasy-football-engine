@@ -162,7 +162,7 @@ func TestGetRecentNewsResults(t *testing.T) {
 
 func TestGetStudyMaterialDigest(t *testing.T) {
 	db := newStagedDB(t, "",
-		stagedReply{"WHERE ni.published_at >= now() - make_interval(hours => '48' )", storyRows(
+		stagedReply{"WHERE COALESCE(ni.published_at, ni.fetched_at) >= now() - make_interval(hours => '48' )", storyRows(
 			[]string{newsTestID1, "Allen returns", "0.9", newsTestTime, newsTestTime, "4"},
 		)},
 		// The digest is for fantasy managers: irrelevant news stays out.

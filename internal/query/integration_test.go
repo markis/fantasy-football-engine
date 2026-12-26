@@ -87,6 +87,39 @@ func TestIntegration_SearchNews(t *testing.T) {
 	check("behind hidden chunks", 2, nil, true, "closest", "second")
 }
 
+// An item whose feed gave no date is stored with a NULL published_at (until the
+// ingest fallback fills it) but a fetched_at. The recency filters must still see
+// it, or it is silently unreachable.
+func TestIntegration_SearchNewsFindsItemsDatedFromFetch(t *testing.T) {
+	pool := dbtest.Migrated(t)
+	s := newSearchService(t, pool)
+	dbtest.Exec(t, pool, `
+		WITH item AS (
+			INSERT INTO news_item (source_id, title, published_at, fetched_at, is_relevant, quality_score)
+			SELECT id, 'undated', NULL, now() - interval '1 hour', true, 0.5 FROM source ORDER BY name LIMIT 1
+			RETURNING id
+		)
+		INSERT INTO news_chunk (news_item_id, chunk_index, chunk_text, embedding)
+		SELECT item.id, 0, 'text', $1::vector FROM item
+	`, dbtest.Vector("1"))
+
+	days := 7
+	rows, err := s.SearchNews(t.Context(), "q", 5, &days, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := values(rows, colTitle); !slices.Equal(got, []string{"undated"}) {
+		t.Errorf("SearchNews(days=7) found %q, want the item dated from its fetch", got)
+	}
+	recent, err := s.GetRecentNews(t.Context(), 5, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := values(recent, colTitle); !slices.Equal(got, []string{"undated"}) {
+		t.Errorf("GetRecentNews found %q, want the item dated from its fetch", got)
+	}
+}
+
 func TestIntegration_SearchFacts(t *testing.T) {
 	pool := dbtest.Migrated(t)
 	s := newSearchService(t, pool)

@@ -136,7 +136,7 @@ func buildSearchNewsQuery(v pgvector.Vector, limit int, days *int, relevantOnly,
 	)
 	SELECT * FROM (
 		SELECT DISTINCT ON (ni.id)
-		       ni.id, ni.title, ni.url, ni.published_at, s.name AS source_name,
+		       ni.id, ni.title, ni.url, COALESCE(ni.published_at, ni.fetched_at) AS published_at, s.name AS source_name,
 		       1 - nc.distance AS similarity,
 		       ni.news_story
 		FROM nearest_chunks nc
@@ -147,7 +147,7 @@ func buildSearchNewsQuery(v pgvector.Vector, limit int, days *int, relevantOnly,
 	if days != nil {
 		d := max(*days, 0)
 		params = append(params, d)
-		fmt.Fprintf(&sb, " AND ni.published_at >= now() - make_interval(days => $%d)", len(params))
+		fmt.Fprintf(&sb, " AND COALESCE(ni.published_at, ni.fetched_at) >= now() - make_interval(days => $%d)", len(params))
 	}
 	if relevantOnly {
 		sb.WriteString(colRelevantFilter)
@@ -244,7 +244,7 @@ func (s *Service) GetStories(ctx context.Context, hours, limit int) ([]map[strin
 		       count(ni.id) AS item_count
 		FROM story_cluster sc
 		JOIN news_item ni ON ni.cluster_id = sc.id
-		WHERE ni.published_at >= now() - make_interval(hours => $1)
+		WHERE COALESCE(ni.published_at, ni.fetched_at) >= now() - make_interval(hours => $1)
 		  AND ni.is_relevant = true AND ni.is_news = true
 		GROUP BY sc.id, sc.representative_title, sc.importance_score,
 		         sc.first_seen_at, sc.last_seen_at
@@ -362,19 +362,19 @@ func (s *Service) GetRecentNews(ctx context.Context, limit int, relevantOnly boo
 // is 0.
 func (s *Service) recentNews(ctx context.Context, limit, hours int, relevantOnly bool) ([]map[string]any, error) {
 	limit = rowLimit(limit, 10)
-	sql := `SELECT ni.id, ni.title, ni.url, ni.published_at, ni.news_story,
+	sql := `SELECT ni.id, ni.title, ni.url, COALESCE(ni.published_at, ni.fetched_at) AS published_at, ni.news_story,
 		       s.name AS source_name, COALESCE(ni.is_relevant, false)
 		FROM news_item ni JOIN source s ON s.id = ni.source_id`
 	sql += " WHERE ni.is_news = true AND COALESCE(ni.quality_score, 0) >= 0"
 	args := []any{limit}
 	if hours > 0 {
 		args = append(args, hours)
-		sql += " AND ni.published_at >= now() - make_interval(hours => $2)"
+		sql += " AND COALESCE(ni.published_at, ni.fetched_at) >= now() - make_interval(hours => $2)"
 	}
 	if relevantOnly {
 		sql += " AND ni.is_relevant = true"
 	}
-	sql += " ORDER BY ni.published_at DESC NULLS LAST LIMIT $1"
+	sql += " ORDER BY COALESCE(ni.published_at, ni.fetched_at) DESC LIMIT $1"
 	rows, err := s.pool.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query recent news: %w", err)

@@ -29,20 +29,22 @@ const (
 // The excerpt shows what the article says about the player, which its title and
 // story can leave out.
 const playerNewsSQL = `
-	SELECT wanted.n, ni.id, ni.title, ni.url, ni.published_at, ni.source_name, ni.news_story,
+	SELECT wanted.n, ni.id, ni.title, ni.url, COALESCE(ni.published_at, ni.fetched_at) AS published_at,
+	       ni.source_name, ni.news_story,
 	       substring(ni.body FROM '(?i).{0,120}' || wanted.pattern || '.{0,200}') AS excerpt
 	FROM unnest($1::text[]) WITH ORDINALITY AS wanted (pattern, n)
 	CROSS JOIN LATERAL (
-		SELECT ni.id, ni.title, ni.url, ni.published_at, ni.news_story, s.name AS source_name,
+		SELECT ni.id, ni.title, ni.url, COALESCE(ni.published_at, ni.fetched_at) AS published_at,
+		       ni.news_story, s.name AS source_name,
 		       concat_ws(E'\n', ni.content_text, ni.news_story, ni.title) AS body
 		FROM news_item ni JOIN source s ON s.id = ni.source_id
 		WHERE COALESCE(ni.is_news, true) AND COALESCE(ni.quality_score, 0) >= 0
-		  AND ni.published_at >= now() - make_interval(days => $2)
+		  AND COALESCE(ni.published_at, ni.fetched_at) >= now() - make_interval(days => $2)
 		  AND concat_ws(E'\n', ni.content_text, ni.news_story, ni.title) ~* wanted.pattern
-		ORDER BY ni.published_at DESC
+		ORDER BY COALESCE(ni.published_at, ni.fetched_at) DESC
 		LIMIT $3
 	) AS ni
-	ORDER BY wanted.n, ni.published_at DESC`
+	ORDER BY wanted.n, COALESCE(ni.published_at, ni.fetched_at) DESC`
 
 // GetPlayerNews returns the newest articles that name each player, in one query
 // for all of them. A player that the player table does not know reports

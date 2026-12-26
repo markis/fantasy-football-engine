@@ -167,7 +167,8 @@ func (f *FPNewsFetcher) upsertNews(ctx context.Context, sourceID uuid.UUID, id s
 		// an item that gave no facts or no story from the old text is queued again.
 		_, err := f.pool.Exec(ctx, `
 			UPDATE news_item SET title = $1, summary_short = $2, content_text = $3,
-				content_hash = $4, simhash = $5, published_at = COALESCE($6, published_at),
+				content_hash = $4, simhash = $5, published_at = COALESCE($6, published_at, now()),
+				published_at_inferred = CASE WHEN $6 IS NULL THEN published_at_inferred ELSE false END,
 				body_fetch_status = 'fetched', fetched_at = now(),
 				facts_extracted_at = CASE
 					WHEN content_hash IS NOT DISTINCT FROM $4 THEN facts_extracted_at END,
@@ -186,8 +187,8 @@ func (f *FPNewsFetcher) upsertNews(ctx context.Context, sourceID uuid.UUID, id s
 	_, err := f.pool.Exec(ctx, `
 		INSERT INTO news_item
 			(source_id, source_type, external_id, title, summary_short, content_text,
-			 content_hash, simhash, published_at, fetched_at, body_fetch_status)
-		VALUES ($1, 'api', $2, $3, $4, $5, $6, $7, $8, now(), 'fetched')
+			 content_hash, simhash, published_at, published_at_inferred, fetched_at, body_fetch_status)
+		VALUES ($1, 'api', $2, $3, $4, $5, $6, $7, COALESCE($8, now()), $8 IS NULL, now(), 'fetched')
 	`, sourceID, id, title, desc, content, cHash, sh, published)
 	if err != nil {
 		return fmt.Errorf("insert news item: %w", err)

@@ -210,7 +210,7 @@ func TestIntegration_FeedUpdateWithNewTitle(t *testing.T) {
 		t.Helper()
 		link, empty, text, summary, hash, simhash := "https://example.com/a", "", "short", "short", "new", int64(1)
 		if _, err := (&RSSFetcher{pool: pool}).updateExistingItem(t.Context(), &id, &link, &link, util.NilIfEmpty(&empty),
-			&title, &empty, nil, &text, &text, &summary, &hash, &simhash, rawDoc, "pending"); err != nil {
+			&title, &empty, nil, false, &text, &text, &summary, &hash, &simhash, rawDoc, "pending"); err != nil {
 			t.Fatal(err)
 		}
 		return dbtest.Rows[string](t, pool, `
