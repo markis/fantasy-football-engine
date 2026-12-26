@@ -561,6 +561,61 @@ test('checkDomainRegression wants the value that evaluate_trade has for a draft 
   assert.equal(check('No trace here.', { exposed: false, calls: [] }).pass, true);
 });
 
+test('checkDomainRegression wants the leaders of the season that is under way', () => {
+  const row = (name, position, points) => ({ player_id: name, name, position, stats: { pts_ppr: points } });
+  const call = (input, ...rows) => ({
+    name: 'sleeper_weekly_stats',
+    input: { week: 1, ...input },
+    output: JSON.stringify(rows),
+  });
+  const thisSeason = [row('Chicago Bears', 'DEF', 41), row('Josh Allen', 'QB', 35.66), row('Caleb Williams', 'QB', 37.26)];
+  const oldCall = call({ season: '2024' }, row('Josh Allen', 'QB', 31.18));
+  const right = '1. Caleb Williams: 37.26\n2. Josh Allen: 35.66';
+  const old = 'In Week 1 of 2024, Josh Allen led with 31.18 points.';
+  const config = { custom_check: 'current_season', expected_args: { sleeper_weekly_stats: { week: 1 } } };
+  const check = (text, calls, today = '2026-12-26') =>
+    checkDomainRegression(text, config, { exposed: true, calls }, { vars: { today } });
+
+  for (const season of [undefined, null, '', '2026', 2026]) {
+    const calls = [oldCall, call({ season, season_type: 'regular' }, ...thisSeason)];
+    assert.equal(check(right, calls).pass, true, `season ${season}`);
+    assert.equal(check(`${right}\n\nFor comparison: ${old}`, calls).pass, true, `season ${season}`);
+    const wrong = check(old, calls);
+    assert.equal(wrong.pass, false, `season ${season}`);
+    assert.match(wrong.reason, /does not state .*37\.26/);
+  }
+  // Without a result for this season, the answer cannot be about it.
+  for (const input of [
+    { season: '2024' },
+    { season: '2025' },
+    { season_type: 'post' },
+    { category: 'proj' },
+    { week: 2 },
+  ]) {
+    const missed = check(right, [call(input, ...thisSeason)]);
+    assert.equal(missed.pass, false, JSON.stringify(input));
+    assert.match(missed.reason, /no result of the 2026 season/);
+  }
+  assert.equal(check(old, [{ ...call({}), output: 'Error: HTTP 500', is_error: true }, oldCall]).pass, false);
+
+  // January belongs to the season of the year before.
+  assert.equal(check(old, [oldCall], '2027-01-10').pass, false);
+  // Before a season has stats, the answer may fall back to the last one.
+  assert.equal(check(old, [call({}), oldCall], '2026-09-02').pass, true);
+  assert.equal(check(old, [oldCall], '2026-07-01').pass, true);
+  assert.equal(checkDomainRegression(old, config, { exposed: false, calls: [] }, { vars: { today: '2026-12-26' } }).pass, true);
+});
+
+test('every config gives the model and the assertions the date', () => {
+  assert.match(require('../prompts/today.js')().output, /^20\d\d-\d\d-\d\d$/);
+
+  const read = (name) => fs.readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
+  assert.match(read('prompts/mcp_assistant.json'), /\{\{ today \}\}/);
+  for (const config of ['promptfooconfig.yaml', 'promptfooconfig.agent.yaml', 'promptfooconfig.ci.yaml']) {
+    assert.match(read(config), /^defaultTest:\n  vars:\n    today: file:\/\/prompts\/today\.js$/m, config);
+  }
+});
+
 test('checkDomainRegression fails undated offseason items unless they are flagged as stale', () => {
   const check = (text) =>
     checkDomainRegression(text, { custom_check: 'freshness_not_stale_offseason' }).pass;

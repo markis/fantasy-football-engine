@@ -27,6 +27,8 @@ providers:
         - sleeper_create_transaction
 
 defaultTest:
+  vars:
+    today: file://prompts/today.js
   options:
     provider:
       id: file://providers/judge_provider.mjs

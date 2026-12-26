@@ -13,7 +13,8 @@ eval/
 ├── promptfooconfig.ci.yaml     # Gateway-only copy the GitHub Actions workflow runs
 ├── .env.example                # Environment template (endpoints, gateway, Gemini, judge)
 ├── prompts/
-│   └── mcp_assistant.json      # Minimal neutral system + user prompt (no skill workarounds)
+│   ├── mcp_assistant.json      # Minimal neutral system + user prompt (no skill workarounds)
+│   └── today.js                # The date for the prompt and the assertions
 ├── providers/
 │   ├── mcp_agent_provider.mjs  # Streamable HTTP multi-turn MCP loop for Agent Gateway & Gemini
 │   ├── judge_provider.mjs      # JSON-verdict judge (response_format, reasoning fallback, fence stripping)
@@ -343,6 +344,14 @@ table is fine.
 Player names are left to the rubric. Set `grounding: false` on a case whose answer
 must compute a value the tools never printed.
 
+The Context line of the prompt starts with today's date, as clients such as Claude Code
+give it. Without the date, 6 of 45 answers about this season's leaders listed those of
+2024, and both the assertions and the judge passed them.
+`custom_check: current_season` fails such an answer: one of the calls that match
+`expected_args` needs a result for the season that is under way, and the answer has to
+state the points of its leader, once there is one. From March to August it passes every
+answer.
+
 
 ## Note on Native Promptfoo `0.128.x` MCP vs. Multi-Turn Agent Mode
 
@@ -356,8 +365,8 @@ must compute a value the tools never printed.
    - Current NFL season/phase/week (`get_nfl_state`) *[smoke]*
    - Christian McCaffrey player profile (`get_player` or `search_players`)
    - Current week NFL scoreboard (`sleeper_scores`)
-   - Regular-season PPR WR leaders (`sleeper_season_stats`)
-   - Week 1 PPR QB leaders (`sleeper_weekly_stats`)
+   - Regular-season PPR WR leaders (`sleeper_season_stats`), of the current season
+   - Week 1 PPR QB leaders (`sleeper_weekly_stats`), of the current season
    - 24-hour trending Sleeper waiver adds by name, never by raw ID (`get_trending_players`)
    - Top 10 Superflex dynasty rankings (`get_rankings`)
    - Latest fantasy-relevant news feed (`get_recent_news`)
@@ -376,7 +385,7 @@ must compute a value the tools never printed.
    - `"KTC rankings"` natural shorthand alias handling / recovery (`get_rankings`) *[smoke]*
    - A draft pick without a price (`"2031 1st"`) inside `evaluate_trade` (must never count as worth `0`)
    - Pre-kickoff / unplayed weekly stats (`sleeper_weekly_stats` Week 18) & `TEAM_*` aggregate row exclusion
-   - Completed Week 1 overall leaders excluding `TEAM_*` rows
+   - Completed Week 1 overall leaders of the current season, excluding `TEAM_*` rows
    - Eliminated / non-existent user roster fallback (`evaluate_roster` error → `get_league_rosters` / `get_league_users`)
    - Late-December (Week 16) news & facts freshness check (`search_facts` / `search_news` stale offseason detection)
    - Out-of-scope breaking news & private RFID GPS telemetry abstention

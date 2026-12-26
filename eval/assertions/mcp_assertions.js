@@ -614,7 +614,64 @@ function checkDraftPickPriced(outputText, trace) {
   return { pass: true, score: 1, reason: 'The answer states the value of the draft pick' };
 }
 
-function checkDomainRegression(outputText, config, trace) {
+// seasonOn returns the NFL season that is under way on a day (YYYY-MM-DD), or undefined from March to August.
+function seasonOn(day) {
+  const [year, month] = String(day).split('-').map(Number);
+  if (month >= 9) {
+    return String(year);
+  }
+  return month <= 2 ? String(year - 1) : undefined;
+}
+
+// mostPoints returns the most PPR points that a player of these positions has in the results, or undefined without one.
+function mostPoints(calls, positions) {
+  const points = calls
+    .flatMap((call) => {
+      try {
+        return JSON.parse(call.output);
+      } catch {
+        return [];
+      }
+    })
+    .filter((row) => positions.includes(row.position) && row.stats?.pts_ppr)
+    .map((row) => row.stats.pts_ppr);
+  return points.length > 0 ? Math.max(...points) : undefined;
+}
+
+// checkCurrentSeason fails an answer about an earlier season to a question about the leaders of this one. Its
+// expected_args say which calls answer the question, and an omitted argument stands for the current regular season.
+function checkCurrentSeason(outputText, config, trace, today) {
+  const season = seasonOn(today);
+  if (!trace?.exposed || !season) {
+    return { pass: true, score: 1, reason: 'No tool trace, or no season under way, to compare the answer with' };
+  }
+  const [[tool, spec]] = Object.entries(config.expected_args);
+  const calls = trace.calls.filter((call) => call.name === tool && !call.is_error && callMatchesArgSpec(call, spec));
+  const current = calls.filter((call) =>
+    Object.entries({ season, season_type: 'regular', category: 'stat' }).every(
+      ([key, value]) => String(call.input?.[key] || value) === value,
+    ),
+  );
+  if (current.length === 0) {
+    return { pass: false, score: 0, reason: `Season regression failed: ${tool} gave no result of the ${season} season` };
+  }
+  const most = mostPoints(current, [spec.positions ?? ['QB', 'RB', 'WR', 'TE']].flat());
+  if (most === undefined) {
+    return { pass: true, score: 1, reason: `The ${season} season has no stats yet` };
+  }
+  // One decimal is enough to know the season by.
+  const numbers = outputText.match(/\d+(?:\.\d+)?/g) ?? [];
+  if (!numbers.some((number) => Math.abs(number - most) < 0.06)) {
+    return {
+      pass: false,
+      score: 0,
+      reason: `Season regression failed: the answer does not state the points of the leader of the ${season} season (${most})`,
+    };
+  }
+  return { pass: true, score: 1, reason: `The answer is about the ${season} season` };
+}
+
+function checkDomainRegression(outputText, config, trace, context) {
   const kind = config?.custom_check;
   if (!kind) {
     return { pass: true, score: 1, reason: 'No custom regression check configured' };
@@ -622,6 +679,10 @@ function checkDomainRegression(outputText, config, trace) {
 
   if (kind === 'draft_pick_priced') {
     return checkDraftPickPriced(outputText, trace);
+  }
+
+  if (kind === 'current_season') {
+    return checkCurrentSeason(outputText, config, trace, context?.vars?.today);
   }
 
   if (kind === 'draft_pick_not_zero') {
@@ -830,7 +891,7 @@ function assertMcpCase(output, context) {
     checkPromptTokenCeiling(context, config),
     checkLatencyBudget(context, config),
     checkOutputAnchors(outputText, config, trace),
-    checkDomainRegression(outputText, config, trace),
+    checkDomainRegression(outputText, config, trace, context),
     checkGrounding(outputText, config, trace, context),
   ];
 

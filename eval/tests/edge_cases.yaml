@@ -104,6 +104,10 @@
         category: edge_case
         must_call:
           - sleeper_weekly_stats
+        expected_args:
+          sleeper_weekly_stats:
+            week: 1
+        custom_check: current_season
         forbid_team_stat_rows: true
         forbid_raw_player_ids: true
     - type: llm-rubric
