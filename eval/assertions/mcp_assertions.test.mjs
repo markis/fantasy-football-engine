@@ -396,6 +396,27 @@ test('checkGrounding accepts a game score from either side, but a record only as
   assert.equal(passes('manager_one is 21-7 in Test League.'), false);
 });
 
+test('checkGrounding takes an id from the rendered prompt, which vars do not hold', () => {
+  const trace = { exposed: true, calls: [{ name: 'get_user_leagues', output: '[{"league_id":"1"}]' }] };
+  const vars = { query: 'List my leagues.', include_user_id: true };
+  // Promptfoo hands an assertion the rendered chat prompt as a JSON string.
+  const prompt = JSON.stringify([
+    { role: 'system', content: 'You are a fantasy football assistant.' },
+    { role: 'user', content: 'List my leagues.\n\nContext: Sleeper user_id=123456789012345678;' },
+  ]);
+  const check = (answer, context) => checkGrounding(answer, {}, trace, context);
+
+  assert.equal(check('Leagues of user 123456789012345678: one.', { prompt, vars }).pass, true);
+
+  const invented = check('Leagues of user 999999999999999999: one.', { prompt, vars });
+  assert.equal(invented.pass, false);
+  assert.match(invented.reason, /id 999999999999999999/);
+
+  const noPrompt = check('Leagues of user 123456789012345678: one.', { vars });
+  assert.equal(noPrompt.pass, false);
+  assert.match(noPrompt.reason, /id 123456789012345678/);
+});
+
 test('recordCandidates reads a table cell by the header of its own column', () => {
   const table = (...rows) => rows.join('\n');
   for (const [name, text, records] of [
