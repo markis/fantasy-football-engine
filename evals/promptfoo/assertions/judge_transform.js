@@ -11,7 +11,8 @@
 //     rubrics ground on PPR points / games / snaps)
 //   - each call is truncated to PF_JUDGE_MAX_PER_CALL_CHARS (default 1500), or five
 //     times that if it returned a list: one bulk call stands in for many single ones
-//   - all evidence together is capped at PF_JUDGE_MAX_TOTAL_CHARS (default 18000)
+//   - all evidence together is capped at PF_JUDGE_MAX_TOTAL_CHARS (default 18000; the
+//     default grows for a run with so many calls that they would get next to nothing)
 //
 // Dual-mode compatibility: Promptfoo loads `file://` strings inside external test YAML
 // files as inline function bodies (`new Function('output', 'context', code)`), whereas
@@ -19,6 +20,7 @@
 
 const DEFAULT_MAX_PER_CALL_CHARS = 1500;
 const DEFAULT_MAX_TOTAL_CHARS = 18000;
+const MIN_AVERAGE_CHARS_PER_CALL = 150;
 const REPEAT_COMPACTION_THRESHOLD = 3;
 const LIST_BUDGET_FACTOR = 5;
 const MAX_ARGS_CHARS = 160;
@@ -219,7 +221,6 @@ function renderedQuestion(rawContext) {
 
 function formatOutputForJudge(rawOutput, rawContext) {
   const maxPerCall = envNumber('PF_JUDGE_MAX_PER_CALL_CHARS', DEFAULT_MAX_PER_CALL_CHARS);
-  const maxTotal = envNumber('PF_JUDGE_MAX_TOTAL_CHARS', DEFAULT_MAX_TOTAL_CHARS);
 
   const answer = typeof rawOutput === 'string' ? rawOutput : JSON.stringify(rawOutput ?? '');
   const question = renderedQuestion(rawContext);
@@ -245,6 +246,10 @@ function formatOutputForJudge(rawOutput, rawContext) {
   // left among all calls. This keeps late steps (where the
   // recommendation usually happens) represented instead of dropping them.
   const headerTotal = steps.reduce((total, step) => total + step.header.length + 2, 0);
+  const maxTotal = envNumber(
+    'PF_JUDGE_MAX_TOTAL_CHARS',
+    Math.max(DEFAULT_MAX_TOTAL_CHARS, headerTotal + steps.length * MIN_AVERAGE_CHARS_PER_CALL),
+  );
   const shares = shareBudget(
     steps.map((step) => step.body.length),
     maxTotal - headerTotal,

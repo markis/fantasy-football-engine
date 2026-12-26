@@ -3,12 +3,25 @@
 // Why this companion provider exists alongside native `openai:chat` / `google:*` in promptfooconfig.yaml:
 // In Promptfoo 0.128.x, built-in `openai:chat` executes only a single round of MCP tool_calls without
 // feeding tool results back to the model, and `google:*` returns raw functionCall parts without invoking
-// mcpClient.callTool. This provider executes up to maxTurns (default 10) against the live Streamable HTTP
+// mcpClient.callTool. This provider executes up to PF_MAX_TURNS turns (default 10) against the live Streamable HTTP
 // MCP server over either Agent Gateway (/chat/completions) or Gemini (generateContent), enforcing
 // readOnlyHint=true and populating Promptfoo's standard `metadata.toolCalls`, `latencyMs`, and `tokenUsage`.
 
 const VERSION_SEGMENT_RE = /\/v\d+(?:(?:alpha|beta)\d*)?(?:\/|$)/;
 const DEFAULT_MAX_TURNS = 10;
+
+// resolveMaxTurns reads the turn cap: the provider config wins, then
+// PF_MAX_TURNS, then the default. A blank value or one below 1 is ignored.
+export function resolveMaxTurns(configValue) {
+  const raw = [configValue, process.env.PF_MAX_TURNS].find(
+    (value) => value !== undefined && value !== null && String(value).trim() !== "",
+  );
+  if (raw === undefined) {
+    return DEFAULT_MAX_TURNS;
+  }
+  const turns = Math.floor(Number(raw));
+  return Number.isFinite(turns) && turns >= 1 ? turns : DEFAULT_MAX_TURNS;
+}
 const DEFAULT_TIMEOUT_MS = 90000;
 
 export function normalizeGatewayChatUrl(rawUrl) {
@@ -218,7 +231,7 @@ export default class McpAgentProvider {
         ? process.env.GEMINI_MODEL || 'gemini-3.8-flash'
         : process.env.AGENT_GATEWAY_MODEL || 'gpt-4o');
     this.providerId = options.id || `${this.backend}:${this.modelName}`;
-    this.maxTurns = Number(this.config.maxTurns || DEFAULT_MAX_TURNS);
+    this.maxTurns = resolveMaxTurns(this.config.maxTurns);
     this.timeoutMs = Number(this.config.timeoutMs || DEFAULT_TIMEOUT_MS);
     this.noTemperature = false;
 
@@ -369,6 +382,7 @@ export default class McpAgentProvider {
           is_error: res.isError,
           is_rpc_error: Boolean(res.isRpcError),
           latencyMs: stepLatencyMs,
+          turn: turn + 1,
         });
 
         messages.push({
@@ -541,6 +555,7 @@ export default class McpAgentProvider {
           is_error: toolRes.isError,
           is_rpc_error: Boolean(toolRes.isRpcError),
           latencyMs: stepLatencyMs,
+          turn: turn + 1,
         });
 
         responseParts.push({

@@ -122,7 +122,7 @@ Notes for gateway-only runs:
 | `JUDGE_RESPONSE_FORMAT` | `json_object` | `response_format.type` for the judge; set `none` for endpoints without JSON mode |
 | `JUDGE_REASONING_EFFORT` | `low` | `reasoning_effort` for the judge; keeps thinking from consuming the token budget |
 | `PF_JUDGE_MAX_PER_CALL_CHARS` | `1500` | Per-tool-call evidence truncation fed to the judge; a call that returned a list gets five times as much |
-| `PF_JUDGE_MAX_TOTAL_CHARS` | `18000` | Hard cap on total evidence across all tool calls in a trajectory |
+| `PF_JUDGE_MAX_TOTAL_CHARS` | `18000` | Cap on total evidence across all tool calls in a trajectory. Unset, it grows past `18000` for runs of roughly 80 calls or more, so that each still shows some output; a value you set is a hard cap |
 | `SLEEPER_USER_ID` | Auto-discovered from `evaluate_roster` schema default | Sleeper owner `user_id` |
 | `EVAL_LEAGUE_ID` | Auto-discovered active dynasty league | League ID for roster/contention/fallback cases |
 | `EVAL_SUPERFLEX_LEAGUE_ID` | Auto-discovered active Superflex dynasty league | Superflex league ID for waiver & QB depth cases |
@@ -130,13 +130,14 @@ Notes for gateway-only runs:
 | `PF_MULTI_TURN` | `1` | `1` uses `promptfooconfig.agent.yaml` (full multi-hop loop); `0` uses native `promptfooconfig.yaml` |
 | `PF_FILTER_PROVIDERS` | Auto-selected from set credentials | Regex passed to `--filter-providers` |
 | `PF_LATENCY_MULTIPLIER` | `1` | Multiplier applied to case latency budgets (`15000ms` / `35000ms`) |
+| `PF_MAX_TURNS` | `10` | Turns the multi-turn agent loop may take before the case errors |
 | `PF_ARGS` | *(empty)* | Extra CLI flags forwarded to `promptfoo eval` (e.g. `PF_ARGS="--filter-pattern ktc --no-cache"`) |
 
 ## Note on Native Promptfoo `0.128.x` MCP vs. Multi-Turn Agent Mode
 
 - [`promptfooconfig.yaml`](file:///home/markis/src/fantasy-football-engine/evals/promptfoo/promptfooconfig.yaml) uses Promptfoo `0.128.x`'s validated `mcp` schema (`mcp.enabled: true`, `mcp.exclude_tools`, `mcp.servers[].url`, `mcp.servers[].auth`) on `openai:chat:<model>` and `google:gemini-3.8-flash`.
 - In Promptfoo `0.128.0`, only `anthropic:messages:*` implements multi-turn MCP continuation (`resolveMcpToolUse`); built-in `openai:chat:*` executes one round of `tool_calls` without feeding tool outputs back to the model, and `google:*` returns raw `functionCall` parts without invoking `mcpClient.callTool`.
-- [`promptfooconfig.agent.yaml`](file:///home/markis/src/fantasy-football-engine/evals/promptfoo/promptfooconfig.agent.yaml) (`PF_MULTI_TURN=1`, default in `make eval-pf`) shares the exact same prompts, `defaultTest` judge, and `tests/*.yaml` files while executing up to 10 Streamable HTTP MCP turns via [`mcp_agent_provider.mjs`](file:///home/markis/src/fantasy-football-engine/evals/promptfoo/providers/mcp_agent_provider.mjs), enforcing `annotations.readOnlyHint === true` and populating `metadata.toolCalls`, `latencyMs`, and `tokenUsage`. Set `PF_MULTI_TURN=0` to run native `promptfooconfig.yaml` directly.
+- [`promptfooconfig.agent.yaml`](file:///home/markis/src/fantasy-football-engine/evals/promptfoo/promptfooconfig.agent.yaml) (`PF_MULTI_TURN=1`, default in `make eval-pf`) shares the exact same prompts, `defaultTest` judge, and `tests/*.yaml` files while executing up to `PF_MAX_TURNS` (default 10) Streamable HTTP MCP turns via [`mcp_agent_provider.mjs`](file:///home/markis/src/fantasy-football-engine/evals/promptfoo/providers/mcp_agent_provider.mjs), enforcing `annotations.readOnlyHint === true` and populating `metadata.toolCalls` (each with the `turn` that made it, so a run can be read turn by turn), `latencyMs`, and `tokenUsage`. Set `PF_MULTI_TURN=0` to run native `promptfooconfig.yaml` directly.
 
 ## Golden Test Suite Coverage (24 Cases)
 
