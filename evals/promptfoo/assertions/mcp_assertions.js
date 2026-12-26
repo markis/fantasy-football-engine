@@ -533,10 +533,35 @@ function checkDomainRegression(outputText, config) {
 // Grounding: a record or a Sleeper id that no tool returned is an invented fact.
 // The judge sees truncated evidence, so this check reads the full tool output.
 const SLEEPER_ID_RE = /\b\d{12,20}\b/g;
-const RECORD_RE = /\b(\d{1,2})[-–—](\d{1,2})\b/g;
+const RECORD_PAIR_RE = /\b\d{1,2}-\d{1,2}\b/g;
+// Only a pair in a record context is a win-loss record. "Weeks 15-17",
+// "picks 25-27", "28-32 players" and "Dec 24-25" are not records.
+const RECORD_HINT_RE = /\b(?:records?|wins?|losses?|win-?loss|w-l|overall|head[- ]to[- ]head|h2h|aggregate)\b/i;
+const RECORD_PREFIX_RE = /\b(?:is|was|has|had|owns|holds|sits at|at|record(?:ed)?(?: of)?|record:)\s*(?:\*\*|__)?$/i;
 
 function normalizedDashes(text) {
   return String(text || '').replace(/[–—]/g, '-');
+}
+
+// recordCandidates returns only the pairs that read as a win-loss record: a
+// table cell, a pair next to record words, or one after "is / has / record:".
+function recordCandidates(text) {
+  const normalized = normalizedDashes(text);
+  const pairs = [];
+  for (const match of normalized.matchAll(RECORD_PAIR_RE)) {
+    const pair = match[0];
+    const start = match.index ?? 0;
+    const before = normalized.slice(Math.max(0, start - 70), start);
+    const after = normalized.slice(start + pair.length, start + pair.length + 70);
+    const lineStart = normalized.lastIndexOf('\n', start) + 1;
+    const lineEnd = normalized.indexOf('\n', start + pair.length);
+    const line = normalized.slice(lineStart, lineEnd === -1 ? normalized.length : lineEnd);
+    const cellRe = new RegExp(`\\|\\s*(?:\\*\\*|__)?${pair}(?:\\*\\*|__)?\\s*\\|`);
+    if (cellRe.test(line) || RECORD_HINT_RE.test(`${before} ${after}`) || RECORD_PREFIX_RE.test(before)) {
+      pairs.push(pair);
+    }
+  }
+  return pairs;
 }
 
 // recordFromScores accepts a "7-21" the tools returned as a wins/losses or a
@@ -568,15 +593,15 @@ function checkGrounding(outputText, config, trace, context) {
   const promptText = normalizedDashes(JSON.stringify(context?.vars ?? {}));
 
   const ungrounded = [];
-  for (const match of normalizedDashes(outputText).matchAll(RECORD_RE)) {
-    const [whole, left, right] = match;
-    if (toolText.includes(whole)) {
+  for (const pair of recordCandidates(outputText)) {
+    if (toolText.includes(pair)) {
       continue;
     }
+    const [left, right] = pair.split('-');
     if (recordFromScores(toolText, left, right)) {
       continue;
     }
-    ungrounded.push(whole);
+    ungrounded.push(pair);
   }
 
   for (const match of String(outputText ?? '').matchAll(SLEEPER_ID_RE)) {
@@ -643,3 +668,4 @@ module.exports.checkLatencyBudget = checkLatencyBudget;
 module.exports.checkOutputAnchors = checkOutputAnchors;
 module.exports.checkDomainRegression = checkDomainRegression;
 module.exports.checkGrounding = checkGrounding;
+module.exports.recordCandidates = recordCandidates;

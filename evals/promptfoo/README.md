@@ -166,11 +166,20 @@ budgets are copied into each artefact's `runContext.latencyBudgets`.
 The `llm-rubric` judge does not see the whole tool trace. `PF_JUDGE_MAX_PER_CALL_CHARS`
 (1500, five times that for a list call) and `PF_JUDGE_MAX_TOTAL_CHARS` (18000) compact
 and truncate evidence, so a claim can look ungrounded because its evidence was cut
-away. `assertions/mcp_assertions.js:checkGrounding` therefore checks records and
-Sleeper IDs against the **untruncated** `metadata.toolCalls`: a win-loss pair must match
-the same `wins`/`losses` (or score) record a tool returned, and a 12+ digit id must
-appear in a tool result or in the question. Player names are left to the rubric. Set
-`grounding: false` on a case whose answer must compute a value the tools never printed.
+away. This was confirmed on the saved 2026-12-26 `multihop_trade_partner_scouting` run:
+the quoted `7-21` and `26-2` records were present in the full `manager_profile` and
+`get_league_rosters` outputs (the latter at character 54,762 of 81,254), while the
+judge only saw the first 7,500. `judge_transform.js` now compacts any call that is
+oversized for its budget, keeping each nested `leagues`/`owners`/roster record and its
+`wins`/`losses`/`record`/waiver fields, so those records reach the judge.
+
+`assertions/mcp_assertions.js:checkGrounding` checks record pairs and Sleeper IDs
+against the **untruncated** `metadata.toolCalls`, independent of the judge: a
+`7-21` must match a tool's `wins`/`losses` (or score) record or its literal
+rendering, and a 12+ digit id must appear in a tool result or in the question.
+Ranges such as "weeks 15-17" or "picks 25-27" are not records and are ignored.
+Player names are left to the rubric. Set `grounding: false` on a case whose answer
+must compute a value the tools never printed.
 
 
 ## Note on Native Promptfoo `0.128.x` MCP vs. Multi-Turn Agent Mode

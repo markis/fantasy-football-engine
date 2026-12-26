@@ -520,6 +520,30 @@ test('compaction keeps headline stats for repeated tools', () => {
   assert.doesNotMatch(formatted, /x{100}/);
 });
 
+test('formatOutputForJudge keeps nested league records when a tool repeats', () => {
+  const profile = {
+    display_name: 'jeffmcdougal',
+    leagues: [
+      { name: 'Backyard Brawl', roster_id: 8, wins: 26, losses: 2, ties: 0, status: 'post_season' },
+      { name: 'Other League', roster_id: 3, wins: 0, losses: 0, ties: 0, status: 'pre_draft' },
+    ],
+  };
+  const call = (i) => ({
+    name: 'manager_profile',
+    input: { username: `user${i}` },
+    output: JSON.stringify(profile),
+    is_error: false,
+  });
+  const formatted = formatOutputForJudge('He is 26-2.', {
+    metadata: { toolCalls: [call(1), call(2), call(3)] },
+  });
+  // The judge saw a "ungrounded 26-2" before because repeated manager_profile
+  // calls were compacted to the top-level display_name only.
+  assert.match(formatted, /"wins":26/);
+  assert.match(formatted, /"losses":2/);
+  assert.match(formatted, /Backyard Brawl/);
+});
+
 test('extractVerdictFromMessage falls back to reasoning when content is empty or elided', () => {
   const verdict = '{"reason": "matches the tool payload", "pass": true, "score": 1}';
 
