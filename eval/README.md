@@ -244,8 +244,9 @@ away. This was confirmed on the saved 2026-12-26 `multihop_trade_partner_scoutin
 the quoted `7-21` and `26-2` records were present in the full `manager_profile` and
 `get_league_rosters` outputs (the latter at character 54,762 of 81,254), while the
 judge only saw the first 7,500. `judge_transform.js` now compacts any call that is
-oversized for its budget, keeping each nested `leagues`/`owners`/roster record and its
-`wins`/`losses`/`record`/waiver fields, so those records reach the judge.
+oversized for its budget, keeping each nested `leagues`/`most_held`/`owners`/roster
+record, the manager's `standings`, and the `wins`/`losses`/`record`/waiver fields,
+so those records reach the judge.
 
 Compaction still costs verdicts at the built-in budget: on 2026-12-26, with the judge
 on `glm-flash`, `multihop_sf_qb_depth_waiver_target` and
@@ -253,8 +254,13 @@ on `glm-flash`, `multihop_sf_qb_depth_waiver_target` and
 compacted evidence ("the roster tool output, even compacted, only shows two QBs",
 "leaguemate_overlap output was compacted with no usernames"), and both passed at
 `PF_JUDGE_MAX_PER_CALL_CHARS=6000 PF_JUDGE_MAX_TOTAL_CHARS=40000` — the values
-`eval/.env.example` pins. Treat a rubric failure that cites compacted or missing
-evidence as a judge artifact until the full trace confirms it.
+`eval/.env.example` pins. The same trap hit the Gemini CI run later that day: the
+compacted `manager_profile` dropped `most_held` and `standings` and capped the league
+list at 10, so the judge called the model's real 13-league, 25-holding, 52-18 dossier
+a hallucination in `multihop_player_exposure_target_finder` and
+`multihop_trade_partner_scouting`. The transform keeps all of those now. Treat a
+rubric failure that cites compacted or missing evidence as a judge artifact until the
+full trace confirms it.
 
 `assertions/mcp_assertions.js:checkGrounding` checks record pairs and Sleeper IDs
 against the **untruncated** `metadata.toolCalls`, independent of the judge: a
