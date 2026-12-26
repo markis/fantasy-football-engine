@@ -382,6 +382,62 @@ function checkLatencyBudget(context, config) {
   };
 }
 
+// Over-fetching is its own failure. Wall time is turns x prefill, and every
+// extra tool result is re-sent on each later turn, so a single-hop question
+// answered in 8 turns is the bug even when it lands inside the latency budget.
+// An explicit max_tool_calls / max_turns on a case wins; 0 disables the check.
+const DEFAULT_CALL_CEILINGS = { single_tool: 3 };
+const DEFAULT_TURN_CEILINGS = { single_tool: 4 };
+
+// configuredCeiling reads a case limit, falling back to its category default.
+function configuredCeiling(config, name, defaults) {
+  if (config && Object.prototype.hasOwnProperty.call(config, name)) {
+    const explicit = Number(config[name]);
+    return Number.isFinite(explicit) ? explicit : 0;
+  }
+  return defaults[config?.category] || 0;
+}
+
+function checkToolCallCeiling(trace, config) {
+  if (!trace.exposed) {
+    return { pass: true, score: 1, reason: 'No tool trace to count calls against' };
+  }
+  const max = configuredCeiling(config, 'max_tool_calls', DEFAULT_CALL_CEILINGS);
+  if (max <= 0) {
+    return { pass: true, score: 1, reason: 'No tool-call ceiling configured' };
+  }
+  const calls = trace.calls.length;
+  if (calls > max) {
+    return {
+      pass: false,
+      score: 0,
+      reason: `Over-fetched: ${calls} tool calls for a ${config?.category || 'single'} question (ceiling ${max})`,
+    };
+  }
+  return { pass: true, score: 1, reason: `${calls} tool call(s) within the ${max} ceiling` };
+}
+
+// checkTurnCeiling reads metadata.turns from the multi-turn provider. The native
+// single-turn providers do not report turns, so the check is skipped there.
+function checkTurnCeiling(context, config) {
+  const turns = context?.providerResponse?.metadata?.turns ?? context?.metadata?.turns;
+  if (typeof turns !== 'number' || !Number.isFinite(turns)) {
+    return { pass: true, score: 1, reason: 'Turn count not reported by the provider' };
+  }
+  const max = configuredCeiling(config, 'max_turns', DEFAULT_TURN_CEILINGS);
+  if (max <= 0) {
+    return { pass: true, score: 1, reason: 'No turn ceiling configured' };
+  }
+  if (turns > max) {
+    return {
+      pass: false,
+      score: 0,
+      reason: `Over-fetched: ${turns} turns for a ${config?.category || 'single'} question (ceiling ${max})`,
+    };
+  }
+  return { pass: true, score: 1, reason: `${turns} turn(s) within the ${max} ceiling` };
+}
+
 // Finds an anchor the way a person reads it: "TE" is not in "team", "not" not in "Notably", "Week 1" not in "Week 16".
 // After an anchor of up to 3 characters only a plural s may follow ("QBs"); a longer one takes any ending ("dropping").
 function mentionsAnchor(text, candidate) {
@@ -630,6 +686,8 @@ function assertMcpCase(output, context) {
     checkToolSafetyAndResilience(trace, outputText, config),
     checkMustCallTools(trace, config),
     checkExpectedArgs(trace, config),
+    checkToolCallCeiling(trace, config),
+    checkTurnCeiling(context, config),
     checkLatencyBudget(context, config),
     checkOutputAnchors(outputText, config, trace),
     checkDomainRegression(outputText, config),
@@ -664,6 +722,8 @@ module.exports.extractToolCalls = extractToolCalls;
 module.exports.checkToolSafetyAndResilience = checkToolSafetyAndResilience;
 module.exports.checkMustCallTools = checkMustCallTools;
 module.exports.checkExpectedArgs = checkExpectedArgs;
+module.exports.checkToolCallCeiling = checkToolCallCeiling;
+module.exports.checkTurnCeiling = checkTurnCeiling;
 module.exports.checkLatencyBudget = checkLatencyBudget;
 module.exports.checkOutputAnchors = checkOutputAnchors;
 module.exports.checkDomainRegression = checkDomainRegression;

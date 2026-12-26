@@ -41,6 +41,10 @@
         max_latency_ms: 15000
         must_call:
           - search_players|get_player|get_players
+        # A profile lookup is one get_player call; this case used to take 8
+        # turns shopping through news and stat tools and blow its budget (#138).
+        max_tool_calls: 3
+        max_turns: 3
         must_include_any:
           - ["Christian McCaffrey", "McCaffrey"]
           - ["RB", "running back"]

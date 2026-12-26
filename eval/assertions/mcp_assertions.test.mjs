@@ -11,6 +11,8 @@ const {
   checkGrounding,
   checkLatencyBudget,
   checkOutputAnchors,
+  checkToolCallCeiling,
+  checkTurnCeiling,
 } = require('./mcp_assertions.js');
 const formatOutputForJudge = require('./judge_transform.js');
 
@@ -586,4 +588,47 @@ test('formatOutputForJudge shows the judge the question as the assistant got it'
     assert.match(formatted, /ASSISTANT FINAL ANSWER .*\s+Final answer\.$/);
     assert.doesNotMatch(formatted, /You are a fantasy football assistant/);
   }
+});
+
+test('single-hop cases fail when the model over-fetches, not only on latency', () => {
+  const calls = (n) =>
+    Array.from({ length: n }, (_, i) => ({
+      name: 'get_player',
+      input: { player_id: String(i) },
+      output: '{}',
+      is_error: false,
+    }));
+  const run = (n, turns, config = { category: 'single_tool' }) =>
+    assertMcpCase('Christian McCaffrey is a 49ers running back.', {
+      config,
+      providerResponse: { latencyMs: 1000, metadata: { toolCalls: calls(n), turns } },
+    });
+
+  // Defaults for a single-hop case: 3 calls and 4 turns.
+  assert.equal(run(3, 4).pass, true, run(3, 4).reason);
+  const tooManyCalls = run(4, 2);
+  assert.equal(tooManyCalls.pass, false);
+  assert.match(tooManyCalls.reason, /Over-fetched: 4 tool calls/);
+  const tooManyTurns = run(1, 5);
+  assert.equal(tooManyTurns.pass, false);
+  assert.match(tooManyTurns.reason, /Over-fetched: 5 turns/);
+
+  // A per-case limit overrides the category default, and 0 disables the check.
+  assert.equal(run(4, 2, { category: 'single_tool', max_tool_calls: 4 }).pass, true);
+  assert.equal(run(1, 5, { category: 'single_tool', max_turns: 5 }).pass, true);
+  assert.equal(run(9, 9, { category: 'single_tool', max_tool_calls: 0, max_turns: 0 }).pass, true);
+
+  // Multi-hop cases have no default ceiling; they must use the tools they need.
+  assert.equal(run(9, 9, { category: 'multi_hop' }).pass, true);
+
+  // Native providers report no turns: only the call ceiling applies there.
+  assert.equal(run(1, undefined).pass, true);
+  assert.equal(checkTurnCeiling({}, { category: 'single_tool' }).pass, true);
+  assert.equal(checkTurnCeiling({ metadata: { turns: 6 } }, { category: 'single_tool' }).pass, false);
+  const trace = {
+    exposed: true,
+    calls: [{ name: 'get_player' }, { name: 'get_player' }, { name: 'get_player' }, { name: 'get_player' }],
+  };
+  assert.equal(checkToolCallCeiling(trace, { category: 'single_tool' }).pass, false);
+  assert.equal(checkToolCallCeiling({ exposed: false, calls: [] }, { category: 'single_tool' }).pass, true);
 });
