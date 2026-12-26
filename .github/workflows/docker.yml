@@ -65,7 +65,7 @@ jobs:
     # commit subject, and one push can carry several merges: GitHub pushed
     # five squash commits as one event, the head was a chore:, and the four
     # feat: merges underneath never got a tag. The highest bump in the range
-    # wins:
+    # wins, and a commit reverted before any release does not count:
     #   feat: / feat(scope):      -> minor
     #   fix: / fix(scope):, perf: -> patch
     #   any "<type>(scope)!:" or a BREAKING CHANGE footer -> major
@@ -120,10 +120,36 @@ jobs:
             unreleased+=(-1)
           fi
 
-          # Read each message into a variable first: piping git log into grep -q
-          # would fail under pipefail when grep exits early on a match.
-          subjects="$(git log --format=%s "${unreleased[@]}")"
-          messages="$(git log --format=%B "${unreleased[@]}")"
+          # A change that was reverted before any release is not in this one, so
+          # skip both commits. Newest first: a revert is seen before what it
+          # undoes, and a reverted revert ("Reapply" in git) puts the change back.
+          # GitHub titles a revert after the PR, without the (#N) that the squash
+          # commit adds.
+          strip_pr() { sed -E 's/ \(#[0-9]+\)$//' <<< "$1"; }
+          commits="$(git rev-list "${unreleased[@]}")"
+          subjects=''
+          messages=''
+          reverted=()
+          while IFS= read -r commit; do
+            [[ -z "$commit" ]] && continue
+            subject="$(git log -1 --format=%s "$commit")"
+            title="$(strip_pr "$subject")"
+            for i in "${!reverted[@]}"; do
+              if [[ "${reverted[$i]}" == "$title" ]]; then
+                unset "reverted[$i]"
+                continue 2
+              fi
+            done
+            if [[ "$title" =~ ^Reapply\ \"(.*)\"$ ]]; then
+              title="Revert \"Revert \"${BASH_REMATCH[1]}\"\""
+            fi
+            if [[ "$title" =~ ^Revert\ \"(.*)\"$ ]]; then
+              reverted+=("$(strip_pr "${BASH_REMATCH[1]}")")
+              continue
+            fi
+            subjects+="${subject}"$'\n'
+            messages+="$(git log -1 --format=%B "$commit")"$'\n'
+          done <<< "$commits"
 
           # Every commit in the push counts, not just the head. Keep the
           # highest bump found: one feat: among five commits means a minor.
