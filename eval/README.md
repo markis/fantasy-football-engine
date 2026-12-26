@@ -88,7 +88,7 @@ Then point the candidate and judge at the in-cluster gateway:
 export AGENT_GATEWAY_URL=http://agentgateway.agentgateway.svc.cluster.local/v1
 export AGENT_GATEWAY_MODEL=agent-default          # candidate alias
 export AGENT_GATEWAY_API_KEY=...                  # from secret/agentgateway-secrets
-export JUDGE_MODEL=agent-default                  # defaults to AGENT_GATEWAY_MODEL
+export JUDGE_MODEL=glm-flash                      # pinned in eval/.env.example; do not use a thinking alias
 export JUDGE_MAX_TOKENS=2048                      # default
 export AGENT_GATEWAY_ROUTE=eval                   # X-Gateway-Route header
 make eval
@@ -96,7 +96,7 @@ make eval
 
 Notes for gateway-only runs:
 
-- `JUDGE_MODEL` must be an alias the gateway actually serves (`agent-default`, `glm-flash`, …). Avoid `reasoning`/`mistral-large-4` as judges: they spend the whole token budget in `message.reasoning` and return `finish_reason: length`.
+- `JUDGE_MODEL` must be an alias the gateway actually serves (`agent-default`, `glm-flash`, …). Avoid `reasoning`, `mistral-large-4` **and `agent-default`** as judges: they spend the whole token budget in `message.reasoning` and return `finish_reason: length`, so a case errors with "no parsable verdict" instead of being graded. `eval/.env.example` pins `glm-flash`; with that judge the suite graded 24/24 cases (0 errors) on 2026-12-26.
 - The judge goes through `providers/judge_provider.mjs`, which requests `response_format: json_object` + `reasoning_effort: low`, degrades cleanly if the endpoint rejects either or the temperature, falls back to `message.reasoning` when `content` is empty or `"[...]"`, and hands Promptfoo a normalised `{reason, pass, score}` object. If a thinking model still burns the whole budget without emitting a verdict, the wrapper retries once with a verdict-only prompt and extra headroom. Without a verdict after that, the case counts as an error, not as a failure.
 - Promptfoo is pinned to `0.128.0` in the `Makefile` (`PROMPTFOO_VERSION` to override) to match the config schema these files target.
 
@@ -113,14 +113,14 @@ Notes for gateway-only runs:
 | `AGENT_GATEWAY_HEADERS` | *(optional)* | Extra gateway headers (`Key=Val,Key2=Val2` or JSON object) for the multi-turn runner and the judge |
 | `GEMINI_API_KEY` | *(optional; or `GOOGLE_API_KEY`)* | Enables direct `google:gemini-3.8-flash` baseline comparison |
 | `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini model used in multi-turn agent mode (e.g. `gemini-3.5-flash-lite`) |
-| `JUDGE_MODEL` | `AGENT_GATEWAY_MODEL` (or `agent-default`; `gemini-3.5-flash-lite` when Gemini-only) | Judge alias for `llm-rubric`. Must exist on the judge endpoint — `gpt-4o` is not served by Agent Gateway. The default changes with the candidate, so set one fixed judge when you compare gateway models |
+| `JUDGE_MODEL` | `AGENT_GATEWAY_MODEL` (or `agent-default`; `gemini-3.5-flash-lite` when Gemini-only) | Judge alias for `llm-rubric`. Must exist on the judge endpoint — `gpt-4o` is not served by Agent Gateway. The default changes with the candidate, so set one fixed judge when you compare gateway models; `eval/.env.example` pins `glm-flash`, a non-thinking alias |
 | `JUDGE_API_BASE_URL` | `AGENT_GATEWAY_URL` (or Gemini OpenAI endpoint) | OpenAI-compatible base URL for the judge provider |
 | `JUDGE_API_KEY_ENVAR` | `AGENT_GATEWAY_API_KEY` (or `GEMINI_API_KEY`) | Env var name holding the judge API key |
 | `JUDGE_MAX_TOKENS` | `2048` | `max_tokens` for the judge; too low and thinking models truncate before emitting the verdict |
 | `JUDGE_RESPONSE_FORMAT` | `json_object` | `response_format.type` for the judge; set `none` for endpoints without JSON mode |
 | `JUDGE_REASONING_EFFORT` | `low` | `reasoning_effort` for the judge; keeps thinking from consuming the token budget |
-| `PF_JUDGE_MAX_PER_CALL_CHARS` | `1500` | Per-tool-call evidence truncation fed to the judge; a call that returned a list gets five times as much |
-| `PF_JUDGE_MAX_TOTAL_CHARS` | `18000` | Cap on total evidence across all tool calls in a trajectory. Unset, it grows past `18000` for runs of roughly 80 calls or more, so that each still shows some output; a value you set is a hard cap |
+| `PF_JUDGE_MAX_PER_CALL_CHARS` | `1500` | Per-tool-call evidence truncation fed to the judge; a call that returned a list gets five times as much. `eval/.env.example` pins `6000` |
+| `PF_JUDGE_MAX_TOTAL_CHARS` | `18000` | Cap on total evidence across all tool calls in a trajectory. Unset, it grows past `18000` for runs of roughly 80 calls or more, so that each still shows some output; a value you set is a hard cap. `eval/.env.example` pins `40000` |
 | `SLEEPER_USER_ID` | Auto-discovered from `evaluate_roster` schema default | Sleeper owner `user_id` |
 | `EVAL_LEAGUE_ID` | Auto-discovered active dynasty league | League ID for roster/contention/fallback cases |
 | `EVAL_SUPERFLEX_LEAGUE_ID` | Auto-discovered active Superflex dynasty league | Superflex league ID for waiver & QB depth cases |
@@ -169,6 +169,15 @@ the quoted `7-21` and `26-2` records were present in the full `manager_profile` 
 judge only saw the first 7,500. `judge_transform.js` now compacts any call that is
 oversized for its budget, keeping each nested `leagues`/`owners`/roster record and its
 `wins`/`losses`/`record`/waiver fields, so those records reach the judge.
+
+Compaction still costs verdicts at the built-in budget: on 2026-12-26, with the judge
+on `glm-flash`, `multihop_sf_qb_depth_waiver_target` and
+`multihop_player_exposure_target_finder` failed their rubrics with reasons that cited
+compacted evidence ("the roster tool output, even compacted, only shows two QBs",
+"leaguemate_overlap output was compacted with no usernames"), and both passed at
+`PF_JUDGE_MAX_PER_CALL_CHARS=6000 PF_JUDGE_MAX_TOTAL_CHARS=40000` — the values
+`eval/.env.example` pins. Treat a rubric failure that cites compacted or missing
+evidence as a judge artifact until the full trace confirms it.
 
 `assertions/mcp_assertions.js:checkGrounding` checks record pairs and Sleeper IDs
 against the **untruncated** `metadata.toolCalls`, independent of the judge: a
