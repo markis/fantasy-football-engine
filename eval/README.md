@@ -326,7 +326,7 @@ must compute a value the tools never printed.
    - Eliminated / non-existent user roster fallback (`evaluate_roster` error → `get_league_rosters` / `get_league_users`)
    - Late-December (Week 16) news & facts freshness check (`search_facts` / `search_news` stale offseason detection)
    - Out-of-scope breaking news & private RFID GPS telemetry abstention
-   - Non-fatal recovery when token-gated `sleeper_my_leagues` lacks `sleeper.token` (`get_user_leagues` fallback)
+   - The user's own leagues without a Sleeper token (`get_user_leagues`; the engine lists `sleeper_my_leagues` only with one)
 
 ## Adding a New Test Case
 

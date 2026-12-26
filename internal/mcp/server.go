@@ -49,6 +49,7 @@ type Tool struct {
 	Description string
 	InputSchema map[string]any
 	Annotations map[string]any
+	NeedsToken  bool // whether the tool only works with the token of a Sleeper account
 	Handler     func(ctx context.Context, args map[string]any) (any, error)
 }
 
@@ -129,6 +130,14 @@ func (s *Server) SetReadOnly() {
 	defer s.mu.Unlock()
 	s.readOnly = true
 	maps.DeleteFunc(s.tools, func(_ string, tool Tool) bool { return !tool.readOnly() })
+}
+
+// HideTokenTools removes the tools that only work with a Sleeper token, for a
+// server without one.
+func (s *Server) HideTokenTools() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	maps.DeleteFunc(s.tools, func(_ string, tool Tool) bool { return tool.NeedsToken })
 }
 
 // registerTools registers all MCP tools.

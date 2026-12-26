@@ -137,13 +137,15 @@ without values. The `assess_teams` job logs the same for your own teams.
 
 ### Sleeper GraphQL
 
-These use the GraphQL API behind the Sleeper apps (`sleeper.graphqlUrl`).
+These use the GraphQL API behind the Sleeper apps (`sleeper.graphqlUrl`). The tools
+for your leagues, their transactions and roster moves need a
+[Sleeper token](#configuration), and are only listed when there is one.
 
 - `sleeper_my_leagues` — the leagues of the configured account
 - `sleeper_league_transactions` — a league's transactions, with optional filters
 - `sleeper_player_stats` — one player's season totals, or one week's game
-- `sleeper_season_stats` — players ranked by a season stat; pass `positions`, or team totals lead the list. NFL results have the headline stat columns (`include_all_stats` for every column)
-- `sleeper_weekly_stats` — players ranked by a stat for one week, same columns and flag
+- `sleeper_season_stats` — players ranked by a season stat, for some `positions` if you like. `["TEAM"]` ranks the totals of whole teams, which are left out otherwise. NFL results have the headline stat columns (`include_all_stats` for every column)
+- `sleeper_weekly_stats` — players ranked by a stat for one week, same columns and options
 - `sleeper_scores` — NFL games with teams, scores and game state
 - `sleeper_create_transaction` — add and drop players on your roster; this changes the league at once
 
@@ -213,7 +215,7 @@ UPDATE leaguemate_transaction SET is_owner_league = EXISTS (
 
 The Sleeper GraphQL token is optional. Stats and scores work without it;
 the league, transaction and roster tools need a session token for your
-account. Copy the `authorization` header value from a logged-in Sleeper
+account, and are not listed without one. Copy the `authorization` header value from a logged-in Sleeper
 browser session into the secret file named by `sleeper.tokenSecret`
 (`secrets/sleeper-token` by default), and uncomment `sleeper-token` in
 `compose.yml` when running under compose.

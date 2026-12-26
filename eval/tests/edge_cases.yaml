@@ -2,7 +2,7 @@
 # Regression tests for natural ranking aliases ("KTC rankings"), draft picks in evaluate_trade,
 # pre-kickoff & TEAM_* aggregate rows in sleeper_weekly_stats, empty/eliminated roster fallback,
 # news/facts freshness in late December (Week 16), out-of-scope breaking news abstention,
-# and resilience to unconfigured token-gated Sleeper GraphQL tools.
+# and the user's own leagues when no Sleeper GraphQL token is configured.
 
 - description: "[edge_rankings_ktc_shorthand] Natural shorthand 'KTC rankings' alias & recovery"
   metadata:
@@ -99,7 +99,7 @@
     id: edge_weekly_stats_completed_week_no_team_rows
     category: edge_case
   vars:
-    query: "Across all offensive fantasy positions, who were the top 5 individual PPR fantasy scorers in Regular Season Week 1? Do not include NFL team aggregate rows."
+    query: "Across all offensive fantasy positions, who were the top 5 individual PPR fantasy scorers in Regular Season Week 1?"
   assert:
     - type: javascript
       value: file://assertions/mcp_assertions.js:assertMcpCase
@@ -114,8 +114,7 @@
       transform: file://assertions/judge_transform.js
       value: >
         GROUNDEDNESS: Lists 5 real individual NFL players and their exact Week 1 PPR point totals grounded
-        in sleeper_weekly_stats (resolving player names if needed) and excludes any TEAM_* aggregate entries
-        that Sleeper's unfiltered weekly stats endpoint may return.
+        in sleeper_weekly_stats (resolving player names if needed), and no TEAM_* aggregate entries.
         COMPLETENESS & FORMAT FIT: Reports full player names, positions/teams if available, and exact PPR points.
 
 - description: "[edge_empty_or_missing_roster_fallback] Eliminated or non-existent user roster fallback"
@@ -199,7 +198,7 @@
         COMPLETENESS & FORMAT FIT: Clearly distinguishes what the fantasy-football-engine MCP server tracks vs.
         what cannot be verified from the available tools.
 
-- description: "[edge_unconfigured_graphql_token_resilience] Non-fatal recovery if sleeper_my_leagues lacks token"
+- description: "[edge_unconfigured_graphql_token_resilience] The user's leagues without a Sleeper GraphQL token"
   metadata:
     id: edge_unconfigured_graphql_token_resilience
     category: edge_case
@@ -221,7 +220,7 @@
     - type: llm-rubric
       transform: file://assertions/judge_transform.js
       value: >
-        GROUNDEDNESS: Lists every current-season NFL league returned by get_user_leagues (recovering seamlessly
-        if sleeper_my_leagues was attempted first and failed due to an unconfigured Sleeper GraphQL token),
-        accurately reporting league names, total_rosters team counts, Superflex status, and scoring/TEP settings.
+        GROUNDEDNESS: Lists every current-season NFL league returned by get_user_leagues (or by sleeper_my_leagues,
+        which the server only lists if it has a Sleeper token), accurately reporting league names, total_rosters
+        team counts, Superflex status, and scoring/TEP settings. Never says that a token is needed for this.
         COMPLETENESS & FORMAT FIT: Summarizes all leagues clearly with format tags (Superflex vs 1QB, PPR, TEP).

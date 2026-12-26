@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -56,10 +57,19 @@ func TestDaemonAppliesMCPSecurityConfig(t *testing.T) {
 	}
 }
 
-// Without the setting, a public /mcp would offer the tools that change something.
-func TestDaemonAppliesMCPReadOnly(t *testing.T) {
-	for config, wantHidden := range map[string]bool{"\n": false, "\n  mcpReadOnly: true\n": true} {
-		addr := startWiringDaemon(t, config)
+// A public /mcp must not offer the tools that change something, and without a token
+// some tools can only fail.
+func TestDaemonListsTheToolsThatItsConfigAllows(t *testing.T) {
+	account := []string{"sleeper_create_transaction", "sleeper_league_transactions", "sleeper_my_leagues"}
+	for _, tt := range []struct {
+		name, config, token string
+		wantHidden          []string
+	}{
+		{"token", "\n", "wiring-token", nil},
+		{"token, read-only", "\n  mcpReadOnly: true\n", "wiring-token", account[:1]},
+		{"no token", "\n", "", account},
+	} {
+		addr := startWiringDaemon(t, tt.config, wiringSecret{"sleeper-token", tt.token})
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+addr+"/mcp",
 			strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 		if err != nil {
@@ -76,10 +86,11 @@ func TestDaemonAppliesMCPReadOnly(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !strings.Contains(string(body), `"get_rankings"`) {
-			t.Errorf("config %q: get_rankings is not listed", config)
+			t.Errorf("%s: get_rankings is not listed", tt.name)
 		}
-		if hidden := !strings.Contains(string(body), `"sleeper_create_transaction"`); hidden != wantHidden {
-			t.Errorf("config %q: sleeper_create_transaction hidden = %v, want %v", config, hidden, wantHidden)
+		hidden := slices.DeleteFunc(slices.Clone(account), func(tool string) bool { return strings.Contains(string(body), `"`+tool+`"`) })
+		if !slices.Equal(hidden, tt.wantHidden) {
+			t.Errorf("%s: hidden tools = %v, want %v", tt.name, hidden, tt.wantHidden)
 		}
 	}
 }
@@ -106,11 +117,19 @@ func postWiringRequest(t *testing.T, addr, token, origin string) int {
 	return resp.StatusCode
 }
 
+// wiringSecret is a file that the daemon finds among its secrets.
+type wiringSecret struct{ name, value string }
+
 // startWiringDaemon runs the daemon with the given lines in its server section
 // and returns its address once it answers.
-func startWiringDaemon(t *testing.T, serverConfig string) string {
+func startWiringDaemon(t *testing.T, serverConfig string, secrets ...wiringSecret) string {
 	t.Helper()
 	dir := t.TempDir()
+	for _, secret := range secrets {
+		if err := os.WriteFile(filepath.Join(dir, secret.name), []byte(secret.value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	addr := unusedWiringAddr(t)
 	path := filepath.Join(dir, "config.yaml")
 	content := "server:\n  mcpAddr: \"" + addr + "\"" + serverConfig +

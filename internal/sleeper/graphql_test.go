@@ -160,8 +160,40 @@ func TestGraphQLHTTPError(t *testing.T) {
 	}
 }
 
+// Sleeper lists the totals of each NFL, NBA and college team as a player with the
+// position TEAM, and no player has as many points.
+func TestStatRankingsLeaveOutTeamTotals(t *testing.T) {
+	body := `{"data":{"stats":[{"player_id":"TEAM_CHI"},{"player_id":"TEAM_NO"},{"player_id":"4984"},{"player_id":"CHI"},
+		{"player_id":"9221"}]}}`
+	for _, tt := range []struct {
+		positions, want []string
+	}{
+		{nil, []string{"4984", "CHI"}}, // CHI is the defense, which a fantasy team can start
+		{[]string{"QB", "DEF"}, []string{"4984", "CHI"}},
+		{[]string{"TEAM"}, []string{"TEAM_CHI", "TEAM_NO"}},
+	} {
+		fake := newGraphQLFake(t, "", ok(body))
+		query := StatQuery{Season: "2026", Week: 1, Positions: tt.positions, Limit: 2}
+		for name, rank := range map[string]func(context.Context, *StatQuery) ([]PlayerStat, error){
+			"season": fake.client.SeasonStats, "weekly": fake.client.WeeklyStats,
+		} {
+			rows, err := rank(t.Context(), &query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := make([]string, len(rows))
+			for i := range rows {
+				got[i] = rows[i].PlayerID
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("%s stats of %v = %v, want %v", name, tt.positions, got, tt.want)
+			}
+		}
+	}
+}
+
 func TestSeasonStatsDecodesRows(t *testing.T) {
-	body := `{"data":{"stats":[{"player_id":"TEAM_CAR","team":"CAR","game_id":"season","category":"stat",
+	body := `{"data":{"stats":[{"player_id":"CAR","team":"CAR","game_id":"season","category":"stat",
 		"stats":{"pts_ppr":201.0,"gp":14.0},"player":{"first_name":"Carolina","position":"DEF"}}]}}`
 	fake := newGraphQLFake(t, "", ok(body))
 	rows, err := fake.client.SeasonStats(context.Background(), &StatQuery{Season: "2026", Limit: 10})
@@ -172,7 +204,7 @@ func TestSeasonStatsDecodesRows(t *testing.T) {
 		t.Fatalf("want 1 row, got %d", len(rows))
 	}
 	row := rows[0]
-	if row.PlayerID != "TEAM_CAR" || row.Team == nil || *row.Team != "CAR" {
+	if row.PlayerID != "CAR" || row.Team == nil || *row.Team != "CAR" {
 		t.Errorf("row identity: %+v", row)
 	}
 	if row.Stats["pts_ppr"] != 201.0 || row.Stats["gp"] != 14.0 {
@@ -336,15 +368,15 @@ func TestDecodeDataFieldStreamsFirstRows(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var got []string
-			gerrs, err := decodeDataField(strings.NewReader(tc.body), "stats", tc.max, func(raw json.RawMessage) error {
+			gerrs, err := decodeDataField(strings.NewReader(tc.body), "stats", tc.max, func(raw json.RawMessage) (bool, error) {
 				var row struct {
 					PlayerID string `json:"player_id"`
 				}
 				if err := json.Unmarshal(raw, &row); err != nil {
-					return err
+					return false, err
 				}
 				got = append(got, row.PlayerID)
-				return nil
+				return true, nil
 			})
 			if err != nil {
 				t.Fatalf("decodeDataField: %v", err)
@@ -361,7 +393,7 @@ func TestDecodeDataFieldStreamsFirstRows(t *testing.T) {
 
 func TestDecodeDataFieldRejectsMalformedResponses(t *testing.T) {
 	for _, body := range []string{`[]`, `{"data":[1]}`, `{"data":{"stats":7}}`, `{"data":{"stats":[{"a":1}`, `not json`} {
-		_, err := decodeDataField(strings.NewReader(body), "stats", 1, func(json.RawMessage) error { return nil })
+		_, err := decodeDataField(strings.NewReader(body), "stats", 1, func(json.RawMessage) (bool, error) { return true, nil })
 		if !errors.Is(err, errGraphQLDecode) {
 			t.Errorf("%s: got %v, want errGraphQLDecode", body, err)
 		}
