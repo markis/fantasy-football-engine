@@ -121,7 +121,7 @@ Notes for gateway-only runs:
 | `JUDGE_MAX_TOKENS` | `2048` | `max_tokens` for the judge; too low and thinking models truncate before emitting the verdict |
 | `JUDGE_RESPONSE_FORMAT` | `json_object` | `response_format.type` for the judge; set `none` for endpoints without JSON mode |
 | `JUDGE_REASONING_EFFORT` | `low` | `reasoning_effort` for the judge; keeps thinking from consuming the token budget |
-| `PF_JUDGE_MAX_PER_CALL_CHARS` | `1500` | Per-tool-call evidence truncation fed to the judge |
+| `PF_JUDGE_MAX_PER_CALL_CHARS` | `1500` | Per-tool-call evidence truncation fed to the judge; a call that returned a list gets five times as much |
 | `PF_JUDGE_MAX_TOTAL_CHARS` | `18000` | Hard cap on total evidence across all tool calls in a trajectory |
 | `SLEEPER_USER_ID` | Auto-discovered from `evaluate_roster` schema default | Sleeper owner `user_id` |
 | `EVAL_LEAGUE_ID` | Auto-discovered active dynasty league | League ID for roster/contention/fallback cases |

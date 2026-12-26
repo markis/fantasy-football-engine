@@ -45,6 +45,30 @@ func (s *Server) registerPlayerTools() {
 	})
 
 	s.registerTool(Tool{
+		Name: "get_players",
+		Description: "Get full player profiles for several Sleeper player IDs in one call, instead of " +
+			"calling get_player once per player. Returns one profile per requested ID, in the same order; " +
+			"an ID with no player reports found=false. At most 100 IDs.",
+		InputSchema: map[string]any{
+			schemaType: schemaTypeObject,
+			schemaProperties: map[string]any{
+				"ids": map[string]any{
+					schemaType:        schemaTypeArray,
+					schemaItems:       map[string]any{schemaType: schemaTypeString},
+					schemaDescription: "Sleeper player IDs, in the order the profiles are wanted",
+					"minItems":        1,
+					"maxItems":        100,
+				},
+			},
+			schemaRequired: []string{"ids"},
+		},
+		Annotations: map[string]any{readOnlyHint: true},
+		Handler: func(ctx context.Context, args map[string]any) (any, error) {
+			return s.query.GetPlayers(ctx, toStrSlice(args["ids"]))
+		},
+	})
+
+	s.registerTool(Tool{
 		Name: "get_rankings",
 		Description: "Get dynasty trade value rankings. Sources: " +
 			"FantasyCalc (market 1 = 12-team 1QB, 2 = 12-team superflex, 3 = 10-team superflex), " +

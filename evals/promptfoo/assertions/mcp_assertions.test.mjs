@@ -382,6 +382,33 @@ test('formatOutputForJudge enforces the hard total evidence budget on a 75-call 
   assert.match(answer, /Final recommendation: add Player 3\./);
 });
 
+test('formatOutputForJudge shows every player of one bulk lookup', () => {
+  const profiles = Array.from({ length: 32 }, (_, i) => ({
+    player_id: String(4000 + i),
+    full_name: `Player Number${i}`,
+    position: 'WR',
+    team: 'SF',
+    active: true,
+    status: 'Active',
+    age: 25,
+    years_exp: 4,
+    injury_status: i === 31 ? 'Questionable' : 'Healthy',
+  }));
+  const news = (i) => ({ name: 'search_news', input: { i }, output: JSON.stringify([{ title: 'z'.repeat(9000) }]) });
+  const formatted = formatOutputForJudge('Answer.', {
+    metadata: {
+      toolCalls: [
+        { name: 'get_players', input: { ids: ['4000'] }, output: JSON.stringify(profiles, null, 2) },
+        news(1),
+        news(2),
+      ],
+    },
+  });
+  assert.match(formatted, /Player Number31.*Questionable/);
+  const evidence = formatted.split('=== ASSISTANT FINAL ANSWER')[0];
+  assert.ok(evidence.length < formatOutputForJudge.DEFAULT_MAX_TOTAL_CHARS + 100, `evidence was ${evidence.length} chars`);
+});
+
 test('compaction keeps headline stats for repeated tools', () => {
   const statCall = (i) => ({
     name: 'sleeper_player_stats',

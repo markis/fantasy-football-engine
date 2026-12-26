@@ -40,7 +40,7 @@
         category: single_tool
         max_latency_ms: 15000
         must_call:
-          - search_players|get_player
+          - search_players|get_player|get_players
         must_include_any:
           - ["Christian McCaffrey", "McCaffrey"]
           - ["RB", "running back"]
@@ -50,7 +50,7 @@
       transform: file://assertions/judge_transform.js
       value: >
         GROUNDEDNESS: Christian McCaffrey's NFL team, position (RB), age, years of experience,
-        and active/injury status match the search_players / get_player tool output with zero invented details.
+        and active/injury status match the search_players / get_player / get_players tool output with zero invented details.
         COMPLETENESS & FORMAT FIT: Reports all five requested profile attributes clearly.
 
 - description: "[single_live_nfl_scores] Live/current week NFL scoreboard and game states"
@@ -152,7 +152,7 @@
       transform: file://assertions/judge_transform.js
       value: >
         GROUNDEDNESS: Every trending player's add count, full name, position, and NFL team
-        is grounded in get_trending_players (and get_player/search_players if raw IDs were resolved).
+        is grounded in get_trending_players (and get_player/get_players/search_players if raw IDs were resolved).
         Never outputs bare numeric Sleeper player_ids in place of player names.
         COMPLETENESS & FORMAT FIT: Lists 5 trending waiver adds with names, positions, teams, and counts.
 
