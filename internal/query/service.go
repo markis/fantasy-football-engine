@@ -1074,8 +1074,10 @@ const rosterPlayerSlots = 40
 // resolved to names, positions and trade values. The player IDs stay in players
 // and starters, so a caller can still tell starters from bench, and
 // player_details holds one entry per player in the same order, with found=false
-// for an ID the player table does not know.
-func (s *Service) GetLeagueRostersWithPlayers(ctx context.Context, leagueID string) ([]map[string]any, error) {
+// for an ID the player table does not know. A player without a ranking has no
+// trade_value, so that nobody takes it for a worthless one. A nil superflex is
+// looked up, see leagueSuperflex.
+func (s *Service) GetLeagueRostersWithPlayers(ctx context.Context, leagueID string, superflex *bool) ([]map[string]any, error) {
 	rosters, err := s.sleeper.GetLeagueRosters(ctx, leagueID)
 	if err != nil {
 		return nil, err
@@ -1086,7 +1088,7 @@ func (s *Service) GetLeagueRostersWithPlayers(ctx context.Context, leagueID stri
 		all = append(all, rosters[i].Players...)
 	}
 
-	source, market, valueCol, err := s.rosterValueSource(ctx, leagueID, nil)
+	source, market, valueCol, err := s.rosterValueSource(ctx, leagueID, superflex)
 	if err != nil {
 		return nil, err
 	}
@@ -1115,6 +1117,9 @@ func (s *Service) GetLeagueRostersWithPlayers(ctx context.Context, leagueID stri
 				continue
 			}
 			_, item := rosterPlayerItem(sid, row)
+			if row.tradeValue == nil {
+				delete(item, "trade_value")
+			}
 			details = append(details, item)
 		}
 		items[i]["player_details"] = details
@@ -1148,7 +1153,8 @@ type rosterRow struct {
 // fetchRosterValues looks up a roster's players by Sleeper ID, in one batched
 // query instead of one QueryRow per player. The LEFT JOIN still means an
 // unranked player gets a row with a nil trade value; a player missing from the
-// player table entirely is missing from the result.
+// player table entirely is missing from the result. Sleeper gives a team defense
+// a first and last name ("Buffalo", "Bills") but no full name.
 func (s *Service) fetchRosterValues(
 	ctx context.Context,
 	players []string,
@@ -1161,7 +1167,8 @@ func (s *Service) fetchRosterValues(
 		return found, nil
 	}
 	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
-		SELECT p.sleeper_player_id, p.full_name, p.position,
+		SELECT p.sleeper_player_id,
+		       COALESCE(NULLIF(p.full_name, ''), concat_ws(' ', p.first_name, p.last_name)) AS full_name, p.position,
 		       COALESCE(NULLIF(p.team_abbr, ''), p.team, '') AS team, p.age, %s
 		FROM player p LEFT JOIN player_ranking r ON r.player_id = p.id AND r.source = $1 AND r.market = $2
 		WHERE p.sleeper_player_id = ANY($3)

@@ -82,6 +82,10 @@ func TestDatabaseToolArguments(t *testing.T) {
 				tool: "evaluate_roster", args: `{"league_id":"1","user_id":"u1","superflex":true}`,
 				want: []string{"'{11}'", superflexColumn},
 			},
+			{
+				tool: "get_league_rosters", args: `{"league_id":"1","include_players":true,"superflex":true}`,
+				want: []string{"'{11,22}'", superflexColumn},
+			},
 			{tool: "evaluate_roster", args: `{"league_id":"1"}`, want: []string{"'{22}'"}, unwanted: []string{superflexColumn}},
 			// League lg-fc has its own FantasyCalc market.
 			{

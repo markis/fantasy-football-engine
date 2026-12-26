@@ -70,9 +70,14 @@ func (s *Server) registerLeagueTools() {
 			schemaProperties: map[string]any{
 				paramLeagueID: map[string]any{schemaType: schemaTypeString},
 				paramIncludePlayers: map[string]any{
+					schemaType:    schemaTypeBoolean,
+					schemaDefault: false,
+					schemaDescription: "Resolve every roster player to name, position and trade value in player_details. " +
+						"A player without a ranking has no trade_value. Large for a whole league",
+				},
+				paramSuperflex: map[string]any{
 					schemaType:        schemaTypeBoolean,
-					schemaDefault:     false,
-					schemaDescription: "Resolve every roster player to name, position and trade value in player_details. Large for a whole league",
+					schemaDescription: descLeagueSuperflex + ". Only used with include_players",
 				},
 			},
 			schemaRequired: []string{paramLeagueID},
@@ -81,7 +86,7 @@ func (s *Server) registerLeagueTools() {
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			leagueID := getStr(args, paramLeagueID)
 			if getBool(args, paramIncludePlayers) {
-				return s.query.GetLeagueRostersWithPlayers(ctx, leagueID)
+				return s.query.GetLeagueRostersWithPlayers(ctx, leagueID, optionalSuperflex(args))
 			}
 			return s.query.GetLeagueRosters(ctx, leagueID)
 		},

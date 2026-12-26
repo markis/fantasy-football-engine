@@ -258,3 +258,21 @@ func TestIntegration_LeaguemateTools(t *testing.T) {
 		t.Errorf("PlayerTradeValue = %v, want 1 trade with is_owner_league=true", trades)
 	}
 }
+
+// Sleeper has no full name for a team defense.
+func TestIntegration_RosterValuesNameTeamDefenses(t *testing.T) {
+	pool := dbtest.Migrated(t)
+	dbtest.Exec(t, pool, `
+		INSERT INTO player (sleeper_player_id, first_name, last_name, full_name, position, active)
+		VALUES ('BUF', 'Buffalo', 'Bills', NULL, 'DEF', true), ('1', 'Josh', 'Allen', 'Josh Allen', 'QB', true)`)
+	s := New(pool, nil, nil)
+	found, err := s.fetchRosterValues(t.Context(), []string{"BUF", "1"}, srcDynastyDaddy, dynastyDaddyMarket, rankColTradeValue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"BUF": "Buffalo Bills", "1": "Josh Allen"} {
+		if name := found[id].fullName; name == nil || *name != want {
+			t.Errorf("full name of %s = %v, want %q", id, name, want)
+		}
+	}
+}

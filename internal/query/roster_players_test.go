@@ -35,7 +35,7 @@ func TestGetLeagueRostersWithPlayersResolvesEachRoster(t *testing.T) {
 	service := newSvcWireService(t, wire, svcRostersJSON)
 	service.SetLeagueFormats(map[string]models.LeagueFormat{"L1": {Market: new(1), NumQbs: 1}})
 
-	rosters, err := service.GetLeagueRostersWithPlayers(context.Background(), "L1")
+	rosters, err := service.GetLeagueRostersWithPlayers(context.Background(), "L1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,4 +74,23 @@ func TestGetLeagueRostersWithPlayersResolvesEachRoster(t *testing.T) {
 	if args := statements[0].args; !slices.Equal(args, []string{"FantasyCalc", "1", "{4046,8136,9999}"}) {
 		t.Errorf("player IDs = %q, want every league player in one ANY() lookup", args)
 	}
+}
+
+// A player without a ranking must not look like one that is worth nothing.
+func TestGetLeagueRostersWithPlayersLeavesOutMissingValues(t *testing.T) {
+	const rosters = `[{"roster_id":1,"owner_id":"u1","players":["1","2"]}]`
+	db := newStagedDB(t, rosters, stagedReply{"LEFT JOIN player_ranking r", fakeResult{
+		types: []uint32{pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.Int4OID, pgtype.Int4OID},
+		rows:  [][]string{{"1", "New Rookie", "WR", "SF", "22", "NULL"}, {"2", "Deep Bench", "WR", "SF", "28", "0"}},
+	}})
+
+	got, err := db.svc.GetLeagueRostersWithPlayers(t.Context(), "lg", new(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSameJSON(t, "player_details", got[0]["player_details"], []map[string]any{
+		{"player_id": "1", "full_name": "New Rookie", "position": "WR", "team": "SF", "age": 22},
+		{"player_id": "2", "full_name": "Deep Bench", "position": "WR", "team": "SF", "age": 28, "trade_value": 0},
+	})
+	db.assertLastStatement(t, []string{"r.sf_trade_value"}, nil)
 }

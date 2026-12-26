@@ -189,9 +189,10 @@ func getBool(m map[string]any, key string) bool {
 	}
 }
 
-// optionalBool returns a boolean argument, or nil if the call leaves it out.
-func optionalBool(m map[string]any, key string) *bool {
-	if v, ok := m[key].(bool); ok {
+// optionalSuperflex returns the superflex argument, or nil when the call leaves it
+// out and the league's own format should decide.
+func optionalSuperflex(m map[string]any) *bool {
+	if v, ok := m[paramSuperflex].(bool); ok {
 		return &v
 	}
 	return nil
