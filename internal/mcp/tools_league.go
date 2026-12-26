@@ -143,8 +143,8 @@ func (s *Server) registerLeagueTools() {
 		Name: "get_league_transactions",
 		Description: "Fetch transactions (trades, waivers and free agent moves) for a Sleeper league in a given week: " +
 			"adds, drops, draft picks, FAAB moved in a trade (waiver_budget) and any failure note, newest first. " +
-			"Returns {items,total,offset,has_more,next_offset} with 10 rows by default. Waiver claims can fill " +
-			"them all, so set type to look for trades; raise limit or pass offset for more.",
+			"Returns only the 10 newest by default, and waiver claims can fill them all: set type to look for " +
+			"trades, raise limit, or pass envelope=true for {items,total,offset,next_offset} instead of a bare list.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
@@ -160,12 +160,17 @@ func (s *Server) registerLeagueTools() {
 					schemaDescription: "At most 500; a week can hold 100+ failed waiver claims",
 				},
 				paramOffset: map[string]any{schemaType: schemaTypeInteger, schemaDefault: 0},
+				paramEnvelope: map[string]any{
+					schemaType:        schemaTypeBoolean,
+					schemaDefault:     false,
+					schemaDescription: descPageEnvelope,
+				},
 			},
 			schemaRequired: []string{paramLeagueID, paramWeek},
 		},
 		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			return s.query.LeagueTransactionSummaries(
+			page, err := s.query.LeagueTransactionSummaries(
 				ctx,
 				getStr(args, paramLeagueID),
 				getInt(args, paramWeek, 0),
@@ -173,6 +178,10 @@ func (s *Server) registerLeagueTools() {
 				getInt(args, paramLimit, 0),
 				getInt(args, paramOffset, 0),
 			)
+			if err != nil {
+				return nil, err
+			}
+			return pageOrItems(page, getBoolDefault(args, paramEnvelope, false)), nil
 		},
 	})
 	s.registerTool(Tool{

@@ -83,7 +83,7 @@ The tools that list rows from the database return at most 500 of them.
 - `get_league_rosters` — every roster in a league, or one by `roster_id`; `include_players` resolves IDs to names and values
 - `get_league_users` — the managers of a league
 - `get_league_matchups` — a week's matchups
-- `get_league_transactions` — a week's trades, waiver claims and free agent moves; the 10 newest by default, with the total; filter with `type`, raise `limit` or page with `offset`
+- `get_league_transactions` — a week's trades, waiver claims and free agent moves; the 10 newest by default; filter with `type`, raise `limit` or page with `offset`; same bare-list default and opt-in envelope as `get_rankings`
 - `get_league_drafts` — a league's drafts
 - `get_league_traded_picks` — a league's traded picks
 

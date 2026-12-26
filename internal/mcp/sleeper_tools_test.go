@@ -113,13 +113,10 @@ func TestGetLeagueTransactionsSummarizesFiltersAndDropsEnvelope(t *testing.T) {
 	if failed {
 		t.Fatalf("get_league_transactions: %s", text)
 	}
-	var got struct {
-		Items []map[string]any `json:"items"`
-	}
-	if err := json.Unmarshal([]byte(text), &got); err != nil || len(got.Items) != 2 {
+	var rows []map[string]any
+	if err := json.Unmarshal([]byte(text), &rows); err != nil || len(rows) != 2 {
 		t.Fatalf("got %q (%v), want two transactions", text, err)
 	}
-	rows := got.Items
 	if _, ok := rows[0]["settings"]; ok {
 		t.Errorf("summary kept the raw settings envelope: %v", rows[0])
 	}
@@ -135,9 +132,24 @@ func TestGetLeagueTransactionsSummarizesFiltersAndDropsEnvelope(t *testing.T) {
 	if failed {
 		t.Fatalf("type filter: %s", filtered)
 	}
-	got.Items = nil
-	if err := json.Unmarshal([]byte(filtered), &got); err != nil || len(got.Items) != 1 || got.Items[0]["transaction_id"] != "t2" {
+	rows = nil
+	if err := json.Unmarshal([]byte(filtered), &rows); err != nil || len(rows) != 1 || rows[0]["transaction_id"] != "t2" {
 		t.Errorf("type=waiver returned %q", filtered)
+	}
+}
+
+// The default is a bare list, as in the other list tools, so the total of a cut
+// week has to be asked for.
+func TestGetLeagueTransactionsEnvelopeTellsTheTotal(t *testing.T) {
+	backends := newToolBackends(t, `[{"transaction_id":"t1","type":"trade"},{"transaction_id":"t2","type":"waiver"}]`)
+	text, failed := callToolOverHTTP(t, backends.server, "get_league_transactions",
+		`{"league_id":"77","week":1,"limit":1,"envelope":true}`)
+	if failed {
+		t.Fatalf("get_league_transactions: %s", text)
+	}
+	var page map[string]any
+	if err := json.Unmarshal([]byte(text), &page); err != nil || page["total"] != 2.0 || page["next_offset"] != 1.0 {
+		t.Errorf("got %q, want a page of 1 out of 2", text)
 	}
 }
 
