@@ -73,6 +73,7 @@ type FantasyCalcResult struct {
 	Label        string `json:"label"`
 	Fetched      int    `json:"fetched"`
 	Matched      int    `json:"matched"`
+	Picks        int    `json:"picks"`
 	Skipped      int    `json:"skipped"`
 	RemovedStale int    `json:"removedStale"`
 }
@@ -122,7 +123,12 @@ func (s *FantasyCalcSyncer) syncCombo(
 
 	var freshIDs []uuid.UUID
 	var batch pgx.Batch
+	picks := pickValues{}
 	for _, rec := range data {
+		if player, ok := rec["player"].(map[string]any); ok &&
+			picks.add(mapStr(player, "name"), pickValue{oneQB: toInt(rec["value"])}) {
+			continue
+		}
 		pid, matched := queueFantasyCalcRecord(&batch, rec, combo, sid2pid, source, result)
 		if !matched {
 			continue
@@ -142,7 +148,12 @@ func (s *FantasyCalcSyncer) syncCombo(
 		return result, err
 	}
 
-	slog.Info("FantasyCalc sync complete", "market", combo.Market, "matched", result.Matched)
+	result.Picks = len(picks)
+	if err := picks.store(ctx, s.pool, source, combo.Market); err != nil {
+		return result, err
+	}
+
+	slog.Info("FantasyCalc sync complete", "market", combo.Market, "matched", result.Matched, "picks", result.Picks)
 	return result, checkStored("store FantasyCalc values", len(freshIDs), result.Matched)
 }
 

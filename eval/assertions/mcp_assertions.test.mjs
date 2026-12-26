@@ -501,6 +501,31 @@ test('checkDomainRegression accepts any plain wording of the draft pick caveat',
   assert.equal(check(silent), false);
 });
 
+test('checkDomainRegression wants the value that evaluate_trade has for a draft pick', () => {
+  const trade = (pick) => ({
+    exposed: true,
+    calls: [
+      { name: 'search_players', output: '[{"full_name":"Josh Allen"}]' },
+      {
+        name: 'evaluate_trade',
+        output: JSON.stringify({ give: [{ full_name: 'Josh Allen', trade_value: 9000 }], get: [{ full_name: 'Drake Maye', trade_value: 7100 }, pick] }),
+      },
+    ],
+  });
+  const priced = trade({ name: '2027 1st', tier: 'mid', tier_assumed: true, trade_value: 3453, found: true });
+  const check = (text, trace) => checkDomainRegression(text, { custom_check: 'draft_pick_priced' }, trace);
+  for (const answer of ['| 2027 1st (mid) | 3,453 |', 'The 2027 1st adds 3453, priced as a mid 1st.']) {
+    assert.equal(check(answer, priced).pass, true, answer);
+  }
+  for (const answer of ['Maye is worth 7,100 and the 2027 1st has no value.', 'Allen (9000) for Maye (7100) and a 1st worth 13,453.']) {
+    assert.equal(check(answer, priced).pass, false, answer);
+  }
+  const unpriced = check('The 2027 1st is worth about 3453.', trade({ name: '2027 1st', found: false }));
+  assert.equal(unpriced.pass, false);
+  assert.match(unpriced.reason, /evaluate_trade returned no value/);
+  assert.equal(check('No trace here.', { exposed: false, calls: [] }).pass, true);
+});
+
 test('checkDomainRegression fails undated offseason items unless they are flagged as stale', () => {
   const check = (text) =>
     checkDomainRegression(text, { custom_check: 'freshness_not_stale_offseason' }).pass;
@@ -699,6 +724,31 @@ test('formatOutputForJudge keeps every row of a compacted page, and where its va
   } finally {
     delete process.env.PF_JUDGE_MAX_TOTAL_CHARS;
   }
+});
+
+test('formatOutputForJudge keeps both sides of a trade when the calculator is asked again', () => {
+  const call = (pick) => ({
+    name: 'evaluate_trade',
+    input: { give: ['Josh Allen'], get: ['Drake Maye', pick] },
+    output: JSON.stringify({
+      give: [{ player_id: '4984', full_name: 'Josh Allen', trade_value: 9000, found: true }],
+      get: [
+        { player_id: '11564', full_name: 'Drake Maye', trade_value: 7100, found: true },
+        { name: pick, tier: 'mid', tier_assumed: true, trade_value: 3453, found: true },
+        { name: '2031 1st', found: false },
+      ],
+      recommendation: 'incomplete: an item has no trade value',
+    }),
+    is_error: false,
+  });
+  const formatted = formatOutputForJudge('Answer.', {
+    metadata: { toolCalls: [call('2027 1st'), call('2028 1st'), call('2029 1st')] },
+  });
+  assert.match(formatted, /\[compacted\]/);
+  assert.match(formatted, /"full_name":"Josh Allen","trade_value":9000/);
+  assert.match(formatted, /"name":"2027 1st","trade_value":3453,"tier":"mid","tier_assumed":true/);
+  assert.match(formatted, /"name":"2031 1st","found":false/);
+  assert.match(formatted, /incomplete: an item has no trade value/);
 });
 
 test('formatOutputForJudge keeps the usernames of compacted owners', () => {

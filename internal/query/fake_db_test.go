@@ -315,9 +315,9 @@ func TestEvaluateTradeVerdict(t *testing.T) {
 		{"Rookie Back", "Third Back", "fair"},
 		// The stored name is "A.J. Brown", with "ajbrown" to search by.
 		{"AJ Brown", "Rookie Back", "you're overpaying"},
-		// The rankings hold no draft picks. Counted as 0, one makes any player a good deal.
-		{"2027 1st", "Rookie Back", incomplete},
-		{"Rookie Back", "2027 1st", incomplete},
+		// The feeds price the next drafts only. Counted as 0, a later pick makes any player a good deal.
+		{"2031 1st", "Rookie Back", incomplete},
+		{"Rookie Back", "2031 1st", incomplete},
 		{"Unranked", "Rookie Back", incomplete},
 	} {
 		got, err := svc.EvaluateTrade(t.Context(), []string{tt.give}, []string{tt.get}, "", new(false))

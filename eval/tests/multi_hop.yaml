@@ -93,7 +93,7 @@
             superflex: true
           player_trade_value:
             player_id: 4984 # Josh Allen
-        custom_check: draft_pick_not_zero
+        custom_check: draft_pick_priced
         must_include_any:
           - ["Josh Allen"]
           - ["Drake Maye"]
@@ -101,10 +101,10 @@
     - type: llm-rubric
       transform: file://assertions/judge_transform.js
       value: >
-        GROUNDEDNESS: Reports the exact Superflex player values from evaluate_trade, explicitly explains
-        that '2027 1st' has no calculator value (found=false / 0 in evaluate_trade) rather than treating
-        the pick as worth 0, and cites real completed Josh Allen trades from player_trade_value (or honestly
-        notes if zero completed trades were returned).
+        GROUNDEDNESS: Reports the exact Superflex values that evaluate_trade returned for both players and
+        for the 2027 1st, says which tier the pick was priced as (a mid 1st, since the offer names none),
+        and cites real completed Josh Allen trades from player_trade_value (or honestly notes if zero
+        completed trades were returned).
         COMPLETENESS & FORMAT FIT: Evaluates QB value under 12-team Superflex PPR rules and synthesizes
         both calculator values and real-market comps into a reasoned trade verdict.
 
@@ -128,7 +128,7 @@
             superflex: false
           player_trade_value:
             player_id: 7564 # Ja'Marr Chase
-        custom_check: draft_pick_not_zero
+        custom_check: draft_pick_priced
         must_include_any:
           - ["Ja'Marr Chase", "Chase"]
           - ["Ladd McConkey", "McConkey"]
@@ -136,9 +136,9 @@
     - type: llm-rubric
       transform: file://assertions/judge_transform.js
       value: >
-        GROUNDEDNESS: Uses 1QB (superflex=false) values from evaluate_trade, notes that '2027 1st'
-        is unvalued in evaluate_trade so the raw delta is incomplete, and grounds trade market comparisons
-        strictly in player_trade_value output.
+        GROUNDEDNESS: Uses the 1QB (superflex=false) values that evaluate_trade returned for both players
+        and for the 2027 1st, says which tier the pick was priced as (a mid 1st, since the question names
+        none), and grounds trade market comparisons strictly in player_trade_value output.
         COMPLETENESS & FORMAT FIT: Respects 1QB full-PPR dynasty valuation (elite WR cornerstone premium)
         and answers whether the tier-down + 2027 1st is enough.
 

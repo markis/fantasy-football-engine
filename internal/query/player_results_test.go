@@ -238,6 +238,34 @@ func TestLeagueFormatSelectsValueSource(t *testing.T) {
 	}
 }
 
+func TestEvaluateTradePricesDraftPicks(t *testing.T) {
+	db := newStagedDB(t, "", stagedReply{"FROM pick_value r", fakeResult{
+		types: []uint32{pgtype.TextOID, pgtype.Int4OID}, rows: [][]string{{"mid", "3453"}},
+	}})
+	db.svc.SetLeagueFormats(map[string]models.LeagueFormat{"lg": {Market: new(2)}})
+	got, err := db.svc.EvaluateTrade(t.Context(), []string{"2027 1st"}, []string{"2027 mid 1st"}, "lg", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSameJSON(t, "EvaluateTrade", got, map[string]any{
+		"give":       []map[string]any{{"name": "2027 1st", "tier": "mid", "tier_assumed": true, "trade_value": 3453, "found": true}},
+		"get":        []map[string]any{{"name": "2027 mid 1st", "tier": "mid", "trade_value": 3453, "found": true}},
+		"give_total": 3453, "get_total": 3453, "value_delta": 0, "league_id": "lg", "recommendation": "fair",
+		"source": "FantasyCalc", "format": "superflex",
+	})
+	db.assertLastStatement(t, []string{
+		"r.source = 'FantasyCalc' AND r.market = '2' AND r.season = '2027' AND r.round = '1'", "r.tier IN ( 'mid' , 'any')",
+	}, nil)
+
+	// Dynasty Daddy has a value per format.
+	if _, err := db.svc.EvaluateTrade(t.Context(), []string{"2028 early 2nd"}, nil, "other", new(true)); err != nil {
+		t.Fatal(err)
+	}
+	db.assertLastStatement(t, []string{
+		"r.sf_trade_value", "r.source = 'Dynasty Daddy' AND r.market = '14' AND r.season = '2028' AND r.round = '2'", "'early'",
+	}, nil)
+}
+
 func TestEvaluateTradeItemsAndTotals(t *testing.T) {
 	types := []uint32{pgtype.TextOID, pgtype.TextOID, pgtype.Int4OID}
 	db := newStagedDB(t, "",
@@ -250,13 +278,14 @@ func TestEvaluateTradeItemsAndTotals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Counted as 0, a missing value would turn the difference around: there is none.
 	assertSameJSON(t, "EvaluateTrade", got, map[string]any{
 		"give": []map[string]any{{"player_id": "4984", "full_name": "Josh Allen", "trade_value": 9000, "found": true}},
 		"get": []map[string]any{
-			{"player_id": "17", "full_name": "Some Kicker", "trade_value": 0, "found": true},
+			{"player_id": "17", "full_name": "Some Kicker", "found": true},
 			{"name": "nobody", "found": false},
 		},
-		"give_total": 9000, "get_total": 0, "value_delta": 9000, "league_id": "lg",
+		"give_total": 9000, "get_total": 0, "league_id": "lg",
 		"source": "Dynasty Daddy", "format": "1QB",
 		"recommendation": "incomplete: an item has no trade value",
 	})
@@ -266,8 +295,8 @@ func TestEvaluateTradeItemsAndTotals(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got["recommendation"] != "incomplete: an item has no trade value" {
-			t.Errorf("%s: got %v, want an incomplete verdict", name, got["recommendation"])
+		if delta, ok := got["value_delta"]; ok || got["recommendation"] != "incomplete: an item has no trade value" {
+			t.Errorf("%s: got %v with the difference %v, want an incomplete verdict", name, got["recommendation"], delta)
 		}
 	}
 	// A failure on the second side must not leave the first one standing alone.

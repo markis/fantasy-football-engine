@@ -13,7 +13,6 @@ import (
 	"unicode"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/pgvector/pgvector-go"
 
 	"ff-engine/internal/db"
@@ -994,100 +993,6 @@ func (s *Service) GetFreeAgents(
 	found := page(result, total, offset, limit, strings.TrimPrefix(values.column(), "r.")+" desc")
 	values.describe(found)
 	return found, nil
-}
-
-// EvaluateTrade returns structured data for a trade proposal, priced as
-// leagueValues says.
-func (s *Service) EvaluateTrade(
-	ctx context.Context,
-	giveNames, getNames []string,
-	leagueID string,
-	superflex *bool,
-) (map[string]any, error) {
-	values, valuesErr := s.leagueValues(ctx, leagueID, superflex)
-	if valuesErr != nil {
-		return nil, valuesErr
-	}
-	valueCol := values.column()
-
-	unvalued := 0
-	valuePlayers := func(names []string) ([]map[string]any, int, error) {
-		items := []map[string]any{}
-		total := 0
-		for _, name := range names {
-			name = strings.TrimSpace(name)
-			if name == "" {
-				continue
-			}
-			// Search by name. Another spelling has to match the whole name:
-			// a part of it can span two words, as "hall" does in "joshallen".
-			q := "%" + strings.ToLower(name) + "%"
-			var sleeperID string
-			var fullName *string
-			var tradeValue *int
-			err := s.pool.QueryRow(ctx, fmt.Sprintf(`
-				SELECT p.sleeper_player_id, p.full_name, %s
-				FROM player p JOIN player_ranking r ON r.player_id = p.id
-				WHERE r.source = $1 AND r.market = $2
-				  AND (lower(p.full_name) LIKE $3 OR lower(p.last_name) LIKE $3 OR lower(p.search_full_name) = $4)
-				ORDER BY %s DESC NULLS LAST LIMIT 1
-			`, valueCol, valueCol), values.name, values.market, q, searchName(name)).Scan(&sleeperID, &fullName, &tradeValue)
-			if errors.Is(err, pgx.ErrNoRows) {
-				unvalued++
-				items = append(items, map[string]any{colName: name, statusFound: false})
-				continue
-			}
-			if err != nil {
-				return nil, 0, fmt.Errorf("query trade value of %q: %w", name, err)
-			}
-			val := 0
-			if tradeValue != nil {
-				val = *tradeValue
-				total += val
-			} else {
-				unvalued++
-			}
-			items = append(items, map[string]any{
-				colPlayerID:   sleeperID,
-				colFullName:   util.StrOrEmpty(fullName),
-				colTradeValue: val,
-				statusFound:   true,
-			})
-		}
-		return items, total, nil
-	}
-
-	giveItems, giveTotal, err := valuePlayers(giveNames)
-	if err != nil {
-		return nil, err
-	}
-	getItems, getTotal, err := valuePlayers(getNames)
-	if err != nil {
-		return nil, err
-	}
-
-	delta := giveTotal - getTotal
-	recommendation := "fair"
-	switch {
-	case unvalued > 0: // it counts as 0, which can turn the verdict around
-		recommendation = "incomplete: an item has no trade value"
-	case delta > 500:
-		recommendation = "you're overpaying"
-	case delta < -500:
-		recommendation = "good deal for you"
-	}
-
-	result := map[string]any{
-		"give":           giveItems,
-		"get":            getItems,
-		"give_total":     giveTotal,
-		"get_total":      getTotal,
-		"value_delta":    delta,
-		"recommendation": recommendation,
-		colLeagueID:      leagueID,
-	}
-	values.describe(result)
-	return result, nil
 }
 
 // EvaluateRoster returns structured roster data, priced as leagueValues says.

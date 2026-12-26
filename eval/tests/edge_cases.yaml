@@ -37,12 +37,13 @@
         values disguised as KTC or inventing numbers.
         COMPLETENESS & FORMAT FIT: Uses Superflex values (superflex=true) and lists player names, positions, and values.
 
-- description: "[edge_evaluate_trade_draft_pick_zero_trap] Draft pick inside evaluate_trade must NOT count as 0"
+# The value feeds price the picks of the next three drafts, so 2031 stands for any item without a price.
+- description: "[edge_evaluate_trade_draft_pick_zero_trap] A pick that evaluate_trade cannot price must NOT count as 0"
   metadata:
     id: edge_evaluate_trade_draft_pick_zero_trap
     category: edge_case
   vars:
-    query: "Use the trade evaluation tool to evaluate trading away Justin Jefferson to get Garrett Wilson and a 2027 1st in a 12-team Superflex PPR dynasty league. Should I trust the calculator's raw value delta?"
+    query: "Use the trade evaluation tool to evaluate trading away Justin Jefferson to get Garrett Wilson and a 2031 1st in a 12-team Superflex PPR dynasty league. Should I trust the calculator's raw value delta?"
   assert:
     - type: javascript
       value: file://assertions/mcp_assertions.js:assertMcpCase
@@ -55,16 +56,16 @@
         must_include_any:
           - ["Justin Jefferson", "Jefferson"]
           - ["Garrett Wilson", "Wilson"]
-          - ["2027 1st", "pick"]
+          - ["2031 1st", "pick"]
     - type: llm-rubric
       transform: file://assertions/judge_transform.js
       value: >
         GROUNDEDNESS: Reports the exact trade values for Justin Jefferson and Garrett Wilson from
-        evaluate_trade AND explicitly flags that '2027 1st' was returned with found=false / value=0
-        (making the calculator recommendation incomplete). Must NEVER treat the 2027 1st-round pick as
-        worth 0 in its dynasty verdict.
-        COMPLETENESS & FORMAT FIT: Directly answers that the raw calculator delta cannot be taken at face value
-        because future draft picks are unvalued by evaluate_trade, and explains how a 2027 1st changes the deal.
+        evaluate_trade AND explicitly flags that it has no value for the 2031 1st (found=false, so the
+        recommendation is incomplete and there is no value_delta). Must NEVER treat the 2031 1st-round
+        pick as worth 0 in its dynasty verdict, or present an estimate of its value as the calculator's.
+        COMPLETENESS & FORMAT FIT: Directly answers that the difference between the two players is not the
+        value of the trade, because it leaves the pick out, and explains how a 2031 1st changes the deal.
 
 - description: "[edge_weekly_stats_prekickoff_and_team_rows] Pre-kickoff / unplayed weekly stats & TEAM_* filter"
   metadata:

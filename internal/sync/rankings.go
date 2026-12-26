@@ -117,6 +117,7 @@ var ddURL = "https://dynasty-daddy.com/api/v1/player/all/today"
 type RankingsSyncResult struct {
 	Fetched        int    `json:"fetched"`
 	Matched        int    `json:"matched"`
+	Picks          int    `json:"picks"`
 	SkippedPicks   int    `json:"skippedPicks"`
 	SkippedNoMatch int    `json:"skippedNoMatch"`
 	RemovedStale   int    `json:"removedStale"`
@@ -159,7 +160,11 @@ func (s *RankingsSyncer) Sync(ctx context.Context, market int, source string) (*
 	// the player, so deleteStaleRankings must keep the stored row.
 	var freshIDs []uuid.UUID
 	var batch pgx.Batch
+	picks := pickValues{}
 	for _, p := range data {
+		if picks.add(getRankingStr(p, "full_name"), pickValue{oneQB: toInt(p["trade_value"]), superflex: toInt(p["sf_trade_value"])}) {
+			continue
+		}
 		pid, matched := queueRankingRecord(&batch, p, market, source, sid2pid, result)
 		if !matched {
 			continue
@@ -179,7 +184,12 @@ func (s *RankingsSyncer) Sync(ctx context.Context, market int, source string) (*
 		return result, err
 	}
 
-	slog.Info("rankings sync complete", "matched", result.Matched, "removed", result.RemovedStale)
+	result.Picks = len(picks)
+	if err := picks.store(ctx, s.pool, source, market); err != nil {
+		return result, err
+	}
+
+	slog.Info("rankings sync complete", "matched", result.Matched, "picks", result.Picks, "removed", result.RemovedStale)
 	return result, checkStored("store rankings", len(freshIDs), result.Matched)
 }
 

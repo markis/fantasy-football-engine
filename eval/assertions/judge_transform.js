@@ -41,6 +41,10 @@ const KEY_FIELDS = [
   'published',
   'trade_value',
   'value',
+  'tier',
+  'tier_assumed',
+  'found',
+  'recommendation',
   'source',
   'format',
   'as_of',
@@ -88,6 +92,8 @@ const NESTED_RECORD_FIELDS = [
   'traded_for',
   'roster',
   'items',
+  'give',
+  'get',
 ];
 // Nested objects whose numbers carry grounded facts: a roster's settings hold
 // its wins/losses and waiver position.
