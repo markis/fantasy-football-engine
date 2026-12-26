@@ -161,9 +161,10 @@ func (s *Server) registerPlayerTools() {
 
 	s.registerTool(Tool{
 		Name: "get_free_agents",
-		Description: "Get the best available players (unowned in the league), sorted by Dynasty Daddy trade " +
-			"value desc. Returns a bare list by default, as before; pass envelope=true to also get total, offset " +
-			"and next_offset, so every free agent at a position can be enumerated. limit is capped at 500.",
+		Description: "Get the best available players (unowned in the league), sorted by trade value desc, as " +
+			"{items,total,offset,next_offset}, so every free agent at a position can be enumerated. " +
+			descValueSource + "They are the same ones that evaluate_roster and evaluate_trade use for the league. " +
+			"limit is capped at 500.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
@@ -172,11 +173,6 @@ func (s *Server) registerPlayerTools() {
 				paramLimit:     map[string]any{schemaType: schemaTypeInteger, schemaDefault: 15},
 				paramOffset:    map[string]any{schemaType: schemaTypeInteger, schemaDefault: 0},
 				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDescription: descLeagueSuperflex},
-				paramEnvelope: map[string]any{
-					schemaType:        schemaTypeBoolean,
-					schemaDefault:     false,
-					schemaDescription: descPageEnvelope,
-				},
 			},
 			schemaRequired: []string{paramLeagueID},
 		},
@@ -186,11 +182,7 @@ func (s *Server) registerPlayerTools() {
 			limit := getInt(args, "limit", 15)
 			offset := getInt(args, "offset", 0)
 			superflex := optionalSuperflex(args)
-			page, err := s.query.GetFreeAgents(ctx, leagueID, positionArg(args), limit, offset, superflex)
-			if err != nil {
-				return nil, err
-			}
-			return pageOrItems(page, getBoolDefault(args, paramEnvelope, false)), nil
+			return s.query.GetFreeAgents(ctx, leagueID, positionArg(args), limit, offset, superflex)
 		},
 	})
 }

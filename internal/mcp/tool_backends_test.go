@@ -152,16 +152,25 @@ func serveRowlessPostgres(conn net.Conn, record func(string)) {
 			backend.Send(&pgproto3.EmptyQueryResponse{})
 		} else {
 			record(sql)
-			// A count always returns a row; every other statement finds nothing.
-			if strings.Contains(sql, "SELECT count(*)") {
-				backend.Send(&pgproto3.RowDescription{Fields: []pgproto3.FieldDescription{{DataTypeOID: pgtype.Int8OID}}})
-				backend.Send(&pgproto3.DataRow{Values: [][]byte{[]byte("0")}})
-			} else {
-				backend.Send(&pgproto3.RowDescription{})
-			}
+			sendNoMatch(backend, sql)
 			backend.Send(&pgproto3.CommandComplete{CommandTag: []byte("SELECT 0")})
 		}
 		backend.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+	}
+}
+
+// sendNoMatch answers a statement that finds nothing. An aggregate returns a row
+// all the same.
+func sendNoMatch(backend *pgproto3.Backend, sql string) {
+	switch {
+	case strings.Contains(sql, "SELECT count("):
+		backend.Send(&pgproto3.RowDescription{Fields: []pgproto3.FieldDescription{{DataTypeOID: pgtype.Int8OID}}})
+		backend.Send(&pgproto3.DataRow{Values: [][]byte{[]byte("0")}})
+	case strings.Contains(sql, "SELECT max("):
+		backend.Send(&pgproto3.RowDescription{Fields: []pgproto3.FieldDescription{{DataTypeOID: pgtype.DateOID}}})
+		backend.Send(&pgproto3.DataRow{Values: [][]byte{nil}})
+	default:
+		backend.Send(&pgproto3.RowDescription{})
 	}
 }
 

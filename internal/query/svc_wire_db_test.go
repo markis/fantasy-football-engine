@@ -39,8 +39,8 @@ type svcWireReply struct {
 }
 
 // svcWireDB is an in-process server that speaks the Postgres protocol. It knows no
-// SQL: reply answers each statement. Like Postgres it skips the rest of a round
-// trip after an error.
+// SQL: reply answers each statement, except that no value has a date. Like Postgres
+// it skips the rest of a round trip after an error.
 type svcWireDB struct {
 	pool  *db.Pool
 	reply func(svcWireStmt) svcWireReply
@@ -104,6 +104,9 @@ func (w *svcWireDB) record(stmt svcWireStmt) svcWireReply {
 	w.mu.Lock()
 	w.received = append(w.received, stmt)
 	w.mu.Unlock()
+	if asksValuesDate(stmt.sql) {
+		return svcWireReply{types: noValuesDate.types, rows: [][]string{{svcWireNull}}}
+	}
 	return w.reply(stmt)
 }
 

@@ -25,8 +25,9 @@ type stagedDB struct {
 }
 
 // newStagedDB answers each statement with the first reply that matches it. One
-// that no reply matches fails the test. sleeperBody is the answer of the Sleeper
-// REST API to every request.
+// that no reply matches fails the test, unless it asks for the day of the values:
+// then there are none. sleeperBody is the answer of the Sleeper REST API to every
+// request.
 func newStagedDB(t *testing.T, sleeperBody string, replies ...stagedReply) *stagedDB {
 	t.Helper()
 	staged := &stagedDB{}
@@ -40,6 +41,9 @@ func newStagedDB(t *testing.T, sleeperBody string, replies ...stagedReply) *stag
 			if strings.Contains(sql, reply.match) {
 				return reply.result
 			}
+		}
+		if asksValuesDate(sql) {
+			return noValuesDate
 		}
 		t.Errorf("unexpected statement: %s", sql)
 		return fakeResult{fails: true}

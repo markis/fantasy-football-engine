@@ -217,10 +217,11 @@ func TestServiceFreeAgentResults(t *testing.T) {
 			{"player_id": "78", "full_name": "", "position": "", "team": ""},
 		},
 		"total": 2, "offset": 0, "limit": 2, "has_more": false, "sort": "sf_trade_value desc",
+		"source": "Dynasty Daddy", "format": "superflex",
 	})
 	query := wire.statements("r.sf_trade_value DESC")[0]
-	if !strings.Contains(query.sql, "r.sf_trade_value DESC") || query.args[0] != "WR" {
-		t.Errorf("arguments = %q, want the position, best superflex value first:\n%s", query.args, query.sql)
+	if !slices.Equal(query.args[:3], []string{"Dynasty Daddy", "14", "WR"}) {
+		t.Errorf("arguments = %q, want the source and the position, best superflex value first:\n%s", query.args, query.sql)
 	}
 }
 
@@ -258,7 +259,7 @@ func TestServiceEvaluateTradeTotals(t *testing.T) {
 		}
 	}
 	// The league has its own FantasyCalc market.
-	if args := wire.statements("")[0].args[:2]; !slices.Equal(args, []string{"FantasyCalc", "1"}) {
+	if args := wire.statements("FROM player p")[0].args[:2]; !slices.Equal(args, []string{"FantasyCalc", "1"}) {
 		t.Errorf("values from %q, want FantasyCalc market 1", args)
 	}
 
@@ -293,13 +294,14 @@ func TestServiceEvaluateRosterResults(t *testing.T) {
 	// In roster order, with the player the database does not know.
 	assertSameJSON(t, "EvaluateRoster", got, map[string]any{
 		"league_id": svcLeagueWithMarket, "user_id": "me", "total_value": 7000, "player_count": 3,
+		"source": "FantasyCalc", "format": "1QB",
 		"roster": []map[string]any{
 			{"player_id": "4046", "full_name": "Patrick Mahomes", "position": "QB", "team": "KC", "age": 31, "trade_value": 7000},
 			{"player_id": "1", "full_name": "Unranked Player", "position": "WR", "team": "SF", "trade_value": 0},
 			{"player_id": "404", "found": false},
 		},
 	})
-	if args := wire.statements("")[0].args; !slices.Equal(args, []string{"FantasyCalc", "1", "{4046,1,404}"}) {
+	if args := wire.statements("FROM player p")[0].args; !slices.Equal(args, []string{"FantasyCalc", "1", "{4046,1,404}"}) {
 		t.Errorf("arguments = %q, want the league's market and only the user's players", args)
 	}
 

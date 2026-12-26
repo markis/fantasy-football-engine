@@ -106,8 +106,8 @@ func New(pool *db.Pool, embedClient *embed.Client, sleeperClient *sleeper.Client
 	return &Service{pool: pool, embed: embedClient, sleeper: sleeperClient}
 }
 
-// SetLeagueFormats replaces the leagues whose market selects the trade values.
-// NumQbs and Market also tell whether a league is superflex, see leagueSuperflex.
+// SetLeagueFormats replaces the leagues whose market selects the trade values, see
+// leagueValues. NumQbs and Market also tell whether a league is superflex.
 func (s *Service) SetLeagueFormats(formats map[string]models.LeagueFormat) {
 	s.leagueFormats = formats
 }
@@ -847,12 +847,12 @@ func collectOwnedPlayerIDs(rosters []sleeper.Roster) []string {
 
 // buildFreeAgentsCountQuery counts the free agents that buildFreeAgentsQuery
 // pages through, with the same filters.
-func buildFreeAgentsCountQuery(ownedIDs []string, position *string) (string, []any) {
+func buildFreeAgentsCountQuery(values valueSource, ownedIDs []string, position *string) (string, []any) {
 	sql := `
 		SELECT count(*)
 		FROM player p JOIN player_ranking r ON r.player_id = p.id
-		WHERE r.source = 'Dynasty Daddy' AND r.market = 14`
-	params := []any{}
+		WHERE r.source = $1 AND r.market = $2`
+	params := []any{values.name, values.market}
 	if position != nil && *position != "" {
 		params = append(params, *position)
 		sql += fmt.Sprintf(" AND p.position = $%d", len(params))
@@ -867,17 +867,17 @@ func buildFreeAgentsCountQuery(ownedIDs []string, position *string) (string, []a
 // buildFreeAgentsQuery constructs the SQL and bound parameters for GetFreeAgents,
 // filtering owned players in SQL before applying LIMIT so deep dynasty leagues
 // return unowned players instead of being truncated.
-func buildFreeAgentsQuery(ownedIDs []string, position *string, limit, offset int, superflex bool) (string, []any) {
+func buildFreeAgentsQuery(values valueSource, ownedIDs []string, position *string, limit, offset int) (string, []any) {
 	limit = rowLimit(limit, 15)
-	valueCol := tradeValueColumn(srcDynastyDaddy, superflex)
+	valueCol := values.column()
 
 	sql := fmt.Sprintf(`
 		SELECT p.sleeper_player_id, p.full_name, p.position,
 		       COALESCE(NULLIF(p.team_abbr, ''), p.team, '') AS team, %s
 		FROM player p JOIN player_ranking r ON r.player_id = p.id
-		WHERE r.source = 'Dynasty Daddy' AND r.market = 14
+		WHERE r.source = $1 AND r.market = $2
 	`, valueCol)
-	params := []any{}
+	params := []any{values.name, values.market}
 	if position != nil && *position != "" {
 		params = append(params, *position)
 		sql += fmt.Sprintf(" AND p.position = $%d", len(params))
@@ -891,14 +891,6 @@ func buildFreeAgentsQuery(ownedIDs []string, position *string, limit, offset int
 	params = append(params, pageOffset(offset))
 	sql += fmt.Sprintf(" OFFSET $%d", len(params))
 	return sql, params
-}
-
-// freeAgentsSortLabel says how GetFreeAgents orders its rows.
-func freeAgentsSortLabel(superflex bool) string {
-	if superflex {
-		return "sf_trade_value desc"
-	}
-	return "trade_value desc"
 }
 
 // leagueSuperflex reports whether a league can start two quarterbacks, which
@@ -944,7 +936,7 @@ func configuredQbs(lf *models.LeagueFormat) int {
 
 // GetFreeAgents returns one page of the top ranked free agents in a league. The
 // envelope reports the total available, so a caller can enumerate them instead
-// of guessing a limit. A nil superflex is looked up, see leagueSuperflex.
+// of guessing a limit, and where the values come from, see leagueValues.
 func (s *Service) GetFreeAgents(
 	ctx context.Context,
 	leagueID string,
@@ -956,7 +948,7 @@ func (s *Service) GetFreeAgents(
 	if err != nil {
 		return nil, err
 	}
-	useSF, err := s.leagueSuperflex(ctx, leagueID, superflex)
+	values, err := s.leagueValues(ctx, leagueID, superflex)
 	if err != nil {
 		return nil, err
 	}
@@ -964,16 +956,16 @@ func (s *Service) GetFreeAgents(
 	limit = rowLimit(limit, 15)
 	offset = pageOffset(offset)
 
-	countSQL, countParams := buildFreeAgentsCountQuery(ownedIDs, position)
+	countSQL, countParams := buildFreeAgentsCountQuery(values, ownedIDs, position)
 	var total int
 	if countErr := s.pool.QueryRow(ctx, countSQL, countParams...).Scan(&total); countErr != nil {
 		return nil, fmt.Errorf("count free agents: %w", countErr)
 	}
 
-	sql, params := buildFreeAgentsQuery(ownedIDs, position, limit, offset, useSF)
+	sql, params := buildFreeAgentsQuery(values, ownedIDs, position, limit, offset)
 	rows, err := s.pool.Query(ctx, sql, params...)
 	if err != nil {
-		return nil, fmt.Errorf("query dynasty values: %w", err)
+		return nil, fmt.Errorf("query free agent values: %w", err)
 	}
 	defer rows.Close()
 
@@ -997,32 +989,26 @@ func (s *Service) GetFreeAgents(
 		result = append(result, item)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read dynasty values: %w", err)
+		return nil, fmt.Errorf("read free agent values: %w", err)
 	}
-	return page(result, total, offset, limit, freeAgentsSortLabel(useSF)), nil
+	found := page(result, total, offset, limit, strings.TrimPrefix(values.column(), "r.")+" desc")
+	values.describe(found)
+	return found, nil
 }
 
-// EvaluateTrade returns structured data for a trade proposal. A nil superflex is
-// looked up, see leagueSuperflex.
+// EvaluateTrade returns structured data for a trade proposal, priced as
+// leagueValues says.
 func (s *Service) EvaluateTrade(
 	ctx context.Context,
 	giveNames, getNames []string,
 	leagueID string,
 	superflex *bool,
 ) (map[string]any, error) {
-	lf, hasLF := s.leagueFormats[leagueID]
-	source := srcDynastyDaddy
-	market := 14
-	if hasLF && lf.Market != nil {
-		source = srcFantasyCalc
-		market = *lf.Market
+	values, valuesErr := s.leagueValues(ctx, leagueID, superflex)
+	if valuesErr != nil {
+		return nil, valuesErr
 	}
-
-	useSF, formatErr := s.leagueSuperflex(ctx, leagueID, superflex)
-	if formatErr != nil {
-		return nil, formatErr
-	}
-	valueCol := tradeValueColumn(source, useSF)
+	valueCol := values.column()
 
 	unvalued := 0
 	valuePlayers := func(names []string) ([]map[string]any, int, error) {
@@ -1045,7 +1031,7 @@ func (s *Service) EvaluateTrade(
 				WHERE r.source = $1 AND r.market = $2
 				  AND (lower(p.full_name) LIKE $3 OR lower(p.last_name) LIKE $3 OR lower(p.search_full_name) = $4)
 				ORDER BY %s DESC NULLS LAST LIMIT 1
-			`, valueCol, valueCol), source, market, q, searchName(name)).Scan(&sleeperID, &fullName, &tradeValue)
+			`, valueCol, valueCol), values.name, values.market, q, searchName(name)).Scan(&sleeperID, &fullName, &tradeValue)
 			if errors.Is(err, pgx.ErrNoRows) {
 				unvalued++
 				items = append(items, map[string]any{colName: name, statusFound: false})
@@ -1091,7 +1077,7 @@ func (s *Service) EvaluateTrade(
 		recommendation = "good deal for you"
 	}
 
-	return map[string]any{
+	result := map[string]any{
 		"give":           giveItems,
 		"get":            getItems,
 		"give_total":     giveTotal,
@@ -1099,11 +1085,12 @@ func (s *Service) EvaluateTrade(
 		"value_delta":    delta,
 		"recommendation": recommendation,
 		colLeagueID:      leagueID,
-	}, nil
+	}
+	values.describe(result)
+	return result, nil
 }
 
-// EvaluateRoster returns structured roster data. A nil superflex is looked up,
-// see leagueSuperflex.
+// EvaluateRoster returns structured roster data, priced as leagueValues says.
 func (s *Service) EvaluateRoster(ctx context.Context, leagueID, userID string, superflex *bool) (map[string]any, error) {
 	rosters, err := s.sleeper.GetLeagueRosters(ctx, leagueID)
 	if err != nil {
@@ -1136,18 +1123,20 @@ func (s *Service) rosterEvaluation(
 		all = append(all, rosters[i].Players...)
 	}
 
-	source, market, valueCol, err := s.rosterValueSource(ctx, leagueID, superflex)
+	values, err := s.leagueValues(ctx, leagueID, superflex)
 	if err != nil {
 		return nil, err
 	}
-	found, err := s.fetchRosterValues(ctx, all, source, market, valueCol)
+	found, err := s.fetchRosterValues(ctx, all, values)
 	if err != nil {
 		return nil, err
 	}
 
 	items := make([]map[string]any, 0, len(rosters))
 	for i := range rosters {
-		items = append(items, pricedRoster(leagueID, &rosters[i], found))
+		item := pricedRoster(leagueID, &rosters[i], found)
+		values.describe(item)
+		items = append(items, item)
 	}
 	return items, nil
 }
@@ -1210,8 +1199,7 @@ type LeagueEvaluationOptions struct {
 // in UserIDs, or for one roster named by RosterID. With UserIDs the result
 // follows that order, and a user without a roster reports found=false. Entries
 // are summaries (total_value, player_count and the top players) unless
-// IncludePlayers asks for the full roster. A nil Superflex is looked up, see
-// leagueSuperflex.
+// IncludePlayers asks for the full roster. All are priced as leagueValues says.
 //
 // user_id is the user asked for, who can be a co-manager, or else the owner.
 func (s *Service) EvaluateLeague(
@@ -1354,23 +1342,6 @@ func topRosterPlayers(players []map[string]any, n int) []map[string]any {
 	return ranked[:min(n, len(ranked))]
 }
 
-// rosterValueSource returns the ranking source, market and trade-value column
-// that price a league's rosters. A nil superflex is looked up, see
-// leagueSuperflex.
-func (s *Service) rosterValueSource(ctx context.Context, leagueID string, superflex *bool) (string, int, string, error) {
-	source := srcDynastyDaddy
-	market := dynastyDaddyMarket
-	if lf, ok := s.leagueFormats[leagueID]; ok && lf.Market != nil {
-		source = srcFantasyCalc
-		market = *lf.Market
-	}
-	useSF, err := s.leagueSuperflex(ctx, leagueID, superflex)
-	if err != nil {
-		return "", 0, "", err
-	}
-	return source, market, tradeValueColumn(source, useSF), nil
-}
-
 // rosterPlayerItem returns the trade value and the tool-facing fields of one
 // roster player.
 func rosterPlayerItem(sid string, r rosterRow) (int, map[string]any) {
@@ -1411,8 +1382,8 @@ func (s *Service) GetLeagueRostersFor(ctx context.Context, leagueID string, rost
 // IDs stay in players and starters, so a caller can still tell starters from
 // bench, and player_details holds one entry per player in the same order, with
 // found=false for an ID the player table does not know. A player without a
-// ranking has no trade_value, so that nobody takes it for a worthless one. A nil
-// superflex is looked up, see leagueSuperflex.
+// ranking has no trade_value, so that nobody takes it for a worthless one. The
+// values are the ones that leagueValues selects.
 func (s *Service) GetLeagueRostersWithPlayers(
 	ctx context.Context,
 	leagueID string,
@@ -1430,11 +1401,11 @@ func (s *Service) GetLeagueRostersWithPlayers(
 		all = append(all, rosters[i].Players...)
 	}
 
-	source, market, valueCol, err := s.rosterValueSource(ctx, leagueID, superflex)
+	values, err := s.leagueValues(ctx, leagueID, superflex)
 	if err != nil {
 		return nil, err
 	}
-	found, err := s.fetchRosterValues(ctx, all, source, market, valueCol)
+	found, err := s.fetchRosterValues(ctx, all, values)
 	if err != nil {
 		return nil, err
 	}
@@ -1465,6 +1436,7 @@ func (s *Service) GetLeagueRostersWithPlayers(
 			details = append(details, item)
 		}
 		items[i]["player_details"] = details
+		values.describe(items[i])
 	}
 	return items, nil
 }
@@ -1500,13 +1472,7 @@ type rosterRow struct {
 // query instead of one QueryRow per player. The LEFT JOIN still means an
 // unranked player gets a row with a nil trade value; a player missing from the
 // player table entirely is missing from the result.
-func (s *Service) fetchRosterValues(
-	ctx context.Context,
-	players []string,
-	source string,
-	market int,
-	valueCol string,
-) (map[string]rosterRow, error) {
+func (s *Service) fetchRosterValues(ctx context.Context, players []string, values valueSource) (map[string]rosterRow, error) {
 	found := make(map[string]rosterRow, len(players))
 	if len(players) == 0 {
 		return found, nil
@@ -1517,7 +1483,7 @@ func (s *Service) fetchRosterValues(
 		       COALESCE(NULLIF(p.team_abbr, ''), p.team, '') AS team, p.age, %s
 		FROM player p LEFT JOIN player_ranking r ON r.player_id = p.id AND r.source = $1 AND r.market = $2
 		WHERE p.sleeper_player_id = ANY($3)
-	`, valueCol), source, market, players)
+	`, values.column()), values.name, values.market, players)
 	if err != nil {
 		return nil, fmt.Errorf("query roster values: %w", err)
 	}

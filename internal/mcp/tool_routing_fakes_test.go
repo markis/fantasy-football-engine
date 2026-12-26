@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgproto3"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"ff-engine/internal/db"
@@ -156,13 +155,7 @@ func (b *dispatchBackends) servePostgres(conn net.Conn) {
 		b.mu.Lock()
 		b.statements = append(b.statements, sql)
 		b.mu.Unlock()
-		// A count always returns a row; every other statement finds nothing.
-		if strings.Contains(statement.String, "SELECT count(*)") {
-			backend.Send(&pgproto3.RowDescription{Fields: []pgproto3.FieldDescription{{DataTypeOID: pgtype.Int8OID}}})
-			backend.Send(&pgproto3.DataRow{Values: [][]byte{[]byte("0")}})
-		} else {
-			backend.Send(&pgproto3.RowDescription{})
-		}
+		sendNoMatch(backend, sql)
 		backend.Send(&pgproto3.CommandComplete{CommandTag: []byte("SELECT")})
 		backend.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
 	}

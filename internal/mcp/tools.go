@@ -87,6 +87,8 @@ const (
 	descWeekSeasonType = "pre, regular or post. Defaults to regular; with week omitted, to that of the current week"
 
 	descPosition        = "Sleeper position code, e.g. QB, RB, WR, TE, K or DEF"
-	descLeagueSuperflex = "Whether the league can start two quarterbacks. Omit it to use the league's own format; without a league it is false"
-	descTradeSuperflex  = descLeagueSuperflex + ". Ignored for a league with a configured FantasyCalc market, which decides the format"
+	descLeagueSuperflex = "Whether the league can start two quarterbacks. Omit it to use the league's own format; " +
+		"without a league it is false. Ignored for a league with a configured FantasyCalc market, which decides the format"
+	// descValueSource goes with every tool that prices the players of a league.
+	descValueSource = "source, format (1QB or superflex) and as_of name the trade values used. "
 )

@@ -111,6 +111,31 @@ func TestBatchingLeaguemateSyncStoresGraph(t *testing.T) {
 	}
 }
 
+// A quarterback is worth about twice as much in a league that starts two,
+// whichever slots they go in.
+func TestBatchingLeaguemateSyncStoresSuperflex(t *testing.T) {
+	routes := batchingGraphRoutes()
+	routes["/user/"+testOwnerID+"/leagues/nfl/"+batchingGraphSeason] = `[
+		{"league_id":"1001","roster_positions":["QB","super_flex"]},
+		{"league_id":"1002","roster_positions":["QB","QB","RB"]},
+		{"league_id":"1003","roster_positions":["QB","RB","FLEX"]}]`
+	client, _ := routes.start(t)
+	wire := newBatchingWireDB(t, func(batchingWireStmt) batchingWireReply { return batchingWireReply{} })
+	if _, err := newBatchingSyncer(wire.pool, client).Sync(context.Background(), 0, batchingGraphSeason); err != nil {
+		t.Fatal(err)
+	}
+
+	superflex := make(map[string]string)
+	for _, s := range wire.applied("INSERT INTO league (") {
+		superflex[s.args[0]] = s.args[6][:1]
+	}
+	for id, want := range map[string]string{"1001": "t", "1002": "t", "1003": "f"} {
+		if superflex[id] != want {
+			t.Errorf("league %s: has_superflex = %q, want %q", id, superflex[id], want)
+		}
+	}
+}
+
 func TestBatchingLeaguemateSyncMarksOwnAndDiscoveredLeagues(t *testing.T) {
 	client, paths := batchingGraphRoutes().start(t)
 	wire := newBatchingWireDB(t, func(batchingWireStmt) batchingWireReply { return batchingWireReply{} })

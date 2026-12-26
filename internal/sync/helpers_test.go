@@ -46,14 +46,7 @@ func TestNilIfEmpty(t *testing.T) {
 	}
 }
 
-func TestHasSuperflexAndBestBall(t *testing.T) {
-	sf := &sleeper.League{RosterPositions: []string{"QB", "super_flex"}}
-	if !hasSuperflex(sf) {
-		t.Fatal("super_flex must match case-insensitively")
-	}
-	if hasSuperflex(&sleeper.League{RosterPositions: []string{"QB", "FLEX"}}) {
-		t.Fatal("no superflex must be false")
-	}
+func TestIsBestBall(t *testing.T) {
 	if isBestBall(&sleeper.League{}) {
 		t.Fatal("nil settings must be false")
 	}

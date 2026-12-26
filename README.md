@@ -72,7 +72,7 @@ The tools that list rows from the database return at most 500 of them.
 - `get_players` — the same profiles for up to 100 IDs in one call
 - `get_rankings` — dynasty trade values (1QB / SF); a bare list as before, or `envelope=true` for `total`/`offset`/`next_offset`
 - `get_trending_players` — Sleeper trending (add/drop); same bare-list default and opt-in envelope
-- `get_free_agents` — best ranked available players in a league, sorted by trade value; same bare-list default and opt-in envelope
+- `get_free_agents` — best ranked available players in a league, sorted by trade value; always `items` with `total`/`offset`/`next_offset`, and where the values come from
 
 ### Leagues
 
@@ -147,15 +147,18 @@ The daemon syncs all current leagues of the Sleeper account configured in
 valid numeric `userId` is configured.
 
 `sleeper.leagues` does not change what is synced. It lists the leagues that the
-`assess_teams` job assesses, and the FantasyCalc market that `evaluate_roster`
-and `evaluate_trade` use for them. When omitted, the job assesses nothing and
-both tools use Dynasty Daddy values.
+`assess_teams` job assesses, and the FantasyCalc market that prices their players.
+When omitted, the job assesses nothing and the tools use Dynasty Daddy values.
 
-`evaluate_roster`, `evaluate_trade` and `get_free_agents` use superflex values in
-leagues that can start two quarterbacks. They take that from `sleeper.leagues`, or
-else from the lineup that Sleeper has for the league. A `superflex` argument
-overrides it, except in `evaluate_roster` and `evaluate_trade` for a league with a
-FantasyCalc market: the market already decides the format.
+`evaluate_roster`, `evaluate_league`, `evaluate_trade`, `get_free_agents` and
+`get_league_rosters` price a league from one source: its FantasyCalc market in
+`sleeper.leagues`, or else Dynasty Daddy. Each result names it in `source`, `format`
+(`1QB` or `superflex`) and `as_of`, the day of the values.
+
+A market has one format. Without a market, the tools use superflex values in leagues
+that can start two quarterbacks. They take that from `numQbs` in `sleeper.leagues`,
+or else from the lineup that Sleeper has for the league, and a `superflex` argument
+overrides it.
 
 Changing `userId` later does not clear the old owner's marks in the database.
 Restart the daemon with the new id, then correct them, here for the id `42`:

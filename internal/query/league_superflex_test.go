@@ -57,6 +57,9 @@ func TestLeagueToolsDetectSuperflex(t *testing.T) {
 				if strings.Contains(sql, "SELECT count(*)") {
 					return fakeResult{types: []uint32{pgtype.Int8OID}, rows: [][]string{{"0"}}}
 				}
+				if asksValuesDate(sql) {
+					return noValuesDate
+				}
 				return fakeResult{}
 			})
 			svc := New(pool, nil, sleeper.New(api.URL))
@@ -94,19 +97,6 @@ func TestLeagueToolsDetectSuperflex(t *testing.T) {
 			}
 		})
 	}
-}
-
-// A market fixes the format, also for the free agents, whose values come from
-// another source.
-func TestFreeAgentsTakeSuperflexFromMarket(t *testing.T) {
-	db := newStagedDB(t, `[]`,
-		stagedReply{"SELECT count(*)", fakeResult{types: []uint32{pgtype.Int8OID}, rows: [][]string{{"0"}}}},
-		stagedReply{"JOIN player_ranking r", fakeResult{}})
-	db.svc.SetLeagueFormats(map[string]models.LeagueFormat{"9": {Market: new(2)}})
-	if _, err := db.svc.GetFreeAgents(t.Context(), "9", nil, 5, 0, nil); err != nil {
-		t.Fatal(err)
-	}
-	db.assertLastStatement(t, []string{"r.sf_trade_value"}, nil)
 }
 
 // Guessing would turn the verdict around without a sign, so the caller is told

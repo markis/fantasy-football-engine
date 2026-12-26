@@ -379,7 +379,7 @@ func TestIntegration_RosterValuesNameTeamDefenses(t *testing.T) {
 		INSERT INTO player (sleeper_player_id, first_name, last_name, full_name, position, active)
 		VALUES ('BUF', 'Buffalo', 'Bills', NULL, 'DEF', true), ('1', 'Josh', 'Allen', 'Josh Allen', 'QB', true)`)
 	s := New(pool, nil, nil)
-	found, err := s.fetchRosterValues(t.Context(), []string{"BUF", "1"}, srcDynastyDaddy, dynastyDaddyMarket, rankColTradeValue)
+	found, err := s.fetchRosterValues(t.Context(), []string{"BUF", "1"}, valueSource{name: srcDynastyDaddy, market: dynastyDaddyMarket})
 	if err != nil {
 		t.Fatal(err)
 	}
