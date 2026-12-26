@@ -65,6 +65,13 @@ func (s *Server) registerSleeperGraphQLTools() {
 			return s.query.LeagueTransactions(ctx, getStr(args, paramLeagueID), opts)
 		},
 	})
+	category := map[string]any{
+		schemaType: schemaTypeString, schemaEnum: []string{statCategory, "proj"}, schemaDefault: statCategory,
+		schemaDescription: "stat for results, proj for projections",
+	}
+	seasonType := map[string]any{
+		schemaType: schemaTypeString, schemaDefault: seasonTypeRegular, schemaDescription: "pre, regular or post",
+	}
 	s.registerTool(Tool{
 		Name: "sleeper_player_stats",
 		Description: "Get a player's season totals from Sleeper, or the rows of one week's game when week is given. " +
@@ -77,9 +84,9 @@ func (s *Server) registerSleeperGraphQLTools() {
 				},
 				paramWeek:       map[string]any{schemaType: schemaTypeInteger},
 				paramSeason:     map[string]any{schemaType: schemaTypeString, schemaDescription: descCurrentSeason},
-				paramSeasonType: map[string]any{schemaType: schemaTypeString, schemaDefault: seasonTypeRegular},
+				paramSeasonType: seasonType,
 				paramSport:      map[string]any{schemaType: schemaTypeString, schemaDefault: sportNFL},
-				paramCategory:   map[string]any{schemaType: schemaTypeString, schemaDefault: statCategory},
+				paramCategory:   category,
 			},
 			schemaRequired: []string{paramPlayerID},
 		},
@@ -107,15 +114,13 @@ func (s *Server) registerSleeperGraphQLTools() {
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
-				paramOrderBy:   map[string]any{schemaType: schemaTypeString, schemaDefault: statOrderByPtsPPR},
-				paramPositions: positions,
-				paramLimit:     map[string]any{schemaType: schemaTypeInteger, schemaDefault: defaultStatRows, schemaDescription: "At most 100"},
-				paramSeason:    map[string]any{schemaType: schemaTypeString, schemaDescription: descCurrentSeason},
-				paramSeasonType: map[string]any{
-					schemaType: schemaTypeString, schemaDefault: seasonTypeRegular,
-				},
-				paramSport:    map[string]any{schemaType: schemaTypeString, schemaDefault: sportNFL},
-				paramCategory: map[string]any{schemaType: schemaTypeString, schemaDefault: statCategory},
+				paramOrderBy:    map[string]any{schemaType: schemaTypeString, schemaDefault: statOrderByPtsPPR},
+				paramPositions:  positions,
+				paramLimit:      map[string]any{schemaType: schemaTypeInteger, schemaDefault: defaultStatRows, schemaDescription: "At most 100"},
+				paramSeason:     map[string]any{schemaType: schemaTypeString, schemaDescription: descCurrentSeason},
+				paramSeasonType: seasonType,
+				paramSport:      map[string]any{schemaType: schemaTypeString, schemaDefault: sportNFL},
+				paramCategory:   category,
 				paramIncludeAllStats: map[string]any{
 					schemaType:        schemaTypeBoolean,
 					schemaDefault:     false,
@@ -144,7 +149,7 @@ func (s *Server) registerSleeperGraphQLTools() {
 				paramSeason:     map[string]any{schemaType: schemaTypeString, schemaDescription: descCurrentSeason},
 				paramSeasonType: map[string]any{schemaType: schemaTypeString, schemaDescription: descWeekSeasonType},
 				paramSport:      map[string]any{schemaType: schemaTypeString, schemaDefault: sportNFL},
-				paramCategory:   map[string]any{schemaType: schemaTypeString, schemaDefault: statCategory},
+				paramCategory:   category,
 				paramIncludeAllStats: map[string]any{
 					schemaType:        schemaTypeBoolean,
 					schemaDefault:     false,

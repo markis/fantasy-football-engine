@@ -139,7 +139,8 @@ without values. The `assess_teams` job logs the same for your own teams.
 
 These use the GraphQL API behind the Sleeper apps (`sleeper.graphqlUrl`). The tools
 for your leagues, their transactions and roster moves need a
-[Sleeper token](#configuration), and are only listed when there is one.
+[Sleeper token](#configuration), and are only listed when there is one. Each row of
+stats names its `season` and `season_type`.
 
 - `sleeper_my_leagues` — the leagues of the configured account
 - `sleeper_league_transactions` — a league's transactions, with optional filters

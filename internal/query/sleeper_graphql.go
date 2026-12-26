@@ -22,6 +22,8 @@ var (
 	errGraphQLLeagueID      = errors.New("league_id is required")
 	errGraphQLPlayerID      = errors.New("player_id is required")
 	errGraphQLWeek          = errors.New("week is required: this season and season type have no current week")
+	errGraphQLCategory      = errors.New("category must be stat (results) or proj (projections)")
+	errGraphQLSeasonType    = errors.New("season_type must be pre, regular or post")
 	errConfirmRequired      = errors.New("confirm must be true to create a transaction")
 	errTransactionEmpty     = errors.New("a transaction needs at least one add or one drop")
 	errTransactionOverlap   = errors.New("a player cannot be both added and dropped")
@@ -35,6 +37,7 @@ var (
 const (
 	sportNFL          = "nfl"
 	seasonTypeRegular = "regular"
+	statCategory      = "stat"
 	txnTypeFreeAgent  = "free_agent"
 
 	defaultStatLimit = 10
@@ -118,7 +121,7 @@ func (s *Service) PlayerStats(ctx context.Context, playerID string, q *sleeper.S
 	if err != nil {
 		return nil, withGraphQLErrorHint(err)
 	}
-	return statViews(rows, nil), nil
+	return statViews(rows, q, nil), nil
 }
 
 // SeasonStats returns season totals for a season's players, best first. With
@@ -135,7 +138,7 @@ func (s *Service) SeasonStats(ctx context.Context, q *sleeper.StatQuery, allStat
 	if err != nil {
 		return nil, withGraphQLErrorHint(err)
 	}
-	return statViews(rows, quotedColumns(q, allStats)), nil
+	return statViews(rows, q, quotedColumns(q, allStats)), nil
 }
 
 // WeeklyStats returns the game rows of one week across the league, best first.
@@ -155,7 +158,7 @@ func (s *Service) WeeklyStats(ctx context.Context, q *sleeper.StatQuery, allStat
 	if err != nil {
 		return nil, withGraphQLErrorHint(err)
 	}
-	return statViews(rows, quotedColumns(q, allStats)), nil
+	return statViews(rows, q, quotedColumns(q, allStats)), nil
 }
 
 // Scores returns the games of a week, or one game when gameID is set.
@@ -320,6 +323,9 @@ func resolveSeason(
 	when seasonWeek,
 	wantWeek bool,
 ) (seasonWeek, error) {
+	if sport == sportNFL && !slices.Contains([]string{"", "pre", seasonTypeRegular, "post"}, when.seasonType) {
+		return seasonWeek{}, fmt.Errorf("%w, not %q", errGraphQLSeasonType, when.seasonType)
+	}
 	if when.season != "" && (when.week > 0 || !wantWeek) {
 		return when, nil
 	}
@@ -337,14 +343,19 @@ func resolveSeason(
 }
 
 // fillStatDefaults fills sport and season of a stat query, the week when the
-// query is for one week (wantWeek), and bounds the row limit of a list query.
+// query is for one week (wantWeek), and bounds the row limit of a list query. It
+// refuses a category or season type that Sleeper does not know: Sleeper answers
+// those with a bare server error, no rows, or players without stats.
 func fillStatDefaults(ctx context.Context, client *sleeper.GraphQLClient, q *sleeper.StatQuery, wantWeek bool) error {
+	if !slices.Contains([]string{"", statCategory, "proj"}, q.Category) {
+		return fmt.Errorf("%w, not %q", errGraphQLCategory, q.Category)
+	}
 	q.Sport = orDefault(q.Sport, sportNFL)
 	when, err := resolveSeason(ctx, client, q.Sport, seasonWeek{q.Season, q.SeasonType, q.Week}, wantWeek)
 	if err != nil {
 		return err
 	}
-	q.Season, q.SeasonType, q.Week = when.season, when.seasonType, when.week
+	q.Season, q.SeasonType, q.Week = when.season, orDefault(when.seasonType, seasonTypeRegular), when.week
 	q.Limit = min(orDefaultPositive(q.Limit, defaultStatLimit), maxStatLimit)
 	return nil
 }
@@ -373,12 +384,13 @@ func statView(row *sleeper.PlayerStat) map[string]any {
 	return item
 }
 
-// statViews converts stat rows. With columns set, each row's stats map is cut
-// to those columns.
-func statViews(rows []sleeper.PlayerStat, columns []string) []map[string]any {
+// statViews converts the stat rows that answer q. With columns set, each row's
+// stats map is cut to those columns.
+func statViews(rows []sleeper.PlayerStat, q *sleeper.StatQuery, columns []string) []map[string]any {
 	items := make([]map[string]any, 0, len(rows))
 	for i := range rows {
 		item := statView(&rows[i])
+		item["season"], item["season_type"] = q.Season, q.SeasonType
 		if columns != nil {
 			item["stats"] = pickStats(rows[i].Stats, columns)
 		}
@@ -412,7 +424,7 @@ var quotedStatKeys = [...]string{
 // stats, and a projection row is short and carries the ADPs. The column that
 // ranks the rows always stays.
 func quotedColumns(q *sleeper.StatQuery, allStats bool) []string {
-	if allStats || q.Sport != sportNFL || orDefault(q.Category, "stat") != "stat" {
+	if allStats || q.Sport != sportNFL || orDefault(q.Category, statCategory) != statCategory {
 		return nil
 	}
 	return append(quotedStatKeys[:len(quotedStatKeys):len(quotedStatKeys)], q.OrderBy)
