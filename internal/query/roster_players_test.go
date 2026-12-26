@@ -36,14 +36,14 @@ func TestGetLeagueRostersFiltersOneRoster(t *testing.T) {
 	service := newSvcWireService(t, wire, svcRostersJSON)
 	service.SetLeagueFormats(map[string]models.LeagueFormat{"L1": {Market: new(1), NumQbs: 1}})
 
-	rosters, err := service.GetLeagueRostersWithPlayers(context.Background(), "L1", 2, nil)
+	rosters, err := service.GetLeagueRosterWithPlayers(context.Background(), "L1", 2, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(rosters) != 1 || rosters[0]["roster_id"] != float64(2) {
 		t.Errorf("rosters = %v, want only roster 2", rosters)
 	}
-	if none, noneErr := service.GetLeagueRostersWithPlayers(context.Background(), "L1", 99, nil); noneErr != nil || len(none) != 0 {
+	if none, noneErr := service.GetLeagueRosterWithPlayers(context.Background(), "L1", 99, nil); noneErr != nil || len(none) != 0 {
 		t.Errorf("unknown roster: got %v, %v, want an empty list", none, noneErr)
 	}
 
@@ -55,7 +55,7 @@ func TestGetLeagueRostersFiltersOneRoster(t *testing.T) {
 
 // One team's resolved roster must fit in a small tool result, so a whole-league
 // response is not needed just to see a single team.
-func TestGetLeagueRostersWithPlayersOneRosterFitsTheBudget(t *testing.T) {
+func TestGetLeagueRosterWithPlayersFitsTheBudget(t *testing.T) {
 	const perTeam = 30
 	ids := make([]string, 0, perTeam)
 	rows := make([][]string, 0, perTeam)
@@ -86,7 +86,7 @@ func TestGetLeagueRostersWithPlayersOneRosterFitsTheBudget(t *testing.T) {
 	service := newSvcWireService(t, wire, roster)
 	service.SetLeagueFormats(map[string]models.LeagueFormat{"L1": {Market: new(1), NumQbs: 1}})
 
-	rosters, err := service.GetLeagueRostersWithPlayers(context.Background(), "L1", 1, nil)
+	rosters, err := service.GetLeagueRosterWithPlayers(context.Background(), "L1", 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,10 +118,11 @@ func TestGetLeagueRostersWithPlayersResolvesEachRoster(t *testing.T) {
 	service := newSvcWireService(t, wire, svcRostersJSON)
 	service.SetLeagueFormats(map[string]models.LeagueFormat{"L1": {Market: new(1), NumQbs: 1}})
 
-	rosters, err := service.GetLeagueRostersWithPlayers(context.Background(), "L1", 0, nil)
+	page, err := service.GetLeagueRostersWithPlayers(context.Background(), "L1", 0, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	rosters, _ := page["items"].([]map[string]any)
 	if len(rosters) != 2 {
 		t.Fatalf("got %d rosters, want 2", len(rosters))
 	}
@@ -160,14 +161,14 @@ func TestGetLeagueRostersWithPlayersResolvesEachRoster(t *testing.T) {
 }
 
 // A player without a ranking must not look like one that is worth nothing.
-func TestGetLeagueRostersWithPlayersLeavesOutMissingValues(t *testing.T) {
+func TestGetLeagueRosterWithPlayersLeavesOutMissingValues(t *testing.T) {
 	const rosters = `[{"roster_id":1,"owner_id":"u1","players":["1","2"]}]`
 	db := newStagedDB(t, rosters, stagedReply{"LEFT JOIN player_ranking r", fakeResult{
 		types: []uint32{pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.Int4OID, pgtype.Int4OID},
 		rows:  [][]string{{"1", "New Rookie", "WR", "SF", "22", "NULL"}, {"2", "Deep Bench", "WR", "SF", "28", "0"}},
 	}})
 
-	got, err := db.svc.GetLeagueRostersWithPlayers(t.Context(), "lg", 0, new(true))
+	got, err := db.svc.GetLeagueRosterWithPlayers(t.Context(), "lg", 1, new(true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,4 +177,27 @@ func TestGetLeagueRostersWithPlayersLeavesOutMissingValues(t *testing.T) {
 		{"player_id": "2", "full_name": "Deep Bench", "position": "WR", "team": "SF", "age": 28, "trade_value": 0},
 	})
 	db.assertLastStatement(t, []string{"r.sf_trade_value"}, nil)
+}
+
+// The nicknames that a manager gave players and the notification settings of the app
+// can take more room than the roster.
+func TestLeagueRostersLeaveOutAppSettings(t *testing.T) {
+	const rosters = `[{"roster_id":1,"owner_id":"u1","players":["1"],"metadata":{"p_nick_1":"Mr. Reliable","p_nick_KC":"",
+		"allow_pn_scoring":"on","restrict_pn_scoring_starters_only":"on","streak":"2W","record":"LWW","team_name":"The Aces"}},
+		{"roster_id":2,"owner_id":"u2","players":[],"metadata":null}]`
+	db := newStagedDB(t, rosters, stagedReply{"LEFT JOIN player_ranking r", fakeResult{
+		types: []uint32{pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.Int4OID, pgtype.Int4OID},
+	}})
+	want := map[string]any{"streak": "2W", "record": "LWW", "team_name": "The Aces"}
+
+	plain, err := db.svc.GetLeagueRostersFor(t.Context(), "lg", 0)
+	if err != nil || len(plain) != 2 {
+		t.Fatalf("rosters = %v, %v", plain, err)
+	}
+	assertSameJSON(t, "metadata", plain[0].Metadata, want)
+	resolved, err := db.svc.GetLeagueRosterWithPlayers(t.Context(), "lg", 1, new(true))
+	if err != nil || len(resolved) != 1 {
+		t.Fatalf("resolved = %v, %v", resolved, err)
+	}
+	assertSameJSON(t, "metadata with players", resolved[0]["metadata"], want)
 }

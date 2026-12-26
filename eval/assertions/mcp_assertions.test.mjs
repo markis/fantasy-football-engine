@@ -842,9 +842,9 @@ test('formatOutputForJudge keeps nested league records when a tool repeats', () 
   assert.match(formatted, /Backyard Brawl/);
 });
 
-// A 12-team league as get_league_rosters returns it with include_players: ids per
-// slot, names in player_details. Team 11's reserve players come after the twentieth
-// entry, where the cap on nested records would cut them off.
+// The rosters of a 12-team league as get_league_rosters returns them with
+// include_players: ids per slot, names in player_details. Team 11's reserve players
+// come after the twentieth entry, where the cap on nested records would cut them off.
 function leagueRosters() {
   const reserve = [
     ['11638', 'Ricky Pearsall', 'WR'],
@@ -880,6 +880,12 @@ function leagueRosters() {
   });
 }
 
+// A call that asked for the whole league in one page.
+function leagueRostersCall() {
+  const page = { items: leagueRosters(), total: 12, offset: 0, limit: 12, sort: 'roster_id', has_more: false };
+  return { name: 'get_league_rosters', input: { include_players: true, limit: 12 }, output: JSON.stringify(page) };
+}
+
 function judgeEvidence(calls, perCall, total) {
   const names = ['PF_JUDGE_MAX_PER_CALL_CHARS', 'PF_JUDGE_MAX_TOTAL_CHARS'];
   const before = names.map((name) => process.env[name]);
@@ -895,8 +901,7 @@ function judgeEvidence(calls, perCall, total) {
 }
 
 test('formatOutputForJudge names the players in each slot of a compacted roster', () => {
-  const call = { name: 'get_league_rosters', input: { include_players: true }, output: JSON.stringify(leagueRosters()) };
-  const evidence = judgeEvidence(call, 6000, 40000);
+  const evidence = judgeEvidence(leagueRostersCall(), 6000, 40000);
   assert.match(evidence, /\[compacted\]/);
   assert.doesNotMatch(evidence, /truncated/);
   // The question names the user by id, so the judge needs the owner to find the team.
@@ -917,8 +922,7 @@ test('formatOutputForJudge names the players in each slot of a compacted roster'
 });
 
 test('formatOutputForJudge leaves out bench names before it cuts off a team', () => {
-  const call = { name: 'get_league_rosters', input: { include_players: true }, output: JSON.stringify(leagueRosters()) };
-  const evidence = judgeEvidence(call, 1500, 18000);
+  const evidence = judgeEvidence(leagueRostersCall(), 1500, 18000);
   assert.doesNotMatch(evidence, /truncated/);
   assert.equal(evidence.match(/"wins":\d+/g).length, 12);
   assert.match(evidence, /"reserve":\["Ricky Pearsall \(WR\)"/);
@@ -932,8 +936,7 @@ test('formatOutputForJudge keeps every team when the calls share the total budge
     input: {},
     output: JSON.stringify(Array.from({ length: 9 }, (_, i) => ({ text: `${name} ${i} ${'x'.repeat(970)}` }))),
   }));
-  const rosters = { name: 'get_league_rosters', input: { include_players: true }, output: JSON.stringify(leagueRosters()) };
-  const evidence = judgeEvidence([rosters, ...others], 6000, 40000);
+  const evidence = judgeEvidence([leagueRostersCall(), ...others], 6000, 40000);
   const [step] = evidence.split('[Step 2]');
   assert.doesNotMatch(step, /truncated/);
   assert.equal(step.match(/"owner_id":/g).length, 12);

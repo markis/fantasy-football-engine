@@ -106,11 +106,11 @@ func (s *Server) registerTeamTools() {
 	s.registerTool(Tool{
 		Name: "evaluate_league",
 		Description: "Evaluate several teams in a league with trade values in one call, instead of calling " +
-			"evaluate_roster once per team. Each entry is the shape evaluate_roster returns, plus roster_id " +
-			"(the full roster, as before). Set include_players=false for a summary with the totals, the zone and " +
-			"the top_players by trade value. Pass user_ids for only those managers; a manager without a roster " +
-			"reports found=false. roster_id returns only that team; it cannot be combined with user_ids. The " +
-			"zone always compares with every team of the league.",
+			"evaluate_roster once per team. Each entry has the roster_id, the totals, the zone and the " +
+			"top_players by trade value. Set include_players for what evaluate_roster returns, with every player. " +
+			"Pass user_ids for only those managers; a manager without a roster reports found=false. roster_id " +
+			"returns only that team; it cannot be combined with user_ids. The zone always compares with every " +
+			"team of the league.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
@@ -125,15 +125,15 @@ func (s *Server) registerTeamTools() {
 					schemaType:        schemaTypeInteger,
 					schemaDescription: "Price only this roster; cannot be combined with user_ids",
 				},
-				"include_players": map[string]any{
+				paramIncludePlayers: map[string]any{
 					schemaType:        schemaTypeBoolean,
-					schemaDefault:     true,
-					schemaDescription: "Return each team's full roster (the default); set false for a top-players summary",
+					schemaDefault:     false,
+					schemaDescription: "Return each team's full roster instead of its top_players, about 3 KB per team",
 				},
 				"top_players": map[string]any{
 					schemaType:        schemaTypeInteger,
 					schemaDefault:     query.DefaultTopPlayers,
-					schemaDescription: "Players per summary when include_players is false, at most 10",
+					schemaDescription: "Players per team without include_players, at most 10",
 				},
 				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDescription: descLeagueSuperflex},
 			},
@@ -144,7 +144,7 @@ func (s *Server) registerTeamTools() {
 			return s.query.EvaluateLeague(ctx, getStr(args, paramLeagueID), query.LeagueEvaluationOptions{
 				UserIDs:        toStrSlice(args[paramUserIDs]),
 				RosterID:       getInt(args, paramRosterID, 0),
-				IncludePlayers: getBoolDefault(args, "include_players", true),
+				IncludePlayers: getBool(args, paramIncludePlayers),
 				TopPlayers:     getInt(args, "top_players", query.DefaultTopPlayers),
 				Superflex:      optionalSuperflex(args),
 			})

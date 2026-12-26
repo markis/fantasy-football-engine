@@ -56,7 +56,7 @@ func leagueValueTools(
 			return got, pricedPlayers{rostered: value(got, "top_players")}, err
 		},
 		"GetLeagueRostersWithPlayers": func() (map[string]any, pricedPlayers, error) {
-			got, err := first(svc.GetLeagueRostersWithPlayers(ctx, leagueID, 0, superflex))
+			got, err := first(svc.GetLeagueRosterWithPlayers(ctx, leagueID, 1, superflex))
 			return got, pricedPlayers{rostered: value(got, "player_details")}, err
 		},
 	}

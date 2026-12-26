@@ -283,17 +283,18 @@ func TestGetLeagueRostersIncludePlayersResolvesTheLeagueInOneQuery(t *testing.T)
 		t.Fatalf("get_league_rosters failed: %s", text)
 	}
 
-	var got []map[string]any
-	if err := json.Unmarshal([]byte(text), &got); err != nil {
+	var page map[string]any
+	if err := json.Unmarshal([]byte(text), &page); err != nil {
 		t.Fatalf("decode %s: %v", text, err)
 	}
+	got, _ := page["items"].([]any)
 	if len(got) != 2 {
 		t.Fatalf("got %d rosters, want 2", len(got))
 	}
 	for i, want := range []int{2, 1} {
-		details, _ := got[i]["player_details"].([]any)
-		if len(details) != want {
-			t.Errorf("roster %d details = %v, want one per player", i+1, got[i]["player_details"])
+		roster, _ := got[i].(map[string]any)
+		if details, _ := roster["player_details"].([]any); len(details) != want {
+			t.Errorf("roster %d details = %v, want one per player", i+1, roster["player_details"])
 		}
 	}
 
@@ -426,56 +427,38 @@ func TestListToolsKeepBareArraysUnlessEnvelope(t *testing.T) {
 func TestFreeAgentsNameTheirValueSource(t *testing.T) {
 	backends := newToolBackends(t, `[{"roster_id":1,"owner_id":"u1","players":["4046"]}]`)
 	for _, tc := range []struct{ args, want string }{
-		{`{"league_id":"lg-fc"}`, `"source": "FantasyCalc"`},
-		{`{"league_id":"lg-fc"}`, `"format": "superflex"`},
-		{`{"league_id":"lg-fc","superflex":false}`, `"format": "superflex"`}, // the market decides
-		{`{"league_id":"1"}`, `"source": "Dynasty Daddy"`},
-		{`{"league_id":"1"}`, `"format": "1QB"`},
-		{`{"league_id":"1","envelope":true}`, `"source": "Dynasty Daddy"`},
+		{`{"league_id":"lg-fc"}`, `"source":"FantasyCalc"`},
+		{`{"league_id":"lg-fc"}`, `"format":"superflex"`},
+		{`{"league_id":"lg-fc","superflex":false}`, `"format":"superflex"`}, // the market decides
+		{`{"league_id":"1"}`, `"source":"Dynasty Daddy"`},
+		{`{"league_id":"1"}`, `"format":"1QB"`},
+		{`{"league_id":"1","envelope":true}`, `"source":"Dynasty Daddy"`},
 	} {
 		text, failed := callToolOverHTTP(t, backends.server, "get_free_agents", tc.args)
-		if failed || !strings.HasPrefix(text, "{") || !strings.Contains(text, `"items": []`) || !strings.Contains(text, tc.want) {
+		if failed || !strings.HasPrefix(text, "{") || !strings.Contains(text, `"items":[]`) || !strings.Contains(text, tc.want) {
 			t.Errorf("get_free_agents %s: no %s next to the items: %s", tc.args, tc.want, text)
 		}
 	}
 }
 
-// evaluate_league keeps the full-roster shape unless the caller asks for the
-// summary, so existing callers do not change.
-func TestEvaluateLeagueKeepsFullRostersUnlessSummarized(t *testing.T) {
-	rosters := `[{"roster_id":1,"owner_id":"u1","players":["4046"]},` +
-		`{"roster_id":2,"owner_id":"u2","players":["8136"]}]`
-	backends := newToolBackends(t, rosters)
-
-	text, failed := callToolOverHTTP(t, backends.server, "evaluate_league", `{"league_id":"lg-fc"}`)
-	if failed {
-		t.Fatalf("evaluate_league failed: %s", text)
-	}
-	var teams []map[string]any
-	if err := json.Unmarshal([]byte(text), &teams); err != nil || len(teams) != 2 {
-		t.Fatalf("decode %s: %v", text, err)
-	}
-	if _, ok := teams[0]["roster"]; !ok {
-		t.Errorf("default team = %v, want the full roster", teams[0])
-	}
-	if _, ok := teams[0]["top_players"]; ok {
-		t.Errorf("default team = %v, want no summary fields", teams[0])
-	}
-
-	text, failed = callToolOverHTTP(t, backends.server, "evaluate_league",
-		`{"league_id":"lg-fc","include_players":false}`)
-	if failed {
-		t.Fatalf("evaluate_league summary failed: %s", text)
-	}
-	teams = nil // Unmarshal reuses map elements, which would keep the old keys.
-	if err := json.Unmarshal([]byte(text), &teams); err != nil || len(teams) != 2 {
-		t.Fatalf("decode %s: %v", text, err)
-	}
-	if _, ok := teams[0]["roster"]; ok {
-		t.Errorf("summary team = %v, want no full roster", teams[0])
-	}
-	if _, ok := teams[0]["top_players"]; !ok {
-		t.Errorf("summary team = %v, want top_players", teams[0])
+// evaluate_league returns every player only if the caller asks for them.
+func TestEvaluateLeagueSummarizesUnlessAskedForPlayers(t *testing.T) {
+	backends := newToolBackends(t, `[{"roster_id":1,"owner_id":"u1","players":["4046"]},{"roster_id":2,"owner_id":"u2","players":["8136"]}]`)
+	for args, want := range map[string]struct{ has, lacks string }{
+		`{"league_id":"lg-fc"}`:                         {"top_players", "roster"},
+		`{"league_id":"lg-fc","include_players":false}`: {"top_players", "roster"},
+		`{"league_id":"lg-fc","include_players":null}`:  {"top_players", "roster"},
+		`{"league_id":"lg-fc","include_players":true}`:  {"roster", "top_players"},
+	} {
+		text, failed := callToolOverHTTP(t, backends.server, "evaluate_league", args)
+		var teams []map[string]any
+		if err := json.Unmarshal([]byte(text), &teams); failed || err != nil || len(teams) != 2 {
+			t.Errorf("%s: %s (%v)", args, text, err)
+			continue
+		}
+		if teams[0][want.has] == nil || teams[0][want.lacks] != nil {
+			t.Errorf("%s: team = %v, want %s and no %s", args, teams[0], want.has, want.lacks)
+		}
 	}
 }
 
