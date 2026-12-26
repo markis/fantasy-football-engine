@@ -52,6 +52,25 @@ func TestReadOnly_HidesOnlyTheToolsThatChangeSomething(t *testing.T) {
 	}
 }
 
+// Without a token these tools can only fail, so a model must not get to choose them.
+func TestHideTokenTools(t *testing.T) {
+	needToken := []string{"sleeper_create_transaction", "sleeper_league_transactions", "sleeper_my_leagues"}
+	s := New(":0", nil)
+	want := slices.DeleteFunc(listedToolNames(t, s), func(name string) bool { return slices.Contains(needToken, name) })
+
+	s.HideTokenTools()
+
+	if got := listedToolNames(t, s); !slices.Equal(got, want) || !slices.Contains(got, "sleeper_weekly_stats") {
+		t.Errorf("listed tools = %v, want %v", got, want)
+	}
+	for _, name := range needToken {
+		resp := postMCP(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+name+`","arguments":{}}}`)
+		if rpcErr, _ := resp["error"].(map[string]any); rpcErr["message"] != "tool not found: "+name {
+			t.Errorf("%s answered %v, want tool not found", name, resp)
+		}
+	}
+}
+
 func TestReadOnly_RefusesCallsToHiddenTools(t *testing.T) {
 	s := New(":0", nil)
 	called := false

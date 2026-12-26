@@ -182,6 +182,9 @@ func run(args []string) int {
 	if cfg.Server.MCPReadOnly {
 		mcpServer.SetReadOnly()
 	}
+	if cfg.Sleeper.Token == "" {
+		mcpServer.HideTokenTools()
+	}
 
 	// Initialize scheduler
 	sched, err := scheduler.New(cfg.Scheduler.Timezone)

@@ -26,17 +26,17 @@ func (s *Server) registerSleeperGraphQLTools() {
 	s.registerTool(Tool{
 		Name: "sleeper_my_leagues",
 		Description: "List every Sleeper league of the configured account, across seasons and sports. " +
-			"Each league carries its season, sport and status to filter by. Requires the Sleeper GraphQL token.",
+			"Each league carries its season, sport and status to filter by.",
 		InputSchema: map[string]any{schemaType: schemaTypeObject},
 		Annotations: map[string]any{readOnlyHint: true},
+		NeedsToken:  true,
 		Handler: func(ctx context.Context, _ map[string]any) (any, error) {
 			return s.query.MyLeagues(ctx)
 		},
 	})
 	s.registerTool(Tool{
-		Name: "sleeper_league_transactions",
-		Description: "List a Sleeper league's transactions (trades, waiver claims, free-agent moves) with optional " +
-			"filters. Requires the Sleeper GraphQL token.",
+		Name:        "sleeper_league_transactions",
+		Description: "List a Sleeper league's transactions (trades, waiver claims, free-agent moves) with optional filters.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
@@ -53,6 +53,7 @@ func (s *Server) registerSleeperGraphQLTools() {
 			schemaRequired: []string{paramLeagueID},
 		},
 		Annotations: map[string]any{readOnlyHint: true},
+		NeedsToken:  true,
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			opts := sleeper.TransactionOptions{
 				Week:     getInt(args, paramWeek, 0),
@@ -92,10 +93,14 @@ func (s *Server) registerSleeperGraphQLTools() {
 			return s.withPlayer(ctx, args, stats)
 		},
 	})
+	positions := map[string]any{
+		schemaType: schemaTypeArray, schemaItems: map[string]any{schemaType: schemaTypeString},
+		schemaDescription: "Only players with these positions, such as QB or DEF. TEAM is for the totals of " +
+			"whole teams, which are left out otherwise",
+	}
 	s.registerTool(Tool{
 		Name: "sleeper_season_stats",
 		Description: "Rank a season's players by a stat (default: PPR points) and return the top rows. " +
-			"Pass positions to rank players: without them team totals (player_id TEAM_*) fill the top rows. " +
 			"Each row is a player's season totals. NFL results keep the headline stats (points, ranks, the " +
 			"order_by stat and the core passing/rushing/receiving/kicking/defense lines); set " +
 			"include_all_stats=true for every Sleeper column. Projections and other sports keep every column.",
@@ -103,7 +108,7 @@ func (s *Server) registerSleeperGraphQLTools() {
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
 				paramOrderBy:   map[string]any{schemaType: schemaTypeString, schemaDefault: statOrderByPtsPPR},
-				paramPositions: map[string]any{schemaType: schemaTypeArray, schemaItems: map[string]any{schemaType: schemaTypeString}},
+				paramPositions: positions,
 				paramLimit:     map[string]any{schemaType: schemaTypeInteger, schemaDefault: defaultStatRows, schemaDescription: "At most 100"},
 				paramSeason:    map[string]any{schemaType: schemaTypeString, schemaDescription: descCurrentSeason},
 				paramSeasonType: map[string]any{
@@ -127,7 +132,6 @@ func (s *Server) registerSleeperGraphQLTools() {
 	s.registerTool(Tool{
 		Name: "sleeper_weekly_stats",
 		Description: "Rank one week's players by a stat (default: PPR points) and return the top rows. " +
-			"Pass positions to rank players: without them team totals (player_id TEAM_*) fill the top rows. " +
 			"Each row is one player's game that week. NFL results keep the headline stats and the order_by " +
 			"stat; set include_all_stats=true for every Sleeper column.",
 		InputSchema: map[string]any{
@@ -135,7 +139,7 @@ func (s *Server) registerSleeperGraphQLTools() {
 			schemaProperties: map[string]any{
 				paramWeek:       map[string]any{schemaType: schemaTypeInteger, schemaDescription: descCurrentWeek},
 				paramOrderBy:    map[string]any{schemaType: schemaTypeString, schemaDefault: statOrderByPtsPPR},
-				paramPositions:  map[string]any{schemaType: schemaTypeArray, schemaItems: map[string]any{schemaType: schemaTypeString}},
+				paramPositions:  positions,
 				paramLimit:      map[string]any{schemaType: schemaTypeInteger, schemaDefault: defaultStatRows, schemaDescription: "At most 100"},
 				paramSeason:     map[string]any{schemaType: schemaTypeString, schemaDescription: descCurrentSeason},
 				paramSeasonType: map[string]any{schemaType: schemaTypeString, schemaDescription: descWeekSeasonType},
@@ -186,8 +190,7 @@ func (s *Server) registerSleeperGraphQLTools() {
 		Name: "sleeper_create_transaction",
 		Description: "Add and/or drop players on your roster in one of your Sleeper leagues. This changes the real " +
 			"roster at once: call it only when the user has clearly asked for the move, and pass confirm=true. " +
-			"Adds are free-agent pickups and always apply to your own roster in the league. " +
-			"Requires the Sleeper GraphQL token.",
+			"Adds are free-agent pickups and always apply to your own roster in the league.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
@@ -209,6 +212,7 @@ func (s *Server) registerSleeperGraphQLTools() {
 			readOnlyHint:      false,
 			"openWorldHint":   true,
 		},
+		NeedsToken: true,
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			req, err := transactionArgs(args)
 			if err != nil {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -80,6 +81,11 @@ const (
 	// gqlStatFields is one stat row. Stats is the stat map keyed by Sleeper's
 	// stat names (pts_ppr, rec_yd, ...); Player is the embedded player summary.
 	gqlStatFields = "player_id team opponent week game_id date category stats player"
+
+	// The totals of a whole team are a stat row too, with a player id such as
+	// TEAM_CAR and a position of their own. Its defense is another row, CAR.
+	teamTotalPrefix = "TEAM_"
+	positionTeam    = "TEAM"
 
 	// gqlScoreFields is one game; the teams and score are inside the
 	// untyped metadata blob.
@@ -268,15 +274,14 @@ type StatQuery struct {
 	SeasonType string   // "regular" when empty
 	Category   string   // "stat" when empty
 	OrderBy    string   // stat key a list is sorted by, descending; "pts_ppr" when empty
-	Positions  []string // restricts list queries to these positions
+	Positions  []string // restricts list queries to these positions; positionTeam for the totals of teams
 	Week       int      // game rows from this week; 0 gives season totals
 	Limit      int      // most rows returned by the list queries; all rows when not positive
 }
 
 // PlayerStat is one row of a stat query. Without a week each row is a
 // player's season total (game_id "season"); with a week it is one game.
-// Team defenses appear with a "TEAM_" player id. JSON tags mirror Sleeper's
-// GraphQL keys.
+// JSON tags mirror Sleeper's GraphQL keys.
 type PlayerStat struct {
 	PlayerID string         `json:"player_id"`
 	Team     *string        `json:"team"`
@@ -340,7 +345,7 @@ func (c *GraphQLClient) LeagueTransactions(
 // SeasonStats returns season totals for every player of a season, sorted by
 // StatQuery.OrderBy and cut to StatQuery.Limit rows.
 func (c *GraphQLClient) SeasonStats(ctx context.Context, q *StatQuery) ([]PlayerStat, error) {
-	return collectList[PlayerStat](ctx, c, docSeasonStats, q.listVars(), "stats", q.Limit)
+	return collectRows(ctx, c, docSeasonStats, q.listVars(), "stats", q.Limit, q.wants)
 }
 
 // WeeklyStats returns the game rows of one week for every player, sorted by
@@ -349,10 +354,10 @@ func (c *GraphQLClient) WeeklyStats(ctx context.Context, q *StatQuery) ([]Player
 	if q.Week <= 0 {
 		return nil, errWeekRequired
 	}
-	return collectList[PlayerStat](ctx, c, docWeeklyStats, weeklyStatListVars{
+	return collectRows(ctx, c, docWeeklyStats, weeklyStatListVars{
 		statListVars: q.listVars(),
 		Week:         q.Week,
-	}, "stats", q.Limit)
+	}, "stats", q.Limit, q.wants)
 }
 
 // PlayerStats returns one player's season totals, or the rows of a single
@@ -476,8 +481,8 @@ func (c *GraphQLClient) requireToken() error {
 	return nil
 }
 
-// runList executes doc and streams the rows of list field alias to fn,
-// decoding at most rowLimit rows and skipping the rest (every row when rowLimit is not
+// runList executes doc and streams the rows of list field alias to fn until it
+// has taken rowLimit rows, and skips the rest (none when rowLimit is not
 // positive). Every document here asks for one field, so any error in the
 // response fails the call.
 func (c *GraphQLClient) runList(
@@ -486,7 +491,7 @@ func (c *GraphQLClient) runList(
 	vars any,
 	alias string,
 	rowLimit int,
-	fn func(json.RawMessage) error,
+	fn func(json.RawMessage) (bool, error),
 ) error {
 	resp, err := c.post(ctx, doc, vars)
 	if err != nil {
@@ -537,14 +542,31 @@ func collectList[T any](
 	alias string,
 	rowLimit int,
 ) ([]T, error) {
+	return collectRows(ctx, c, doc, vars, alias, rowLimit, func(*T) bool { return true })
+}
+
+// collectRows is collectList for the rows that wants accepts. The others do not
+// count towards rowLimit.
+func collectRows[T any](
+	ctx context.Context,
+	c *GraphQLClient,
+	doc string,
+	vars any,
+	alias string,
+	rowLimit int,
+	wants func(*T) bool,
+) ([]T, error) {
 	out := make([]T, 0, listCapacity(rowLimit))
-	err := c.runList(ctx, doc, vars, alias, rowLimit, func(raw json.RawMessage) error {
+	err := c.runList(ctx, doc, vars, alias, rowLimit, func(raw json.RawMessage) (bool, error) {
 		var row T
 		if err := json.Unmarshal(raw, &row); err != nil {
-			return fmt.Errorf("%w: decode %s row: %w", errGraphQLDecode, alias, err)
+			return false, fmt.Errorf("%w: decode %s row: %w", errGraphQLDecode, alias, err)
+		}
+		if !wants(&row) {
+			return false, nil
 		}
 		out = append(out, row)
-		return nil
+		return true, nil
 	})
 	if err != nil {
 		return nil, err
@@ -609,14 +631,13 @@ func graphqlErrors(gerrs []GraphQLError) error {
 // --- Response decoding ---
 
 // decodeDataField decodes a GraphQL response from r and streams the rows of
-// data[alias] to fn: at most rowLimit rows are decoded and the rest skipped (all
-// rows when rowLimit is not positive). It returns the response's errors list; a
+// data[alias] to fn, see decodeFieldList. It returns the response's errors list; a
 // null data object or a null field simply yields no rows.
 func decodeDataField(
 	r io.Reader,
 	alias string,
 	rowLimit int,
-	fn func(json.RawMessage) error,
+	fn func(json.RawMessage) (bool, error),
 ) ([]GraphQLError, error) {
 	dec := json.NewDecoder(r)
 	tok, err := dec.Token()
@@ -655,7 +676,7 @@ func decodeDataField(
 
 // decodeDataObject decodes the data object: the wanted field is streamed
 // through fn and every other key is skipped.
-func decodeDataObject(dec *json.Decoder, alias string, rowLimit int, fn func(json.RawMessage) error) error {
+func decodeDataObject(dec *json.Decoder, alias string, rowLimit int, fn func(json.RawMessage) (bool, error)) error {
 	tok, err := dec.Token()
 	if err != nil {
 		return fmt.Errorf("%w: %w", errGraphQLDecode, err)
@@ -689,10 +710,10 @@ func decodeDataObject(dec *json.Decoder, alias string, rowLimit int, fn func(jso
 	return nil
 }
 
-// decodeFieldList streams a list field value: the first rowLimit rows go to fn
-// (every row when rowLimit is not positive) and the rest are skipped. A null
-// value yields nothing.
-func decodeFieldList(dec *json.Decoder, rowLimit int, fn func(json.RawMessage) error) error {
+// decodeFieldList streams a list field value to fn, which reports whether it took
+// the row. After rowLimit taken rows the rest are skipped (none when rowLimit is
+// not positive). A null value yields nothing.
+func decodeFieldList(dec *json.Decoder, rowLimit int, fn func(json.RawMessage) (bool, error)) error {
 	tok, err := dec.Token()
 	if err != nil {
 		return fmt.Errorf("%w: %w", errGraphQLDecode, err)
@@ -703,9 +724,9 @@ func decodeFieldList(dec *json.Decoder, rowLimit int, fn func(json.RawMessage) e
 	if d, ok := tok.(json.Delim); !ok || d != '[' {
 		return fmt.Errorf("%w: expected list, got %v", errGraphQLDecode, tok)
 	}
-	decoded := 0
+	taken := 0
 	for dec.More() {
-		if rowLimit > 0 && decoded >= rowLimit {
+		if rowLimit > 0 && taken >= rowLimit {
 			if err := skipValue(dec); err != nil {
 				return err
 			}
@@ -718,10 +739,13 @@ func decodeFieldList(dec *json.Decoder, rowLimit int, fn func(json.RawMessage) e
 		if isJSONNull(raw) { // a row that errored is reported in "errors"
 			continue
 		}
-		if err := fn(raw); err != nil {
+		took, err := fn(raw)
+		if err != nil {
 			return err
 		}
-		decoded++
+		if took {
+			taken++
+		}
 	}
 	if _, err := dec.Token(); err != nil {
 		return fmt.Errorf("%w: %w", errGraphQLDecode, err)
@@ -815,6 +839,12 @@ func (q *StatQuery) seasonType() string {
 
 func (q *StatQuery) orderBy() string {
 	return orDefault(q.OrderBy, "pts_ppr")
+}
+
+// wants reports whether a row of a list query belongs in its result. Sleeper lists
+// the totals of whole teams among the players, where they lead every ranking.
+func (q *StatQuery) wants(row *PlayerStat) bool {
+	return !strings.HasPrefix(row.PlayerID, teamTotalPrefix) || slices.Contains(q.Positions, positionTeam)
 }
 
 // listVars normalizes the list-query variables.
