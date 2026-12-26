@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { REPO_ROOT, runSlug, summarizeRuns, utcStamp } from './run-eval.mjs';
+import { REPO_ROOT, engineCommit, runSlug, summarizeRuns, utcStamp } from './run-eval.mjs';
 
 // REPO_ROOT has to be the repository itself: the git SHA in the artefact name
 // and the repo-root .env are both resolved from it. One '..' too many makes it
@@ -84,4 +87,89 @@ test('run artifacts are named from the alias and a UTC stamp', () => {
   assert.equal(runSlug({ AGENT_GATEWAY_MODEL: 'agent-default' }), 'agent-default');
   assert.equal(runSlug({ AGENT_GATEWAY_MODEL: 'gateway/slow alias' }), 'gateway-slow-alias');
   assert.equal(runSlug({}), 'agent-default');
+});
+
+// What promptfoo would do, without a model: write an artifact to --output.
+const FAKE_NPX = `#!/usr/bin/env node
+const fs = require('node:fs');
+fs.writeFileSync(process.argv[process.argv.indexOf('--output') + 1], JSON.stringify({ results: { results: [] } }));
+`;
+
+// Runs the runner in a repository of its own, so that the results of the real one
+// stay as they are, against an engine that reports the version that versionFor
+// returns for the harness commit. Returns the artifact and what the runner printed.
+async function runEval(t, versionFor) {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'run-eval-'));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  for (const file of ['scripts/run-eval.mjs', 'providers/mcp_agent_provider.mjs']) {
+    fs.cpSync(path.join(REPO_ROOT, 'eval', file), path.join(repo, 'eval', file));
+  }
+  const bin = path.join(repo, 'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'npx'), FAKE_NPX, { mode: 0o755 });
+  // None of the machine's settings: they could sign the commit or bring a real token in.
+  const env = { PATH: `${bin}:${path.dirname(process.execPath)}:${process.env.PATH}`, HOME: repo, GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' }).trim();
+  git('init', '--quiet');
+  git('-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '--quiet', '--allow-empty', '-m', 'harness');
+  const harness = git('rev-parse', 'HEAD');
+  const version = versionFor(harness);
+
+  const engine = http.createServer(async (req, res) => {
+    const { id, method } = JSON.parse(Buffer.concat(await req.toArray()).toString());
+    const result =
+      method === 'initialize'
+        ? { serverInfo: { name: 'fantasy-football-engine', version } }
+        : { tools: [{ name: 'get_nfl_state', inputSchema: { type: 'object' } }] };
+    res.end(JSON.stringify({ jsonrpc: '2.0', id, result }));
+  });
+  await new Promise((resolve) => engine.listen(0, '127.0.0.1', resolve));
+  t.after(() => engine.close());
+
+  const child = spawn(process.execPath, [path.join(repo, 'eval/scripts/run-eval.mjs')], {
+    env: {
+      ...env,
+      MCP_ENDPOINT: `http://127.0.0.1:${engine.address().port}/mcp`,
+      AGENT_GATEWAY_URL: 'http://127.0.0.1:9',
+      AGENT_GATEWAY_MODEL: 'fake',
+    },
+  });
+  let output = '';
+  child.stdout.on('data', (chunk) => (output += chunk));
+  child.stderr.on('data', (chunk) => (output += chunk));
+  const code = await new Promise((resolve) => child.on('close', resolve));
+  assert.equal(code, 0, output);
+  const artifact = JSON.parse(fs.readFileSync(path.join(repo, 'eval/results/latest.json'), 'utf8'));
+  return { harness, output, context: artifact.runContext };
+}
+
+test('an artifact names the engine build next to the harness commit', async (t) => {
+  const deployed = '0123abc'.padEnd(40, '4');
+  const { harness, output, context } = await runEval(t, () => `v1.10.0+${deployed}`);
+  assert.equal(context.engineVersion, `v1.10.0+${deployed}`);
+  assert.equal(context.engineCommit, deployed);
+  assert.ok(harness.startsWith(context.gitSha), `gitSha = ${context.gitSha}, want ${harness}`);
+  // A change in this checkout that is not deployed yet cannot show in the results.
+  assert.match(output, new RegExp(`Warning: the engine was built from 0123abc.*${context.gitSha}`));
+});
+
+test('the runner only warns about another or an unknown engine build', async (t) => {
+  const same = await runEval(t, (harness) => harness);
+  assert.equal(same.context.engineCommit, same.harness);
+  assert.doesNotMatch(same.output, /Warning/);
+
+  const local = await runEval(t, () => 'dev');
+  assert.equal(local.context.engineVersion, 'dev');
+  assert.equal(local.context.engineCommit, null);
+  assert.match(local.output, /Warning: the engine reports version "dev", which names no commit/);
+});
+
+test('engineCommit reads the commit at the end of a version', () => {
+  const commit = '0123abc'.padEnd(40, '4');
+  assert.equal(engineCommit(`v1.10.0+${commit}`), commit);
+  assert.equal(engineCommit(commit), commit);
+  // 1.0.0 is what every engine reported before it knew its build.
+  for (const version of ['dev', '1.0.0', 'v1.10.0', 'v1.10.0-rc1+build7', '', undefined]) {
+    assert.equal(engineCommit(version), null, String(version));
+  }
 });

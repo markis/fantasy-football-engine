@@ -10,11 +10,16 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 COPY . .
 
+# The release and commit that the engine reports as its version. Without them, as in
+# a local build, it reports "dev".
+ARG VERSION
+ARG COMMIT
+
 RUN --mount=type=cache,target=/go/pkg/mod \
   --mount=type=cache,target=/root/.cache/go-build \
   CGO_ENABLED=0 go build \
   -trimpath \
-  -ldflags="-s -w" \
+  -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" \
   -o /out/ff-engine \
   ./cmd/fantasy-football-engine
 

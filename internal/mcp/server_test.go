@@ -72,8 +72,25 @@ func TestHandleMCPInitialize(t *testing.T) {
 		t.Fatalf("initialize result wrong: %v", resp)
 	}
 	info, _ := result["serverInfo"].(map[string]any)
-	if info["name"] != "fantasy-football-engine" {
+	if info["name"] != "fantasy-football-engine" || info["version"] != "dev" {
 		t.Fatalf("serverInfo wrong: %v", info)
+	}
+}
+
+// Without the arguments of the image build, a build must not look like a release.
+func TestInitializeNamesTheBuild(t *testing.T) {
+	s := newTestServer(t)
+	for _, tt := range []struct{ release, commit, want string }{
+		{"", "", "dev"},
+		{"v1.10.0", "0123abc", "v1.10.0+0123abc"},
+		{"", "0123abc", "0123abc"},
+		{"v1.10.0", "", "v1.10.0"},
+	} {
+		s.SetVersion(tt.release, tt.commit)
+		result, _ := postMCP(t, s, `{"jsonrpc":"2.0","id":1,"method":"initialize"}`)["result"].(map[string]any)
+		if info, _ := result["serverInfo"].(map[string]any); info["version"] != tt.want {
+			t.Errorf("release %q, commit %q: version = %v, want %s", tt.release, tt.commit, info["version"], tt.want)
+		}
 	}
 }
 

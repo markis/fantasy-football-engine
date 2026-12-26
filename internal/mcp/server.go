@@ -27,6 +27,7 @@ type Server struct {
 	addr           string
 	tools          map[string]Tool
 	mu             sync.RWMutex
+	version        string
 	defaultUserID  string
 	checker        *health.Checker
 	authToken      string
@@ -77,6 +78,14 @@ func New(addr string, queryService *query.Service) *Server {
 func (s *Server) SetDefaultUserID(userID string) {
 	s.defaultUserID = userID
 	s.registerTeamTools()
+}
+
+// SetVersion sets the release and the commit that the running build came from.
+// Clients see them as the server's version: "v1.10.0+0123abc", only one of them if
+// the other is empty, or "dev" without both. It must be called before the server
+// starts.
+func (s *Server) SetVersion(release, commit string) {
+	s.version = strings.Trim(release+"+"+commit, "+")
 }
 
 // SetHealthChecker sets the readiness checker exposed at GET /readyz. When

@@ -191,11 +191,12 @@ class StreamableHttpMcpClient {
     if (this.toolsCache) {
       return this.toolsCache;
     }
-    await this.rpc('initialize', {
+    const init = await this.rpc('initialize', {
       protocolVersion: '2025-03-26',
       capabilities: {},
       clientInfo: { name: 'promptfoo-ff-eval', version: '1.0.0' },
     });
+    this.engineVersion = init?.serverInfo?.version;
     const excluded = new Set(excludeTools);
     const listRes = await this.rpc('tools/list', {});
     const rawTools = Array.isArray(listRes?.tools) ? listRes.tools : [];
@@ -356,6 +357,7 @@ export default class McpAgentProvider {
             turns: turn + 1,
             answeredModel,
             mcpEndpoint: this.mcpClient.endpoint,
+            engineVersion: this.mcpClient.engineVersion,
             repeatedCalls,
           },
         };
@@ -557,6 +559,7 @@ export default class McpAgentProvider {
             turns: turn + 1,
             answeredModel: data?.modelVersion || this.modelName,
             mcpEndpoint: this.mcpClient.endpoint,
+            engineVersion: this.mcpClient.engineVersion,
             repeatedCalls,
           },
         };

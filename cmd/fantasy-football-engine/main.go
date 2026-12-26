@@ -30,6 +30,10 @@ import (
 	"ff-engine/internal/util"
 )
 
+// The release and the commit of this build. The image build sets them, see the
+// Containerfile.
+var version, commit string
+
 // evergreenPatterns extracts the evergreen URL-substring blocklist from config.
 func evergreenPatterns(es []config.EvergreenPattern) []string {
 	out := make([]string, 0, len(es))
@@ -170,6 +174,7 @@ func run(args []string) int {
 
 	// Initialize MCP server
 	mcpServer := mcp.New(cfg.Server.MCPAddr, queryService)
+	mcpServer.SetVersion(version, commit)
 	mcpServer.SetDefaultUserID(cfg.Sleeper.UserID)
 	mcpServer.SetHealthChecker(healthChecker)
 	mcpServer.SetAuthToken(cfg.Server.MCPAuthToken)
