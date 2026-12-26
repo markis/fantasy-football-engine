@@ -721,6 +721,122 @@ test('formatOutputForJudge keeps nested league records when a tool repeats', () 
   assert.match(formatted, /Backyard Brawl/);
 });
 
+// A 12-team league as get_league_rosters returns it with include_players: ids per
+// slot, names in player_details. Team 11's reserve players come after the twentieth
+// entry, where the cap on nested records would cut them off.
+function leagueRosters() {
+  const reserve = [
+    ['11638', 'Ricky Pearsall', 'WR'],
+    ['12484', 'Jayden Higgins', 'WR'],
+    ['6904', 'Jalen Hurts', 'QB'],
+    ['9226', "De'Von Achane", 'RB'],
+  ];
+  return Array.from({ length: 12 }, (_, team) => {
+    const details = Array.from({ length: 31 }, (_, i) => ({
+      player_id: String(4000 + team * 100 + i),
+      full_name: `Player Number${team}x${i}`,
+      position: 'WR',
+      team: 'SF',
+      age: 25,
+      trade_value: 3000,
+    }));
+    if (team === 10) {
+      reserve.forEach(([player_id, full_name, position], i) => {
+        details[20 + i] = { player_id, full_name, position, team: 'SF', age: 25, trade_value: 5000 };
+      });
+    }
+    const players = details.map((player) => player.player_id);
+    return {
+      roster_id: team + 1,
+      owner_id: `5000000000000000${String(team + 1).padStart(2, '0')}`,
+      players,
+      starters: ['0', ...players.slice(1, 10)],
+      reserve: players.slice(20, 24),
+      taxi: players.slice(26, 31),
+      settings: { wins: team, losses: 13 - team, ties: 0, fpts: 1500, waiver_position: 1, waiver_budget_used: 40 },
+      player_details: details,
+    };
+  });
+}
+
+function judgeEvidence(calls, perCall, total) {
+  const names = ['PF_JUDGE_MAX_PER_CALL_CHARS', 'PF_JUDGE_MAX_TOTAL_CHARS'];
+  const before = names.map((name) => process.env[name]);
+  [process.env[names[0]], process.env[names[1]]] = [String(perCall), String(total)];
+  try {
+    return formatOutputForJudge('Answer.', { metadata: { toolCalls: [calls].flat() } }).split('=== ASSISTANT FINAL ANSWER')[0];
+  } finally {
+    names.forEach((name, i) => {
+      if (before[i] === undefined) delete process.env[name];
+      else process.env[name] = before[i];
+    });
+  }
+}
+
+test('formatOutputForJudge names the players in each slot of a compacted roster', () => {
+  const call = { name: 'get_league_rosters', input: { include_players: true }, output: JSON.stringify(leagueRosters()) };
+  const evidence = judgeEvidence(call, 6000, 40000);
+  assert.match(evidence, /\[compacted\]/);
+  assert.doesNotMatch(evidence, /truncated/);
+  // The question names the user by id, so the judge needs the owner to find the team.
+  const [, team] = evidence.split('"owner_id":"500000000000000011"');
+  const slot = (name) => JSON.parse(team.match(new RegExp(`"${name}":(\\[[^\\]]*\\])`))[1]);
+  assert.deepEqual(slot('reserve'), [
+    'Ricky Pearsall (WR)',
+    'Jayden Higgins (WR)',
+    'Jalen Hurts (QB)',
+    "De'Von Achane (RB)",
+  ]);
+  assert.deepEqual(slot('starters').slice(0, 2), ['empty slot', 'Player Number10x1 (WR)']);
+  assert.equal(slot('starters').length, 10);
+  assert.equal(slot('taxi').length, 5);
+  // Player 0 is benched (his starting slot is empty), and so are 10-19, 24 and 25.
+  assert.equal(slot('bench').length, 13);
+  assert.ok(slot('bench').includes('Player Number10x24 (WR)'));
+});
+
+test('formatOutputForJudge leaves out bench names before it cuts off a team', () => {
+  const call = { name: 'get_league_rosters', input: { include_players: true }, output: JSON.stringify(leagueRosters()) };
+  const evidence = judgeEvidence(call, 1500, 18000);
+  assert.doesNotMatch(evidence, /truncated/);
+  assert.equal(evidence.match(/"wins":\d+/g).length, 12);
+  assert.match(evidence, /"reserve":\["Ricky Pearsall \(WR\)"/);
+  assert.match(evidence, /"bench":"13 players, names left out"/);
+});
+
+test('formatOutputForJudge keeps every team when the calls share the total budget', () => {
+  // Together the calls are over the total, and none is over its own budget.
+  const others = ['get_player_news', 'get_league_users', 'sleeper_scores', 'get_league_matchups'].map((name) => ({
+    name,
+    input: {},
+    output: JSON.stringify(Array.from({ length: 9 }, (_, i) => ({ text: `${name} ${i} ${'x'.repeat(970)}` }))),
+  }));
+  const rosters = { name: 'get_league_rosters', input: { include_players: true }, output: JSON.stringify(leagueRosters()) };
+  const evidence = judgeEvidence([rosters, ...others], 6000, 40000);
+  const [step] = evidence.split('[Step 2]');
+  assert.doesNotMatch(step, /truncated/);
+  assert.equal(step.match(/"owner_id":/g).length, 12);
+  assert.match(step, /"reserve":\["Ricky Pearsall \(WR\)"/);
+  assert.match(step, /"bench":"13 players, names left out"/);
+  // The other calls get what the rosters leave.
+  assert.ok(evidence.length > 39900, `${evidence.length} of 40000 characters used`);
+});
+
+test('formatOutputForJudge does not derive a bench from a matchup', () => {
+  // A matchup has starters and players but no reserve, so the rest is not all bench.
+  const matchups = Array.from({ length: 12 }, (_, i) => ({
+    roster_id: i + 1,
+    matchup_id: 1,
+    points: 101.5,
+    starters: ['4034'],
+    players: ['4034', '6904'],
+    players_points: Object.fromEntries(Array.from({ length: 200 }, (_, id) => [id, 1])),
+  }));
+  const evidence = judgeEvidence({ name: 'get_league_matchups', input: {}, output: JSON.stringify(matchups) }, 1500, 18000);
+  assert.match(evidence, /\[compacted\]/);
+  assert.doesNotMatch(evidence, /bench/);
+});
+
 test('extractVerdictFromMessage falls back to reasoning when content is empty or elided', () => {
   const verdict = '{"reason": "matches the tool payload", "pass": true, "score": 1}';
 

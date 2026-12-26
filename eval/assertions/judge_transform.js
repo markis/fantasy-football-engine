@@ -8,8 +8,9 @@
 // `message.reasoning`). So evidence is compacted and hard-capped:
 //   - a call that is repeated (>= 3 calls) or too big for its budget is
 //     compacted to identity fields, headline numbers, a compacted `stats`
-//     block, and the records of nested `leagues`/`owners`/trade assets before
-//     truncation (numbers matter: rubrics ground on PPR points / wins / losses)
+//     block, the names in each slot of a fantasy roster, and the records of nested
+//     `leagues`/`owners`/trade assets before truncation (numbers matter: rubrics
+//     ground on PPR points / wins / losses)
 //   - each call is truncated to PF_JUDGE_MAX_PER_CALL_CHARS (default 1500), or five
 //     times that if it returned a list: one bulk call stands in for many single ones
 //   - all evidence together is capped at PF_JUDGE_MAX_TOTAL_CHARS (default 18000; the
@@ -30,6 +31,7 @@ const KEY_FIELDS = [
   'player_name',
   'name',
   'username',
+  'owner_id',
   'position',
   'team',
   'injury_status',
@@ -87,6 +89,9 @@ const NESTED_RECORD_FIELDS = [
 // Nested objects whose numbers carry grounded facts: a roster's settings hold
 // its wins/losses and waiver position.
 const NESTED_OBJECT_FIELDS = ['settings', 'standings'];
+// The slots of a fantasy roster, in the order in which their names make way when
+// an output is over its budget.
+const SLOT_FIELDS = ['bench', 'starters', 'taxi', 'reserve'];
 
 function envNumber(name, fallback) {
   const raw = typeof process !== 'undefined' ? process.env?.[name] : undefined;
@@ -109,10 +114,36 @@ function truncate(text, maxChars) {
   return `${text.slice(0, keep)}\n${marker}`;
 }
 
+// Lists the players in each slot of a Sleeper roster by name. Sleeper gives ids
+// for the starters, taxi and reserve; the bench is everybody else. A slot whose
+// names are left out keeps its count, so that the judge does not take a player
+// it cannot see for an invented one.
+function rosterSlots(item, namedSlots) {
+  if (!Array.isArray(item.players) || !('reserve' in item)) {
+    return {};
+  }
+  const names = new Map([['0', 'empty slot']]);
+  for (const { player_id: id, full_name: name, position } of item.player_details ?? []) {
+    if (name) {
+      names.set(id, position ? `${name} (${position})` : name);
+    }
+  }
+  const { starters, taxi, reserve, players } = item;
+  const placed = new Set([starters, taxi, reserve].flatMap((ids) => ids ?? []));
+  const slots = { starters, taxi, reserve, bench: players.filter((id) => !placed.has(id)) };
+  return Object.fromEntries(
+    SLOT_FIELDS.map((slot) => {
+      const ids = slots[slot] ?? [];
+      const named = ids.length === 0 || namedSlots.includes(slot);
+      return [slot, named ? ids.map((id) => names.get(id) ?? id) : `${ids.length} players, names left out`];
+    }),
+  );
+}
+
 // Keeps the facts a grader actually needs from a record: identity fields, the
-// headline stat numbers, and a compacted `stats` block. Drops the bulk (full
-// stat lines, embedded projections, raw payloads).
-function pickKeyFields(item) {
+// headline stat numbers, a compacted `stats` block and the slots of a roster.
+// Drops the bulk (full stat lines, embedded projections, raw payloads).
+function pickKeyFields(item, namedSlots = SLOT_FIELDS) {
   if (item === null || typeof item !== 'object' || Array.isArray(item)) {
     return typeof item === 'string' ? item.slice(0, 120) : item;
   }
@@ -149,7 +180,7 @@ function pickKeyFields(item) {
   for (const field of NESTED_RECORD_FIELDS) {
     const value = item[field];
     if (Array.isArray(value) && value.length > 0) {
-      picked[field] = value.slice(0, MAX_NESTED_RECORDS).map((entry) => pickKeyFields(entry));
+      picked[field] = value.slice(0, MAX_NESTED_RECORDS).map((entry) => pickKeyFields(entry, namedSlots));
     }
   }
   for (const field of NESTED_OBJECT_FIELDS) {
@@ -161,6 +192,7 @@ function pickKeyFields(item) {
       }
     }
   }
+  Object.assign(picked, rosterSlots(item, namedSlots));
   if (Object.keys(picked).length === 0) {
     for (const [key, value] of Object.entries(item)) {
       if (Object.keys(picked).length >= 4) {
@@ -188,24 +220,31 @@ function pickStatNumbers(stats, limit) {
   return picked;
 }
 
-function compactJsonOutput(text) {
+// Compacts a JSON output to its key fields. Truncation cuts off the last records,
+// so while the output is over maxChars the names of one more roster slot go first.
+function compactJsonOutput(text, maxChars) {
   const trimmed = text.trim();
   if (!trimmed.startsWith('[') && !trimmed.startsWith('{')) {
     return text;
   }
+  let parsed;
   try {
-    const parsed = JSON.parse(trimmed);
-    if (Array.isArray(parsed)) {
-      return JSON.stringify(parsed.map((item) => pickKeyFields(item)));
-    }
-    if (parsed && typeof parsed === 'object') {
-      const picked = pickKeyFields(parsed);
-      return JSON.stringify(picked);
-    }
+    parsed = JSON.parse(trimmed);
   } catch {
     // Not JSON — fall back to the raw text and let truncation handle it.
+    return text;
   }
-  return text;
+  let compacted;
+  for (let left = 0; left <= SLOT_FIELDS.length; left += 1) {
+    const namedSlots = SLOT_FIELDS.slice(left);
+    compacted = JSON.stringify(
+      Array.isArray(parsed) ? parsed.map((item) => pickKeyFields(item, namedSlots)) : pickKeyFields(parsed, namedSlots),
+    );
+    if (compacted.length <= maxChars) {
+      break;
+    }
+  }
+  return compacted;
 }
 
 // Drops the indentation of a JSON output, which costs budget and tells the judge
@@ -244,10 +283,13 @@ function buildStep(call, index, maxPerCall, repeated) {
   // past the cut (a roster's wins/losses, a manager's record) still reach the
   // judge instead of being silently dropped.
   const compacted = repeated || text.length > perCall;
-  const body = compacted ? compactJsonOutput(text) : text;
+  // fit makes room by leaving out names of roster slots. It does not cut anything
+  // off, unless the output is over the budget of the call.
+  const fit = (maxChars) => truncate(compacted ? compactJsonOutput(text, maxChars) : text, perCall);
   return {
     header: `[Step ${index + 1}] ${name}(${argsJson}) [${status}]${compacted ? ' [compacted]' : ''}`,
-    body: truncate(body, perCall),
+    body: fit(perCall),
+    fit,
   };
 }
 
@@ -295,14 +337,13 @@ function formatOutputForJudge(rawOutput, rawContext) {
     'PF_JUDGE_MAX_TOTAL_CHARS',
     Math.max(DEFAULT_MAX_TOTAL_CHARS, headerTotal + steps.length * MIN_AVERAGE_CHARS_PER_CALL),
   );
-  const shares = shareBudget(
-    steps.map((step) => step.body.length),
-    maxTotal - headerTotal,
-  );
-  const blocks = steps.map((step, index) => {
-    const body = truncate(step.body, shares[index]);
-    return `${step.header}\n${body}`;
-  });
+  const share = (bodies) => shareBudget(bodies.map((body) => body.length), maxTotal - headerTotal);
+  // Truncation would cut off the last teams of a roster, so each step fits its share
+  // first where it can. The second round gives the others what that leaves.
+  const firstShares = share(steps.map((step) => step.body));
+  const bodies = steps.map((step, index) => (step.body.length > firstShares[index] ? step.fit(firstShares[index]) : step.body));
+  const shares = share(bodies);
+  const blocks = steps.map((step, index) => `${step.header}\n${truncate(bodies[index], shares[index])}`);
 
   return [
     ...questionBlock,
