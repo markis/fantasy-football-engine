@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgproto3"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"ff-engine/internal/db"
@@ -107,7 +108,13 @@ func serveDispatchDB(conn net.Conn, log *dispatchLog) {
 			return
 		}
 		log.add(statement.String)
-		backend.Send(&pgproto3.RowDescription{})
+		// A count always returns a row; every other statement finds nothing.
+		if strings.Contains(statement.String, "SELECT count(*)") {
+			backend.Send(&pgproto3.RowDescription{Fields: []pgproto3.FieldDescription{{DataTypeOID: pgtype.Int8OID}}})
+			backend.Send(&pgproto3.DataRow{Values: [][]byte{[]byte("0")}})
+		} else {
+			backend.Send(&pgproto3.RowDescription{})
+		}
 		backend.Send(&pgproto3.CommandComplete{CommandTag: []byte("SELECT 0")})
 		backend.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
 	}
@@ -146,7 +153,7 @@ func TestSleeperRESTToolsRequestTheirResource(t *testing.T) {
 		{"get_league_traded_picks", `{"league_id":"77"}`, "/league/77/traded_picks", `[{"season":"2027"}]`, `2027`},
 		{
 			"get_trending_players", `{"trend_type":"drop","limit":9}`,
-			"/players/nfl/trending/drop?lookback_hours=24&limit=9", `[{"player_id":"4046"}]`, `"4046"`,
+			"/players/nfl/trending/drop?lookback_hours=24&limit=200", `[{"player_id":"4046"}]`, `"4046"`,
 		},
 		{"get_nfl_state", `{}`, "/state/nfl", `{"week":13,"season":"2026"}`, `13`},
 	} {

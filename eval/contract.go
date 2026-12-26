@@ -957,6 +957,23 @@ func toMapSlice(items []any) []map[string]any {
 	return out
 }
 
+// parseListOutput reads a list tool's output: a bare array, or the envelope with
+// items that the paginated list tools (get_free_agents, get_rankings,
+// get_trending_players) return.
+func parseListOutput(raw string, dst *[]map[string]any) error {
+	if err := json.Unmarshal([]byte(raw), dst); err == nil {
+		return nil
+	}
+	var envelope struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(raw), &envelope); err != nil {
+		return err
+	}
+	*dst = envelope.Items
+	return nil
+}
+
 func (r *contractRunner) runTrendingEnrichmentCheck(ctx context.Context) {
 	m, err := r.callAndRecord(ctx, toolGetTrendingPlayers, "enrichment", map[string]any{
 		"trend_type": "add",
@@ -968,7 +985,7 @@ func (r *contractRunner) runTrendingEnrichmentCheck(ctx context.Context) {
 		return
 	}
 	var rows []map[string]any
-	if unmarshalErr := json.Unmarshal([]byte(m.Output), &rows); unmarshalErr != nil || len(rows) == 0 {
+	if unmarshalErr := parseListOutput(m.Output, &rows); unmarshalErr != nil || len(rows) == 0 {
 		r.checks = append(r.checks, CheckResult{
 			ID: checkIDTrendingEnriched, Category: categoryRegression,
 			Name: checkNameTrendingEnrich, Status: StatusFail,

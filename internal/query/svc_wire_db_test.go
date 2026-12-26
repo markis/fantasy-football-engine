@@ -4,12 +4,14 @@ import (
 	"context"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgproto3"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"ff-engine/internal/db"
@@ -84,6 +86,11 @@ func newSvcWireDB(t *testing.T, reply func(svcWireStmt) svcWireReply) *svcWireDB
 	t.Cleanup(pool.Close)
 	w.pool = &db.Pool{Pool: pool}
 	return w
+}
+
+// svcWireCount answers a SELECT count(*) with n.
+func svcWireCount(n int) svcWireReply {
+	return svcWireReply{types: []uint32{pgtype.Int8OID}, rows: [][]string{{strconv.Itoa(n)}}}
 }
 
 // statements returns the received statements that contain fragment, in order.

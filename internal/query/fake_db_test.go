@@ -116,7 +116,13 @@ func newStubServer(t *testing.T, body string) string {
 // newFakeService returns a service on a fake database, embedder and Sleeper API.
 func newFakeService(t *testing.T, reply func(sql string) fakeResult) *Service {
 	t.Helper()
-	return New(newFakePool(t, reply),
+	return New(newFakePool(t, func(sql string) fakeResult {
+		// A count always has a row, even when nothing matches.
+		if strings.Contains(sql, "SELECT count(*)") {
+			return fakeResult{types: []uint32{pgtype.Int8OID}, rows: [][]string{{"0"}}}
+		}
+		return reply(sql)
+	}),
 		embed.New(newStubServer(t, `{"data":[{"embedding":[0.1,0.2]}]}`), "test"),
 		sleeper.New(newStubServer(t, `[{"roster_id":1,"owner_id":"me","players":["4046"]}]`)))
 }
@@ -130,11 +136,60 @@ func listQueries(ctx context.Context, svc *Service, limit int) map[string]func()
 		"SearchFacts":          func() (any, error) { return svc.SearchFacts(ctx, "q", limit, nil, nil) },
 		"GetRecentNews":        func() (any, error) { return svc.GetRecentNews(ctx, limit, false) },
 		"SearchPlayers":        func() (any, error) { return svc.SearchPlayers(ctx, "allen", nil, limit) },
-		"GetRankings":          func() (any, error) { return svc.GetRankings(ctx, nil, limit, srcDynastyDaddy, 14, false) },
-		"GetFreeAgents":        func() (any, error) { return svc.GetFreeAgents(ctx, "1", nil, limit, new(false)) },
 		"PlayerTradeValue":     func() (any, error) { return svc.PlayerTradeValue(ctx, "4046", limit) },
 		"fetchManagerLeagues":  func() (any, error) { return svc.fetchManagerLeagues(ctx, "1") },
 		"fetchMostHeldPlayers": func() (any, error) { return svc.fetchMostHeldPlayers(ctx, "1") },
+	}
+}
+
+// pageQueries are the calls that return one page of a list in an envelope.
+func pageQueries(ctx context.Context, svc *Service, limit int) map[string]func() (any, error) {
+	return map[string]func() (any, error){
+		"GetRankings":   func() (any, error) { return svc.GetRankings(ctx, nil, limit, 0, srcDynastyDaddy, 14, false) },
+		"GetFreeAgents": func() (any, error) { return svc.GetFreeAgents(ctx, "1", nil, limit, 0, new(false)) },
+	}
+}
+
+// A page of a list reports the same limit cap as a plain list.
+func TestPageQueriesCapTheLimit(t *testing.T) {
+	statements := make(chan string, 10)
+	svc := newFakeService(t, func(sql string) fakeResult {
+		statements <- strings.Join(strings.Fields(sql), " ")
+		return fakeResult{}
+	})
+	for name, call := range pageQueries(t.Context(), svc, 1_000_000) {
+		t.Run(name, func(t *testing.T) {
+			if _, err := call(); err != nil {
+				t.Fatal(err)
+			}
+			for len(statements) > 0 {
+				sql := <-statements
+				if strings.Contains(sql, "SELECT count(*)") {
+					continue
+				}
+				if !strings.Contains(sql, "LIMIT '500' OFFSET '0'") {
+					t.Errorf("the page is not capped at 500: %s", sql)
+				}
+			}
+		})
+	}
+}
+
+// A page without matches reports an empty items list, not null.
+func TestPageQueriesWithoutRowsReturnEmptyItems(t *testing.T) {
+	svc := newFakeService(t, func(string) fakeResult { return fakeResult{} })
+	for name, call := range pageQueries(t.Context(), svc, 5) {
+		t.Run(name, func(t *testing.T) {
+			got, err := call()
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(got)
+			want := `{"has_more":false,"items":[],"limit":5,"offset":0,"sort":"trade_value desc","total":0}`
+			if err != nil || string(raw) != want {
+				t.Errorf("got %s (%v), want %s", raw, err, want)
+			}
+		})
 	}
 }
 

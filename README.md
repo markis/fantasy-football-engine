@@ -70,9 +70,9 @@ The tools that list rows from the database return at most 500 of them.
 - `search_players` — by name, with an optional position filter
 - `get_player` — full player profile
 - `get_players` — the same profiles for up to 100 IDs in one call
-- `get_rankings` — dynasty trade values (1QB / SF)
-- `get_trending_players` — Sleeper trending (add/drop)
-- `get_free_agents` — best ranked available players in a league
+- `get_rankings` — dynasty trade values (1QB / SF), one page at a time with `total`/`offset`/`next_offset`
+- `get_trending_players` — Sleeper trending (add/drop), same page envelope
+- `get_free_agents` — best ranked available players in a league, sorted by trade value, same page envelope
 
 ### Leagues
 

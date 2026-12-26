@@ -151,8 +151,8 @@ func TestSleeperRESTToolArguments(t *testing.T) {
 		{tool: "get_league_transactions", args: `{"league_id":"1","week":6}`, want: []string{"GET /league/1/transactions/6"}},
 		{tool: "get_league_drafts", args: `{"league_id":"1"}`, want: []string{"GET /league/1/drafts"}},
 		{tool: "get_league_traded_picks", args: `{"league_id":"1"}`, want: []string{"GET /league/1/traded_picks"}},
-		{tool: "get_trending_players", args: `{"trend_type":"drop","limit":3}`, want: []string{"/trending/drop?", "limit=3"}},
-		{tool: "get_trending_players", args: `{}`, want: []string{"/trending/add?", "limit=25"}},
+		{tool: "get_trending_players", args: `{"trend_type":"drop","limit":3}`, want: []string{"/trending/drop?", "limit=200"}},
+		{tool: "get_trending_players", args: `{}`, want: []string{"/trending/add?", "limit=200"}},
 	}
 	object := []toolCallCase{
 		{tool: "get_user_info", args: `{"username_or_user_id":"bob"}`, want: []string{"GET /user/bob"}},

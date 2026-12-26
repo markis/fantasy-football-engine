@@ -624,8 +624,23 @@ func buildPlayerProfile(
 	return item
 }
 
+// buildRankingsCountQuery constructs the count for GetRankings, with the same
+// filters as buildRankingsQuery so the total matches the pages.
+func buildRankingsCountQuery(position *string, source string, market int) (string, []any) {
+	sql := `
+		SELECT count(*)
+		FROM player p JOIN player_ranking r ON r.player_id = p.id
+		WHERE r.source = $1 AND r.market = $2`
+	params := []any{source, market}
+	if position != nil && *position != "" {
+		params = append(params, *position)
+		sql += fmt.Sprintf(" AND p.position = $%d", len(params))
+	}
+	return sql, params
+}
+
 // buildRankingsQuery constructs the SQL and bound parameters for GetRankings.
-func buildRankingsQuery(position *string, limit int, source string, market int, superflex bool) (string, []any) {
+func buildRankingsQuery(position *string, limit, offset int, source string, market int, superflex bool) (string, []any) {
 	limit = rowLimit(limit, 15)
 	if source == "" {
 		source = srcFantasyCalc
@@ -646,8 +661,21 @@ func buildRankingsQuery(position *string, limit int, source string, market int, 
 		sql += fmt.Sprintf(" AND p.position = $%d", len(params))
 	}
 	params = append(params, limit)
-	sql += fmt.Sprintf(" ORDER BY %s LIMIT $%d", orderBy, len(params))
+	sql += fmt.Sprintf(" ORDER BY %s, p.sleeper_player_id LIMIT $%d", orderBy, len(params))
+	params = append(params, pageOffset(offset))
+	sql += fmt.Sprintf(" OFFSET $%d", len(params))
 	return sql, params
+}
+
+// rankingsSortLabel says how GetRankings orders its rows.
+func rankingsSortLabel(source string, position *string) string {
+	if source == srcFantasyPros {
+		if position != nil && *position != "" {
+			return "position_rank asc"
+		}
+		return "overall_rank asc"
+	}
+	return "trade_value desc"
 }
 
 func rankingsOrderBy(source string, position *string, valueCol, overallCol, posRankCol string) string {
@@ -660,17 +688,29 @@ func rankingsOrderBy(source string, position *string, valueCol, overallCol, posR
 	return valueCol + " DESC NULLS LAST"
 }
 
-// GetRankings returns dynasty trade values.
+// GetRankings returns one page of dynasty trade values. The envelope reports the
+// total for the filters, so a caller can tell a full list from a first page.
 func (s *Service) GetRankings(
 	ctx context.Context,
 	position *string,
-	limit int,
+	limit, offset int,
 	source string,
 	market int,
 	superflex bool,
-) ([]map[string]any, error) {
-	sql, params := buildRankingsQuery(position, limit, source, market, superflex)
+) (map[string]any, error) {
+	limit = rowLimit(limit, 15)
+	offset = pageOffset(offset)
+	if source == "" {
+		source = srcFantasyCalc
+	}
 
+	countSQL, countParams := buildRankingsCountQuery(position, source, market)
+	var total int
+	if err := s.pool.QueryRow(ctx, countSQL, countParams...).Scan(&total); err != nil {
+		return nil, fmt.Errorf("count rankings: %w", err)
+	}
+
+	sql, params := buildRankingsQuery(position, limit, offset, source, market, superflex)
 	rows, err := s.pool.Query(ctx, sql, params...)
 	if err != nil {
 		return nil, fmt.Errorf("query rankings: %w", err)
@@ -705,7 +745,7 @@ func (s *Service) GetRankings(
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read rankings: %w", err)
 	}
-	return result, nil
+	return page(result, total, offset, limit, rankingsSortLabel(source, position)), nil
 }
 
 // GetNFLState returns the current NFL state.
@@ -753,15 +793,27 @@ func (s *Service) GetStudyMaterial(ctx context.Context, hours int) (map[string]a
 	}, nil
 }
 
-// GetTrendingPlayers returns trending players from Sleeper.
-func (s *Service) GetTrendingPlayers(ctx context.Context, trendType string, limit int) ([]sleeper.TrendingPlayer, error) {
-	if limit <= 0 {
-		limit = 25
-	}
+// trendingFetchLimit is how many trending players one Sleeper request asks for,
+// so that the envelope can report a total and pages can be served locally.
+const trendingFetchLimit = 200
+
+// GetTrendingPlayers returns one page of trending players from Sleeper. The
+// envelope reports how many the window holds, so a caller never has to guess a
+// limit.
+func (s *Service) GetTrendingPlayers(ctx context.Context, trendType string, limit, offset int) (map[string]any, error) {
+	limit = min(rowLimit(limit, 25), trendingFetchLimit)
+	offset = min(pageOffset(offset), trendingFetchLimit)
 	if trendType == "" {
 		trendType = "add"
 	}
-	return s.sleeper.GetTrendingPlayers(ctx, trendType, 24, limit)
+	all, err := s.sleeper.GetTrendingPlayers(ctx, trendType, 24, trendingFetchLimit)
+	if err != nil {
+		return nil, err
+	}
+	total := len(all)
+	start := min(offset, total)
+	end := min(start+limit, total)
+	return page(all[start:end], total, offset, limit, "trending count desc"), nil
 }
 
 // collectOwnedPlayerIDs returns the deduplicated set of Sleeper player IDs
@@ -790,10 +842,29 @@ func collectOwnedPlayerIDs(rosters []sleeper.Roster) []string {
 	return owned
 }
 
+// buildFreeAgentsCountQuery counts the free agents that buildFreeAgentsQuery
+// pages through, with the same filters.
+func buildFreeAgentsCountQuery(ownedIDs []string, position *string) (string, []any) {
+	sql := `
+		SELECT count(*)
+		FROM player p JOIN player_ranking r ON r.player_id = p.id
+		WHERE r.source = 'Dynasty Daddy' AND r.market = 14`
+	params := []any{}
+	if position != nil && *position != "" {
+		params = append(params, *position)
+		sql += fmt.Sprintf(" AND p.position = $%d", len(params))
+	}
+	if len(ownedIDs) > 0 {
+		params = append(params, ownedIDs)
+		sql += fmt.Sprintf(" AND NOT (p.sleeper_player_id = ANY($%d))", len(params))
+	}
+	return sql, params
+}
+
 // buildFreeAgentsQuery constructs the SQL and bound parameters for GetFreeAgents,
 // filtering owned players in SQL before applying LIMIT so deep dynasty leagues
 // return unowned players instead of being truncated.
-func buildFreeAgentsQuery(ownedIDs []string, position *string, limit int, superflex bool) (string, []any) {
+func buildFreeAgentsQuery(ownedIDs []string, position *string, limit, offset int, superflex bool) (string, []any) {
 	limit = rowLimit(limit, 15)
 	valueCol := tradeValueColumn(srcDynastyDaddy, superflex)
 
@@ -813,8 +884,18 @@ func buildFreeAgentsQuery(ownedIDs []string, position *string, limit int, superf
 		sql += fmt.Sprintf(" AND NOT (p.sleeper_player_id = ANY($%d))", len(params))
 	}
 	params = append(params, limit)
-	sql += fmt.Sprintf(" ORDER BY %s DESC NULLS LAST LIMIT $%d", valueCol, len(params))
+	sql += fmt.Sprintf(" ORDER BY %s DESC NULLS LAST, p.sleeper_player_id LIMIT $%d", valueCol, len(params))
+	params = append(params, pageOffset(offset))
+	sql += fmt.Sprintf(" OFFSET $%d", len(params))
 	return sql, params
+}
+
+// freeAgentsSortLabel says how GetFreeAgents orders its rows.
+func freeAgentsSortLabel(superflex bool) string {
+	if superflex {
+		return "sf_trade_value desc"
+	}
+	return "trade_value desc"
 }
 
 // leagueSuperflex reports whether a league can start two quarterbacks, which
@@ -858,15 +939,16 @@ func configuredQbs(lf *models.LeagueFormat) int {
 	return 0
 }
 
-// GetFreeAgents returns top ranked free agents in a league. A nil superflex is
-// looked up, see leagueSuperflex.
+// GetFreeAgents returns one page of the top ranked free agents in a league. The
+// envelope reports the total available, so a caller can enumerate them instead
+// of guessing a limit. A nil superflex is looked up, see leagueSuperflex.
 func (s *Service) GetFreeAgents(
 	ctx context.Context,
 	leagueID string,
 	position *string,
-	limit int,
+	limit, offset int,
 	superflex *bool,
-) ([]map[string]any, error) {
+) (map[string]any, error) {
 	rosters, err := s.sleeper.GetLeagueRosters(ctx, leagueID)
 	if err != nil {
 		return nil, err
@@ -876,8 +958,16 @@ func (s *Service) GetFreeAgents(
 		return nil, err
 	}
 	ownedIDs := collectOwnedPlayerIDs(rosters)
+	limit = rowLimit(limit, 15)
+	offset = pageOffset(offset)
 
-	sql, params := buildFreeAgentsQuery(ownedIDs, position, limit, useSF)
+	countSQL, countParams := buildFreeAgentsCountQuery(ownedIDs, position)
+	var total int
+	if err := s.pool.QueryRow(ctx, countSQL, countParams...).Scan(&total); err != nil {
+		return nil, fmt.Errorf("count free agents: %w", err)
+	}
+
+	sql, params := buildFreeAgentsQuery(ownedIDs, position, limit, offset, useSF)
 	rows, err := s.pool.Query(ctx, sql, params...)
 	if err != nil {
 		return nil, fmt.Errorf("query dynasty values: %w", err)
@@ -906,7 +996,7 @@ func (s *Service) GetFreeAgents(
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read dynasty values: %w", err)
 	}
-	return result, nil
+	return page(result, total, offset, limit, freeAgentsSortLabel(useSF)), nil
 }
 
 // EvaluateTrade returns structured data for a trade proposal. A nil superflex is
