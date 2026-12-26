@@ -385,15 +385,17 @@ function checkLatencyBudget(context, config) {
 // Over-fetching is its own failure. Wall time is turns x prefill, and every
 // extra tool result is re-sent on each later turn, so a single-hop question
 // answered in 8 turns is the bug even when it lands inside the latency budget.
-// An explicit max_tool_calls / max_turns on a case wins; 0 disables the check.
+// A numeric max_tool_calls / max_turns on a case wins; 0 disables the check.
 const DEFAULT_CALL_CEILINGS = { single_tool: 3 };
 const DEFAULT_TURN_CEILINGS = { single_tool: 4 };
 
 // configuredCeiling reads a case limit, falling back to its category default.
 function configuredCeiling(config, name, defaults) {
-  if (config && Object.prototype.hasOwnProperty.call(config, name)) {
-    const explicit = Number(config[name]);
-    return Number.isFinite(explicit) ? explicit : 0;
+  // Number('') and Number(null) are 0, but only a written 0 turns the check off.
+  const value = String(config?.[name] ?? '').trim();
+  const explicit = Number(value);
+  if (value !== '' && Number.isFinite(explicit)) {
+    return explicit;
   }
   return defaults[config?.category] || 0;
 }

@@ -617,6 +617,11 @@ test('single-hop cases fail when the model over-fetches, not only on latency', (
   assert.equal(run(4, 2, { category: 'single_tool', max_tool_calls: 4 }).pass, true);
   assert.equal(run(1, 5, { category: 'single_tool', max_turns: 5 }).pass, true);
   assert.equal(run(9, 9, { category: 'single_tool', max_tool_calls: 0, max_turns: 0 }).pass, true);
+  // A value that is no number leaves the default in force.
+  for (const typo of [null, '', ' ', 'three']) {
+    assert.equal(run(4, 2, { category: 'single_tool', max_tool_calls: typo }).pass, false, `max_tool_calls: ${typo}`);
+    assert.equal(run(1, 5, { category: 'single_tool', max_turns: typo }).pass, false, `max_turns: ${typo}`);
+  }
 
   // Multi-hop cases have no default ceiling; they must use the tools they need.
   assert.equal(run(9, 9, { category: 'multi_hop' }).pass, true);
