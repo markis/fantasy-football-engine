@@ -60,8 +60,12 @@ jobs:
         run: mise exec -- hk check --all --step go-test
 
   tag:
-    # Cut the next version tag from the squash-merged PR title (main pushes
-    # only; the squash commit message's first line IS the PR title):
+    # Cut the next version tag from every commit that reached main since the
+    # newest v* tag (main pushes only). A squash-merged PR's first line IS the
+    # commit subject, and one push can carry several merges: GitHub pushed
+    # five squash commits as one event, the head was a chore:, and the four
+    # feat: merges underneath never got a tag. The highest bump in the range
+    # wins:
     #   feat: / feat(scope):      -> minor
     #   fix: / fix(scope):, perf: -> patch
     #   any "<type>(scope)!:" or a BREAKING CHANGE footer -> major
@@ -83,37 +87,53 @@ jobs:
           # Full history + all tags: the bump is computed from the newest v* tag.
           fetch-depth: 0
 
-      - name: Compute next version from PR title
+      - name: Compute next version from commits since the last release
         id: semver
-        env:
-          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           set -euo pipefail
-          # No pipe here: with pipefail, head exiting early fails long messages.
-          title="${COMMIT_MESSAGE%%$'\n'*}"
 
           major_re='^[a-z]+(\([^)]*\))?!:'
           minor_re='^feat(\([^)]*\))?:'
           patch_re='^(fix|perf)(\([^)]*\))?:'
 
+          latest="$(git tag --list 'v[0-9]*' --sort=-v:refname | head -n 1)"
+          # No tag yet: the whole history is candidates. Otherwise only what
+          # came after the last release can justify the next one.
+          range='HEAD'
+          if [[ -n "$latest" ]]; then
+            range="${latest}..HEAD"
+          fi
+
+          # Read each message into a variable first: piping git log into grep -q
+          # would fail under pipefail when grep exits early on a match.
+          subjects="$(git log --format=%s "$range")"
+          messages="$(git log --format=%B "$range")"
+
+          # Every commit in the push counts, not just the head. Keep the
+          # highest bump found: one feat: among five commits means a minor.
           bump=''
-          if grep -q '^BREAKING CHANGE:' <<< "$COMMIT_MESSAGE"; then
+          while IFS= read -r title; do
+            [[ -z "$title" ]] && continue
+            if [[ "$title" =~ $major_re ]]; then
+              bump='major'
+              break
+            elif [[ "$title" =~ $minor_re ]]; then
+              [[ "$bump" == 'major' ]] || bump='minor'
+            elif [[ "$title" =~ $patch_re ]]; then
+              [[ -n "$bump" ]] || bump='patch'
+            fi
+          done <<< "$subjects"
+
+          if [[ "$bump" != 'major' ]] && grep -q '^BREAKING CHANGE:' <<< "$messages"; then
             bump='major'
-          elif [[ "$title" =~ $major_re ]]; then
-            bump='major'
-          elif [[ "$title" =~ $minor_re ]]; then
-            bump='minor'
-          elif [[ "$title" =~ $patch_re ]]; then
-            bump='patch'
           fi
 
           if [[ -z "$bump" ]]; then
-            echo "::notice::No release: '$title' is not a feat/fix/perf commit."
+            echo "::notice::No release: no feat/fix/perf or breaking commit in ${range}."
             echo "released=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          latest="$(git tag --list 'v[0-9]*' --sort=-v:refname | head -n 1)"
           base="${latest#v}"
           # Ignore a manual suffix on the latest tag, e.g. 1.2.3-rc1 or 1.2.3+b1.
           base="${base%%[-+]*}"
@@ -125,9 +145,10 @@ jobs:
             patch) next="${major}.${minor:-0}.$((patch + 1))" ;;
           esac
 
+          count="$(git rev-list --count "$range")"
           echo "released=true" >> "$GITHUB_OUTPUT"
           echo "version=v${next}" >> "$GITHUB_OUTPUT"
-          echo "::notice::Bumping ${bump}: ${base:+v${base} -> }v${next} (${title})"
+          echo "::notice::Bumping ${bump}: ${base:+v${base} -> }v${next} (${count} commit(s) in ${range})"
 
       - name: Push version tag
         id: push
