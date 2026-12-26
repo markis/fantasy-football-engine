@@ -8,6 +8,8 @@ import McpAgentProvider, { resolveMaxTurns } from './mcp_agent_provider.mjs';
 const TOOLS = [
   { name: 'get_nfl_state', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } },
 ];
+const ENGINE_VERSION = 'v1.10.0+0123456789abcdef0123456789abcdef01234567';
+const MCP_REPLIES = { initialize: { serverInfo: { version: ENGINE_VERSION } }, 'tools/list': { tools: TOOLS } };
 const TOOL_CALL = { id: 'c1', type: 'function', function: { name: 'get_nfl_state', arguments: '{}' } };
 const say = (message, finish_reason = 'stop') => [200, { choices: [{ message, finish_reason }] }];
 const callsTool = (body) => !body.messages.some((m) => m.role === 'tool');
@@ -23,7 +25,7 @@ async function startServer(t, { chat, toolsCall = () => [200, { result: { conten
     const body = JSON.parse(raw);
     let reply;
     if (req.url === '/mcp') {
-      reply = body.method === 'tools/call' ? toolsCall(body) : [200, { result: { tools: TOOLS } }];
+      reply = body.method === 'tools/call' ? toolsCall(body) : [200, { result: MCP_REPLIES[body.method] }];
     } else {
       requests.push({ url: req.url, headers: req.headers, body });
       reply = chat(body);
@@ -139,6 +141,22 @@ test('the judge throws when it has no verdict, so the case is not graded', async
   const { origin } = await startServer(t, { chat: () => say({ content: 'I cannot grade this.' }) });
   const judge = new JudgeProvider({ config: { model: 'j', apiBaseUrl: origin } });
   await assert.rejects(judge.callApi('q'), /no parsable verdict/);
+});
+
+// The GitHub workflow runs Promptfoo without run-eval.mjs, so its artifact has no other record of the engine.
+test('an answer names the engine build that it measured', async (t) => {
+  const { origin, provider } = await startServer(t, {
+    chat: (body) =>
+      body.contents ? [200, { candidates: [{ content: { parts: [{ text: 'ok' }] } }] }] : say({ content: 'ok' }),
+  });
+  const gemini = new McpAgentProvider({
+    config: { backend: 'gemini', model: 'm', apiKey: 'k', apiBaseUrl: origin, mcpEndpoint: `${origin}/mcp` },
+  });
+  for (const p of [provider, gemini]) {
+    const res = await p.callApi('q');
+    assert.equal(res.output, 'ok');
+    assert.equal(res.metadata.engineVersion, ENGINE_VERSION);
+  }
 });
 
 test('a repeated identical tool call is answered from the earlier result', async (t) => {

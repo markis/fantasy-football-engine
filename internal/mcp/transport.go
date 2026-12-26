@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -71,7 +72,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 			},
 			"serverInfo": map[string]any{
 				"name":    "fantasy-football-engine",
-				"version": "1.0.0",
+				"version": cmp.Or(s.version, "dev"),
 			},
 		})
 

@@ -59,6 +59,10 @@ The tools that list rows from the database return at most 500 of them. Results a
 compact JSON, because a model gets each one again on every later turn. By default, what
 a tool returns about a whole 12-team league stays under 10 KB.
 
+The version in the server's answer to `initialize` names the running build: the release
+and the commit of the image, such as `v1.10.0+<commit>`, or only the commit if it is
+not a release. A local build is `dev`.
+
 ### News & stories
 
 - `search_news` — semantic search over news items

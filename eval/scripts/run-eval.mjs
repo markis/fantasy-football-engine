@@ -33,6 +33,25 @@ function gitShortSha() {
   }
 }
 
+// engineCommit returns the commit at the end of an engine's version, such as
+// "v1.10.0+<commit>" or only "<commit>", or null if it names none, as "dev".
+export function engineCommit(version) {
+  return /(?:^|\+)([0-9a-f]{7,40})$/.exec(version ?? '')?.[1] ?? null;
+}
+
+// The results are those of the running engine, which need not have the code of this
+// checkout. Returns what to say about that, or null if both are the same commit.
+function engineBuildWarning(version, harnessSha) {
+  const commit = engineCommit(version);
+  if (!commit) {
+    return `the engine reports version ${JSON.stringify(version ?? '')}, which names no commit, so the results cannot be tied to a build.`;
+  }
+  if (commit.startsWith(harnessSha)) {
+    return null;
+  }
+  return `the engine was built from ${commit.slice(0, 7)}, this checkout is ${harnessSha}: a change that only one of them has does not show in the results.`;
+}
+
 // A filename-safe stamp: 20261225T235959Z.
 function utcStamp(date = new Date()) {
   return date.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
@@ -55,6 +74,8 @@ function buildRunContext(env, settings) {
     judgeModel: env.JUDGE_MODEL,
     promptfooVersion: PROMPTFOO_VERSION,
     gitSha: gitShortSha(),
+    engineVersion: settings.engineVersion,
+    engineCommit: engineCommit(settings.engineVersion),
     mcpEndpoint: env.MCP_ENDPOINT,
     configFile: settings.configFile,
     providerFilter: settings.providerFilter || 'all',
@@ -244,10 +265,11 @@ async function mcpRpc(endpoint, authToken, id, method, params = {}) {
 }
 
 // Fails fast with something actionable instead of letting every provider call
-// error out one by one.
+// error out one by one. Returns the number of tools and the version that the
+// engine reports.
 async function assertMcpReachable(endpoint, authToken) {
   try {
-    await mcpRpc(endpoint, authToken, 1, 'initialize', {
+    const { serverInfo } = await mcpRpc(endpoint, authToken, 1, 'initialize', {
       protocolVersion: '2025-03-26',
       capabilities: {},
       clientInfo: { name: 'promptfoo-ff-preflight', version: '1.0.0' },
@@ -257,7 +279,7 @@ async function assertMcpReachable(endpoint, authToken) {
     if (count === 0) {
       throw new Error('server exposed no tools');
     }
-    return count;
+    return { toolCount: count, engineVersion: serverInfo?.version };
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     console.error(
@@ -470,11 +492,15 @@ async function main() {
   env.JUDGE_MODEL =
     env.JUDGE_MODEL || (hasGateway ? env.AGENT_GATEWAY_MODEL || 'agent-default' : 'gemini-3.5-flash-lite');
 
-  const toolCount = await assertMcpReachable(
+  const { toolCount, engineVersion } = await assertMcpReachable(
     env.MCP_ENDPOINT,
     (env.MCP_AUTH_TOKEN || env.FF_MCP_AUTH_TOKEN || '').trim(),
   );
-  console.log(`[eval] MCP preflight ok (${toolCount} tools)`);
+  console.log(`[eval] MCP preflight ok (${toolCount} tools, engine ${engineVersion})`);
+  const buildWarning = engineBuildWarning(engineVersion, gitShortSha());
+  if (buildWarning) {
+    console.warn(`[eval] Warning: ${buildWarning}`);
+  }
 
   await discoverMcpContext(env.MCP_ENDPOINT, env);
 
@@ -525,6 +551,7 @@ async function main() {
     const artifactRel = path.join('results', `${baseName}.json`);
     const artifactPath = path.join(PF_DIR, artifactRel);
     const context = buildRunContext(env, {
+      engineVersion,
       configFile,
       providerFilter,
       isSmoke,
@@ -565,7 +592,7 @@ async function main() {
       ratesPath,
       JSON.stringify(
         {
-          runContext: buildRunContext(env, { configFile, providerFilter, isSmoke, run: null, runs }),
+          runContext: buildRunContext(env, { engineVersion, configFile, providerFilter, isSmoke, run: null, runs }),
           artifacts: artifactPaths.map((file) => path.relative(PF_DIR, file)),
           cases,
         },

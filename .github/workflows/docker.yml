@@ -283,6 +283,11 @@ jobs:
           context: .
           platforms: ${{ env.PLATFORMS }}
           file: Containerfile
+          # What the engine reports as its version: the release, if this run
+          # publishes one, and the commit.
+          build-args: |
+            VERSION=${{ (needs.tag.outputs.released == 'true' && needs.tag.outputs.version) || (github.ref_type == 'tag' && github.ref_name) || '' }}
+            COMMIT=${{ github.sha }}
           # PRs (incl. forks, whose GITHUB_TOKEN is read-only) build but
           # do not publish; main and v* tag events push.
           push: ${{ github.event_name != 'pull_request' }}

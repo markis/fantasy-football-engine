@@ -206,9 +206,19 @@ so a profile needs 2.
 `make eval` no longer writes a single shared `results/latest.json`. Each run writes
 `results/<alias>-<short-sha>-<UTC timestamp>.json` (plus a `-rN` suffix under
 `PF_RUNS=N`), and `latest.json` stays a copy of the newest one. Every artefact carries a
-`runContext` block with the model alias, judge model, promptfoo version, git SHA, MCP
-endpoint, multi-turn flag, turn cap, latency multiplier and the effective per-category
-budgets, so a result file can be read later without the shell that produced it.
+`runContext` block with the model alias, judge model, promptfoo version, git SHA, engine
+build, MCP endpoint, multi-turn flag, turn cap, latency multiplier and the effective
+per-category budgets, so a result file can be read later without the shell that produced
+it.
+
+The short SHA in the name and `gitSha` are the checkout that ran the suite. What it
+measured is the running engine: `engineVersion` is the version that it reports, and
+`engineCommit` the commit in it. The runner warns when that is another commit than
+`gitSha`, because a change that is not deployed cannot show in the results, and when the
+engine names no commit, as a local build (`dev`) does.
+
+Every answer has the version too, as `metadata.engineVersion`. The GitHub workflow does
+not use the runner, so in its artifact this is the only record of the engine.
 
 `PF_RUNS=3 make eval` runs every case three times and writes a `*-rates.json`
 summary with a `passes/runs` rate per case and provider. The console summary marks
