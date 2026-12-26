@@ -33,6 +33,13 @@ env:
   PF_JUDGE_MAX_PER_CALL_CHARS: "6000"
   PF_JUDGE_MAX_TOTAL_CHARS: "40000"
   PF_MAX_TURNS: "10"
+  # Latency budgets. The shipped ones were calibrated for a fast hosted model;
+  # mcp_assertions.js applies these on top (the multiplier scales both). Leave
+  # the variables unset for the defaults; set them to loosen the budgets for a
+  # slower model without editing every test.
+  PF_LATENCY_MULTIPLIER: ${{ vars.PF_LATENCY_MULTIPLIER || '1' }}
+  PF_SINGLE_HOP_BUDGET_MS: ${{ vars.PF_SINGLE_HOP_BUDGET_MS }}
+  PF_MULTI_HOP_BUDGET_MS: ${{ vars.PF_MULTI_HOP_BUDGET_MS }}
   # promptfoo/promptfoo-action runs promptfoo directly, so run-eval.mjs cannot
   # discover these from the live server: they must be set explicitly.
   SLEEPER_USER_ID: ${{ vars.EVAL_SLEEPER_USER_ID }}
@@ -89,6 +96,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Run Promptfoo evaluation
+        # promptfoo stores the eval record (per-case JSON with every assertion
+        # reason) in promptfoo.db here. The action deletes its own -o file, so
+        # this directory is what makes a failed run diagnosable; it is uploaded
+        # as an artifact below.
+        env:
+          PROMPTFOO_CONFIG_DIR: ${{ runner.temp }}/promptfoo
         # Same promptfoo release as Makefile PROMPTFOO_VERSION: the configs
         # target that schema, and `latest` drifts.
         uses: promptfoo/promptfoo-action@f995424d723495ad12bea6d34d30be3070ff0d48 # v1.3.5
@@ -105,3 +118,12 @@ jobs:
           repeat: "3"
           repeat-min-pass: "1"
           no-progress-bar: "true"
+
+      - name: Upload promptfoo results
+        # always(): the run that needs diagnosing is the one that failed.
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: promptfoo-${{ github.run_id }}
+          path: ${{ runner.temp }}/promptfoo
+          if-no-files-found: ignore

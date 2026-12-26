@@ -126,6 +126,9 @@ Configure the workflow under **Settings → Secrets and variables → Actions**:
 | `EVAL_GEMINI_MODEL` | variable | Candidate model (default `gemini-3.8-flash`; the judge stays `gemini-3.5-flash-lite`) |
 | `EVAL_SLEEPER_USER_ID`, `EVAL_LEAGUE_ID`, `EVAL_SUPERFLEX_LEAGUE_ID`, `EVAL_LEAGUEMATE_USERNAME` | variables | Test context the action cannot discover |
 | `EVAL_RUNNER` | variable | Runner label (default `ubuntu-latest`) |
+| `PF_LATENCY_MULTIPLIER` | variable | Multiplier on both latency budgets (default `1`) |
+| `PF_SINGLE_HOP_BUDGET_MS` | variable | Base single-hop budget (default `15000`) |
+| `PF_MULTI_HOP_BUDGET_MS` | variable | Base multi-hop budget (default `35000`) |
 
 Runs on `ubuntu-latest` by default; set `EVAL_RUNNER` to use a self-hosted
 runner instead. A `preflight` job fails fast when the configuration is missing
@@ -133,6 +136,19 @@ or the endpoint is unreachable, so a misconfiguration cannot look like a pass.
 Runs use `repeat: 3` + `repeat-min-pass: 1` and `--no-cache`: a 2/3 flake is
 reported, only 0/3 fails, and a run against the deployed server never replays a
 cached completion.
+
+Every run uploads a `promptfoo-<run id>` artifact: the eval database from
+`PROMPTFOO_CONFIG_DIR`. It holds the per-case JSON (tool calls, outputs,
+assertion reasons, latency) that the action's console table omits, which is what
+you need when the repeat check fails. Download it and open it with:
+
+```bash
+PROMPTFOO_CONFIG_DIR=<downloaded dir> npx --yes promptfoo@0.128.0 view
+```
+
+If the failures are latency, raise `PF_MULTI_HOP_BUDGET_MS` /
+`PF_SINGLE_HOP_BUDGET_MS` (or `PF_LATENCY_MULTIPLIER`) instead of editing every
+test. Leave them unset for the shipped budgets.
 
 ## Environment Variables
 
