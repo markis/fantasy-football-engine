@@ -37,8 +37,8 @@ func (s *Server) withPlayer(ctx context.Context, args map[string]any, run func(p
 func (s *Server) registerPlayerTools() {
 	s.registerTool(Tool{
 		Name: "search_players",
-		Description: "Search NFL players by a part of their name, with optional position filter. Returns full " +
-			"profiles: team, position, age, years_exp, status, depth_chart_position and injury.",
+		Description: "Search NFL players by a part of their name, with optional position filter. Returns the same " +
+			"profiles as get_player.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
@@ -57,8 +57,9 @@ func (s *Server) registerPlayerTools() {
 	})
 
 	s.registerTool(Tool{
-		Name:        "get_player",
-		Description: "Get a full player profile by name or Sleeper player ID. " + descUnclearName,
+		Name: "get_player",
+		Description: "Get a player's full profile by name or Sleeper player ID: team, position, age, years_exp, status, " +
+			"depth_chart_position and injury_status, which is null when no injury is listed. " + descUnclearName,
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
