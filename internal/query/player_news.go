@@ -30,8 +30,7 @@ const (
 // The excerpt shows what the article says about the player, which its title and
 // story can leave out.
 const playerNewsSQL = `
-	SELECT wanted.n, ni.id, ni.title, ni.url, COALESCE(ni.published_at, ni.fetched_at) AS published_at,
-	       ni.source_name, ni.news_story,
+	SELECT wanted.n, ni.id, ni.title, ni.url, ni.published_at, ni.source_name, ni.news_story,
 	       substring(ni.body FROM '(?i).{0,120}' || wanted.pattern || '.{0,200}') AS excerpt
 	FROM unnest($1::text[]) WITH ORDINALITY AS wanted (pattern, n)
 	CROSS JOIN LATERAL (
