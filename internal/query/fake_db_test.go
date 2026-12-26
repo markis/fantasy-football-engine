@@ -295,15 +295,17 @@ func TestQueriesFallBackToTeam(t *testing.T) {
 
 func TestEvaluateTradeVerdict(t *testing.T) {
 	values := map[string]string{
-		"%josh allen%": "7000", "%rookie back%": "3600", "%third back%": "3500", "%unranked%": "NULL", "'ajbrown'": "5600",
+		"{joshallen,": "7000", "{rookieback,": "3600", "{thirdback,": "3500", "{unranked,": "NULL", "{ajbrown,": "5600",
 	}
 	svc := newFakeService(t, func(sql string) fakeResult {
 		for name, value := range values {
 			if strings.Contains(sql, name) {
-				return fakeResult{
-					types: []uint32{pgtype.TextOID, pgtype.TextOID, pgtype.Int4OID},
-					rows:  [][]string{{"1", name, value}},
+				row := svcPlayerMatch(0, "1", name, "WR", "PHI", 25, 3)
+				for i := range row {
+					row[i] = strings.ReplaceAll(row[i], svcWireNull, "NULL")
 				}
+				row[len(row)-1] = value
+				return fakeResult{types: playerMatchTypes, rows: [][]string{row}}
 			}
 		}
 		return fakeResult{}

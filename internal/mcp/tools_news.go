@@ -14,18 +14,18 @@ func (s *Server) registerNewsTools() {
 	s.registerTool(Tool{
 		Name: "get_player_news",
 		Description: "Get recent news for several players in one call, instead of one search_news per player. " +
-			"Returns one entry per requested player ID with the items that name the player, newest first, each " +
-			"with an excerpt around the name. Three items and the generated story per player by default, as " +
-			"before; lower limit or set include_story=false for a smaller response. A player without news in " +
-			"the period comes back with an empty items list. shared_name means that another active player has the " +
-			"same name, so check whom an item is about. At most 20 IDs.",
+			"Returns one entry per requested player, given by name or Sleeper player ID, with the items that name " +
+			"the player, newest first, each with an excerpt around the name. Three items and the generated story " +
+			"per player by default, as before; lower limit or set include_story=false for a smaller response. A " +
+			"player without news in the period comes back with an empty items list. shared_name means that another " +
+			"active player has the same name, so check whom an item is about. " + descUnclearName + " At most 20 players.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
 				paramPlayerIDs: map[string]any{
 					schemaType:        schemaTypeArray,
 					schemaItems:       map[string]any{schemaType: schemaTypeString},
-					schemaDescription: "Sleeper player IDs, in the order the news is wanted",
+					schemaDescription: "Names or Sleeper player IDs, in the order the news is wanted",
 					schemaMinItems:    1,
 					schemaMaxItems:    20,
 				},

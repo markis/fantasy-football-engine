@@ -17,16 +17,12 @@ func TestGetPlayerNewsGroupsItemsPerPlayer(t *testing.T) {
 		switch {
 		case strings.Contains(s.sql, "HAVING"):
 			return svcWireReply{types: []uint32{pgtype.TextOID}, rows: [][]string{{"josh allen"}}}
-		case strings.Contains(s.sql, "FROM player p"):
+		case strings.Contains(s.sql, "JOIN player p"):
 			return svcWireReply{
-				types: []uint32{
-					pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
-					pgtype.BoolOID, pgtype.Int4OID, pgtype.Int4OID,
-					pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
-				},
+				types: playerMatchTypes,
 				rows: [][]string{
-					svcPlayerRow("4046", "Josh Allen", "QB", "BUF", 30, 8),
-					svcPlayerRow("8136", "Bijan Robinson", "RB", "ATL", 24, 3),
+					svcPlayerMatch(0, "4046", "Josh Allen", "QB", "BUF", 30, 8),
+					svcPlayerMatch(2, "8136", "Bijan Robinson", "RB", "ATL", 24, 3),
 				},
 			}
 		case strings.Contains(s.sql, "news_item"):
@@ -79,7 +75,7 @@ func TestGetPlayerNewsOptInFitsTheBudget(t *testing.T) {
 	for i := range players {
 		id := strconv.Itoa(5000 + i)
 		ids = append(ids, id)
-		playerRows = append(playerRows, svcPlayerRow(id, fmt.Sprintf("Player Number %d", i), "WR", "SF", 27, 4))
+		playerRows = append(playerRows, svcPlayerMatch(i, id, fmt.Sprintf("Player Number %d", i), "WR", "SF", 27, 4))
 		newsRows = append(newsRows, []string{
 			strconv.Itoa(i + 1), "0b0e9c3c-7f3f-4c57-9d52-6f3f3a2f1a10",
 			fmt.Sprintf("Player Number %d has a knee issue", i), "https://news.test/" + id,
@@ -92,15 +88,8 @@ func TestGetPlayerNewsOptInFitsTheBudget(t *testing.T) {
 		switch {
 		case strings.Contains(s.sql, "HAVING"):
 			return svcWireReply{types: []uint32{pgtype.TextOID}}
-		case strings.Contains(s.sql, "FROM player p"):
-			return svcWireReply{
-				types: []uint32{
-					pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
-					pgtype.BoolOID, pgtype.Int4OID, pgtype.Int4OID,
-					pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
-				},
-				rows: playerRows,
-			}
+		case strings.Contains(s.sql, "JOIN player p"):
+			return svcWireReply{types: playerMatchTypes, rows: playerRows}
 		default:
 			return svcWireReply{
 				types: []uint32{

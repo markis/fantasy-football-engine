@@ -21,7 +21,7 @@ func TestSetLeagueFormats_SelectsTradeValueSource(t *testing.T) {
 
 	for leagueID, wantSource := range map[string]string{"7": srcFantasyCalc, "8": srcDynastyDaddy} {
 		statements = nil
-		if _, err := svc.EvaluateTrade(t.Context(), []string{"Josh Allen"}, nil, leagueID, new(false)); err != nil {
+		if _, err := svc.EvaluateTrade(t.Context(), []string{"4984"}, nil, leagueID, new(false)); err != nil {
 			t.Fatal(err)
 		}
 		// One for the day of the values, one for the player.

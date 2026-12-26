@@ -64,7 +64,7 @@ func TestDatabaseToolArguments(t *testing.T) {
 				want: []string{"'%allen%'", "p.position = 'QB'", "LIMIT '4'"},
 			},
 			{tool: "search_players", args: `{"query":"Allen"}`, want: []string{"LIMIT '25'"}, unwanted: []string{"p.position ="}},
-			{tool: "get_player", args: `{"player_id":4984}`, want: []string{"p.sleeper_player_id = '4984'"}, wantError: "no rows"},
+			{tool: "get_player", args: `{"player_id":4984}`, want: []string{"'{4984}'"}, wantError: "no such player"},
 			{
 				tool: "get_rankings", args: `{"source":"KeepTradeCut","position":"wr","limit":4,"superflex":true}`,
 				want: []string{"r.source = 'KeepTradeCut' AND r.market = '0'", "p.position = 'WR'", "LIMIT '4'", superflexColumn},
@@ -89,12 +89,12 @@ func TestDatabaseToolArguments(t *testing.T) {
 			{tool: "evaluate_roster", args: `{"league_id":"1"}`, want: []string{"'{11,22}'"}, unwanted: []string{superflexColumn}},
 			// League lg-fc has its own FantasyCalc market.
 			{
-				tool: "evaluate_trade", args: `{"give":["allen"],"get":["kelce"],"league_id":"lg-fc"}`,
-				want: []string{"'%kelce%'", "r.source = 'FantasyCalc' AND r.market = '2'"},
+				tool: "evaluate_trade", args: `{"give":["4984"],"get":["1466"],"league_id":"lg-fc"}`,
+				want: []string{"'{1466}'", "r.source = 'FantasyCalc' AND r.market = '2'"},
 			},
 			{
-				tool: "evaluate_trade", args: `{"give":["allen"],"get":[],"superflex":true}`,
-				want: []string{"'%allen%'", "r.source = 'Dynasty Daddy'", superflexColumn},
+				tool: "evaluate_trade", args: `{"give":["4984"],"get":[],"superflex":true}`,
+				want: []string{"'{4984}'", "r.source = 'Dynasty Daddy'", superflexColumn},
 			},
 			{tool: "leaguemate_overlap", args: `{"player_id":"4984"}`, want: []string{"= '4984'", "AND NOT m.is_owner"}},
 			{
@@ -254,8 +254,8 @@ func TestGetPlayersResolvesTheWholeListInOneStatement(t *testing.T) {
 		t.Fatalf("get_players failed: %s", text)
 	}
 	statements := backends.take()
-	if len(statements) != 1 || !strings.Contains(statements[0], "ANY(") {
-		t.Fatalf("sent %q, want one ANY() lookup for the whole list", statements)
+	if len(statements) != 1 {
+		t.Fatalf("sent %q, want one lookup for the whole list", statements)
 	}
 	for _, id := range []string{"4046", "8136", "9999"} {
 		if !strings.Contains(statements[0], id) {
@@ -499,7 +499,7 @@ func TestGetPlayerNewsResolvesTheListInOneCall(t *testing.T) {
 	// The IDs go to one player lookup, not one per player.
 	var playerQueries int
 	for _, s := range backends.take() {
-		if strings.Contains(s, "FROM player p") && strings.Contains(s, "ANY(") {
+		if strings.Contains(s, "JOIN player p") {
 			playerQueries++
 		}
 	}

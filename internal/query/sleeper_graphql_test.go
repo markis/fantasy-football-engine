@@ -610,10 +610,10 @@ func TestCreateLeagueTransactionInvalidatesRosterCache(t *testing.T) {
 		if r.URL.Path == "/league/lg-1/rosters" {
 			n := rosterHits.Add(1)
 			if n == 1 {
-				_, _ = io.WriteString(w, `[{"roster_id":1,"players":["old"]}]`)
+				_, _ = io.WriteString(w, `[{"roster_id":1,"players":["5022"]}]`)
 				return
 			}
-			_, _ = io.WriteString(w, `[{"roster_id":1,"players":["new"]}]`)
+			_, _ = io.WriteString(w, `[{"roster_id":1,"players":["12502"]}]`)
 			return
 		}
 		http.NotFound(w, r)
@@ -631,7 +631,7 @@ func TestCreateLeagueTransactionInvalidatesRosterCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("initial GetLeagueRosters: %v", err)
 	}
-	if len(rosters) != 1 || len(rosters[0].Players) != 1 || rosters[0].Players[0] != "old" {
+	if len(rosters) != 1 || len(rosters[0].Players) != 1 || rosters[0].Players[0] != "5022" {
 		t.Fatalf("unexpected initial rosters: %+v", rosters)
 	}
 	// Cached hit should not increment server counter.
@@ -645,8 +645,8 @@ func TestCreateLeagueTransactionInvalidatesRosterCache(t *testing.T) {
 	// Mutation must invalidate the cached rosters for lg-1.
 	if _, txnErr := svc.CreateLeagueTransaction(ctx, &TransactionRequest{
 		LeagueID: "lg-1",
-		Adds:     []string{"new"},
-		Drops:    []string{"old"},
+		Adds:     []string{"12502"},
+		Drops:    []string{"5022"},
 		RosterID: 1,
 		Confirm:  true,
 	}); txnErr != nil {
@@ -660,7 +660,7 @@ func TestCreateLeagueTransactionInvalidatesRosterCache(t *testing.T) {
 	if got := rosterHits.Load(); got != 2 {
 		t.Fatalf("want 2 roster requests after invalidation, got %d", got)
 	}
-	if len(rosters) != 1 || len(rosters[0].Players) != 1 || rosters[0].Players[0] != "new" {
+	if len(rosters) != 1 || len(rosters[0].Players) != 1 || rosters[0].Players[0] != "12502" {
 		t.Fatalf("expected fresh rosters after invalidation, got %+v", rosters)
 	}
 }
@@ -681,7 +681,7 @@ func TestFailedLeagueTransactionInvalidatesRosterCache(t *testing.T) {
 		t.Fatalf("GetLeagueRosters before the transaction: %v", err)
 	}
 	if _, err := svc.CreateLeagueTransaction(ctx, &TransactionRequest{
-		LeagueID: "lg-1", Adds: []string{"new"}, RosterID: 1, Confirm: true,
+		LeagueID: "lg-1", Adds: []string{"12502"}, RosterID: 1, Confirm: true,
 	}); err == nil {
 		t.Fatal("a response that is cut off must be reported as an error")
 	}

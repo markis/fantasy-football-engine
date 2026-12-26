@@ -11,25 +11,32 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// svcPlayerRow is one row of the player SELECT of GetPlayers.
-func svcPlayerRow(id, name, pos, team string, age, yearsExp int) []string {
+// playerRowTypes are the types of playerColumns, and playerMatchTypes those of
+// playerSearchSQL, which adds the reference that a row belongs to and a trade value.
+var (
+	playerRowTypes = []uint32{
+		pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
+		pgtype.BoolOID, pgtype.Int4OID, pgtype.Int4OID,
+		pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
+	}
+	playerMatchTypes = append(slices.Clone(playerRowTypes), pgtype.Int4OID, pgtype.Int4OID)
+)
+
+// svcPlayerMatch is the player that the nth reference of a request stands for.
+func svcPlayerMatch(n int, id, name, pos, team string, age, yearsExp int) []string {
 	return []string{
 		id, name, pos, team, "Active", "t", strconv.Itoa(age), strconv.Itoa(yearsExp),
-		"", svcWireNull, svcWireNull,
+		pos, "", svcWireNull, svcWireNull, strconv.Itoa(n), svcWireNull,
 	}
 }
 
 func TestGetPlayersOneRoundTripInRequestOrder(t *testing.T) {
 	wire := newSvcWireDB(t, func(svcWireStmt) svcWireReply {
 		return svcWireReply{
-			types: []uint32{
-				pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
-				pgtype.BoolOID, pgtype.Int4OID, pgtype.Int4OID,
-				pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
-			},
+			types: playerMatchTypes,
 			rows: [][]string{
-				svcPlayerRow("8136", "Bijan Robinson", "RB", "ATL", 24, 3),
-				svcPlayerRow("4046", "Josh Allen", "QB", "BUF", 30, 8),
+				svcPlayerMatch(0, "4046", "Josh Allen", "QB", "BUF", 30, 8),
+				svcPlayerMatch(2, "8136", "Bijan Robinson", "RB", "ATL", 24, 3),
 			},
 		}
 	})
@@ -53,12 +60,12 @@ func TestGetPlayersOneRoundTripInRequestOrder(t *testing.T) {
 	}
 
 	// One statement for the whole list, not one per player.
-	statements := wire.statements("FROM player p")
+	statements := wire.statements("JOIN player p")
 	if len(statements) != 1 {
 		t.Fatalf("issued %d player queries, want 1", len(statements))
 	}
-	if args := statements[0].args; !slices.Equal(args, []string{"{4046,9999,8136}"}) {
-		t.Errorf("player IDs = %q, want them passed to one ANY() lookup", args)
+	if args := statements[0].args; !slices.Contains(args, "{4046,9999,8136}") {
+		t.Errorf("arguments = %q, want all ids in one of them", args)
 	}
 }
 

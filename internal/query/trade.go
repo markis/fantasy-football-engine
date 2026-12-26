@@ -9,16 +9,15 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"ff-engine/internal/models"
-	"ff-engine/internal/util"
 )
 
 // fairTradeDelta is the difference in value up to which a trade is even.
 const fairTradeDelta = 500
 
 // EvaluateTrade returns structured data for a trade proposal, priced as
-// leagueValues says. An item is a player or a draft pick, by name. If one has no
-// value, the result has no value_delta: a difference that counts it as 0 can
-// point the wrong way.
+// leagueValues says. An item is a player, by name or Sleeper id, or a draft pick. If
+// one has no value, the result has no value_delta: a difference that counts it as 0
+// can point the wrong way.
 func (s *Service) EvaluateTrade(
 	ctx context.Context,
 	giveNames, getNames []string,
@@ -96,8 +95,8 @@ func (s *Service) priceTradeSide(ctx context.Context, values valueSource, names 
 	return side, nil
 }
 
-// tradeItem looks up a draft pick or a player by name. The value is nil for an
-// item that is unknown, and for one that the source has no value for.
+// tradeItem looks up a draft pick or a player. The value is nil for an item that is
+// unknown or unclear, and for one that the source has no value for.
 func (s *Service) tradeItem(ctx context.Context, values valueSource, name string) (map[string]any, *int, error) {
 	if pick, ok := models.ParsePick(name); ok {
 		return s.tradePick(ctx, values, name, pick)
@@ -105,27 +104,33 @@ func (s *Service) tradeItem(ctx context.Context, values valueSource, name string
 	return s.tradePlayer(ctx, values, name)
 }
 
-func (s *Service) tradePlayer(ctx context.Context, values valueSource, name string) (map[string]any, *int, error) {
-	// Another spelling has to match the whole name: a part of it can span two
-	// words, as "hall" does in "joshallen".
-	q := "%" + strings.ToLower(name) + "%"
-	var sleeperID string
-	var fullName *string
-	var value *int
-	err := s.pool.QueryRow(ctx, fmt.Sprintf(`
-		SELECT p.sleeper_player_id, p.full_name, %[1]s
-		FROM player p JOIN player_ranking r ON r.player_id = p.id
-		WHERE r.source = $1 AND r.market = $2
-		  AND (lower(p.full_name) LIKE $3 OR lower(p.last_name) LIKE $3 OR lower(p.search_full_name) = $4)
-		ORDER BY %[1]s DESC NULLS LAST LIMIT 1
-	`, values.column()), values.name, values.market, q, searchName(name)).Scan(&sleeperID, &fullName, &value)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return map[string]any{colName: name, statusFound: false}, nil, nil
-	}
+// tradePlayer looks up a player by Sleeper id or by name. Of the players that a name
+// fits, only those with a value count, if there are any: a namesake without one is
+// rarely what a trade is about.
+func (s *Service) tradePlayer(ctx context.Context, values valueSource, ref string) (map[string]any, *int, error) {
+	found, err := s.matchPlayers(ctx, values, []string{ref})
 	if err != nil {
-		return nil, nil, fmt.Errorf("query trade value of %q: %w", name, err)
+		return nil, nil, fmt.Errorf("price %q: %w", ref, err)
 	}
-	return map[string]any{colPlayerID: sleeperID, colFullName: util.StrOrEmpty(fullName), statusFound: true}, value, nil
+	var priced []playerMatch
+	for _, match := range found[0] {
+		if match.value != nil {
+			match.profile[colTradeValue] = *match.value
+			priced = append(priced, match)
+		}
+	}
+	matches := found[0]
+	if len(priced) > 0 {
+		matches = priced
+	}
+	if len(matches) != 1 {
+		return unclearPlayer(ref, matches), nil, nil
+	}
+	item := map[string]any{statusFound: true}
+	for _, field := range []string{colPlayerID, colFullName, colPosition, colTeam} {
+		item[field] = matches[0].profile[field]
+	}
+	return item, matches[0].value, nil
 }
 
 // tradePick prices a pick without a tier as one in the middle of its round. Where

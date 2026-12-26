@@ -348,6 +348,9 @@ func TestSleeperCreateTransactionRefusesUnreadableArguments(t *testing.T) {
 		`{"league_id":"1","adds":[1e300],"drops":["5022"],"confirm":true}`,
 		`{"league_id":"1","adds":[["12502"]],"drops":["5022"],"confirm":true}`,
 		`{"league_id":"1","adds":["12502"],"drops":"5022","confirm":true}`,
+		// The other tools take names, but a move must not rest on one.
+		`{"league_id":"1","adds":["Josh Allen"],"drops":["5022"],"confirm":true}`,
+		`{"league_id":"1","adds":["12502"],"drops":["Josh Allen"],"confirm":true}`,
 		`{"league_id":"1","add":["12502"],"drops":["5022"],"confirm":true}`,
 		`{"league_id":"1","adds":["12502"],"rosterId":7,"confirm":true}`,
 		`{"league_id":"1","adds":[` + strings.Repeat(`"1",`, maxTxnPlayers) + `"1"],"confirm":true}`,

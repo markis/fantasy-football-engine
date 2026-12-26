@@ -65,12 +65,15 @@ func (s *Server) registerSleeperGraphQLTools() {
 		},
 	})
 	s.registerTool(Tool{
-		Name:        "sleeper_player_stats",
-		Description: "Get a player's season totals from Sleeper, or the rows of one week's game when week is given.",
+		Name: "sleeper_player_stats",
+		Description: "Get a player's season totals from Sleeper, or the rows of one week's game when week is given. " +
+			descUnclearName,
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
-				paramPlayerID:   map[string]any{schemaType: schemaTypeString},
+				paramPlayerID: map[string]any{
+					schemaType: schemaTypeString, schemaDescription: descPlayerRef + ". Of a sport other than the NFL, the ID only",
+				},
 				paramWeek:       map[string]any{schemaType: schemaTypeInteger},
 				paramSeason:     map[string]any{schemaType: schemaTypeString, schemaDescription: descCurrentSeason},
 				paramSeasonType: map[string]any{schemaType: schemaTypeString, schemaDefault: seasonTypeRegular},
@@ -82,7 +85,11 @@ func (s *Server) registerSleeperGraphQLTools() {
 		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			q := statQueryArgs(args)
-			return s.query.PlayerStats(ctx, getStr(args, paramPlayerID), &q)
+			stats := func(playerID string) (any, error) { return s.query.PlayerStats(ctx, playerID, &q) }
+			if q.Sport != "" && q.Sport != sportNFL { // the player table has nobody else to give an id for
+				return stats(getStr(args, paramPlayerID))
+			}
+			return s.withPlayer(ctx, args, stats)
 		},
 	})
 	s.registerTool(Tool{
@@ -171,6 +178,10 @@ func (s *Server) registerSleeperGraphQLTools() {
 				getStr(args, paramSeasonType), getInt(args, paramWeek, 0), getStr(args, paramGameID))
 		},
 	})
+	playerIDList := map[string]any{
+		schemaType: schemaTypeArray, schemaItems: map[string]any{schemaType: schemaTypeString},
+		schemaDescription: "Sleeper player IDs, not names",
+	}
 	s.registerTool(Tool{
 		Name: "sleeper_create_transaction",
 		Description: "Add and/or drop players on your roster in one of your Sleeper leagues. This changes the real " +
@@ -181,8 +192,8 @@ func (s *Server) registerSleeperGraphQLTools() {
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
 				paramLeagueID: map[string]any{schemaType: schemaTypeString},
-				paramAdds:     map[string]any{schemaType: schemaTypeArray, schemaItems: map[string]any{schemaType: schemaTypeString}},
-				paramDrops:    map[string]any{schemaType: schemaTypeArray, schemaItems: map[string]any{schemaType: schemaTypeString}},
+				paramAdds:     playerIDList,
+				paramDrops:    playerIDList,
 				paramType: map[string]any{
 					schemaType:    schemaTypeString,
 					schemaDefault: txnTypeFreeAgent,

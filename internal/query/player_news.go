@@ -46,14 +46,14 @@ const playerNewsSQL = `
 	ORDER BY wanted.n, ni.published_at DESC NULLS LAST`
 
 // GetPlayerNews returns the newest articles that name each player, in one query
-// for all of them. A player that the player table does not know reports
-// found=false. Without a positive days or perPlayer the defaults apply; story
+// for all of them. A player is a Sleeper id or a name; one that is unknown or unclear
+// reports found=false, as in GetPlayers. Without a positive days or perPlayer the defaults apply; story
 // text is included only when includeStory is set.
-func (s *Service) GetPlayerNews(ctx context.Context, playerIDs []string, days, perPlayer int, includeStory bool) ([]map[string]any, error) {
-	if len(playerIDs) > maxNewsPlayers {
-		return nil, fmt.Errorf("%w: %d requested, at most %d", errTooManyPlayerIDs, len(playerIDs), maxNewsPlayers)
+func (s *Service) GetPlayerNews(ctx context.Context, refs []string, days, perPlayer int, includeStory bool) ([]map[string]any, error) {
+	if len(refs) > maxNewsPlayers {
+		return nil, fmt.Errorf("%w: %d requested, at most %d", errTooManyPlayerIDs, len(refs), maxNewsPlayers)
 	}
-	players, err := s.GetPlayers(ctx, playerIDs)
+	players, err := s.GetPlayers(ctx, refs)
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +171,8 @@ func (s *Service) sharedNames(ctx context.Context, names []string) ([]string, er
 // non-breaking ones, and hyphens.
 const nameGap = "[\\s\u00a0\u2010\u2011\u2013-]+"
 
-// accented lists the spellings of the letters that names have with accents.
+// accented lists the spellings of the letters that names have with accents, the
+// plain one first.
 var accented = []string{"aáàâäãå", "cç", "eéèêë", "iíìîï", "nñ", "oóòôöõ", "uúùûü"}
 
 // namePattern returns a case-insensitive Postgres regular expression that finds a
@@ -179,13 +180,7 @@ var accented = []string{"aáàâäãå", "cç", "eéèêë", "iíìîï", "nñ",
 // is also "AJ" and "A. J.", and "Ja'Marr" is also "Ja’Marr" and "JaMarr". It
 // leaves a suffix such as "Jr." out, because articles often do.
 func namePattern(name string) string {
-	parts := strings.FieldsFunc(name, func(r rune) bool { return unicode.IsSpace(r) || r == '-' })
-	if len(parts) > 2 {
-		switch strings.ToLower(strings.Trim(parts[len(parts)-1], ".")) {
-		case "jr", "sr", "ii", "iii", "iv", "v":
-			parts = parts[:len(parts)-1]
-		}
-	}
+	parts := cutNameSuffix(strings.FieldsFunc(name, func(r rune) bool { return unicode.IsSpace(r) || r == '-' }))
 	patterns := make([]string, 0, len(parts))
 	for _, part := range parts {
 		if pattern := namePartPattern(part); pattern != "" {
@@ -225,6 +220,16 @@ func namePartPattern(part string) string {
 		sb.WriteString(`\.?`)
 	}
 	return sb.String()
+}
+
+// plainLetter returns a lower-case letter without its accent.
+func plainLetter(r rune) rune {
+	for _, spellings := range accented {
+		if strings.ContainsRune(spellings, r) {
+			return rune(spellings[0])
+		}
+	}
+	return r
 }
 
 func letterPattern(r rune) string {

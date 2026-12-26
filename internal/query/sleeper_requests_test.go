@@ -74,7 +74,8 @@ func TestSleeperRESTRequests(t *testing.T) {
 				_, _ = io.WriteString(w, tt.body)
 			}))
 			defer server.Close()
-			got, err := tt.call(New(nil, nil, sleeper.New(server.URL)))
+			players := newFakePool(t, func(string) fakeResult { return fakeResult{types: playerRowTypes} })
+			got, err := tt.call(New(players, nil, sleeper.New(server.URL)))
 			if err != nil {
 				t.Fatal(err)
 			}

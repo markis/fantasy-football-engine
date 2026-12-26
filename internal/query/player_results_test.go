@@ -4,7 +4,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"ff-engine/internal/models"
@@ -17,23 +16,22 @@ const (
 
 func TestSearchPlayersResults(t *testing.T) {
 	db := newStagedDB(t, "", stagedReply{"FROM player p", fakeResult{
-		types: []uint32{
-			pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.Int4OID,
-			pgtype.TextOID, pgtype.BoolOID, pgtype.TextOID, pgtype.TextOID,
-		},
+		types: playerRowTypes,
 		rows: [][]string{
-			{"4984", "Josh Allen", "QB", "BUF", "30", "Active", "t", "Questionable", "QB"},
-			{"17", "NULL", "NULL", "", "NULL", "NULL", "f", "NULL", "NULL"},
+			{"4984", "Josh Allen", "QB", "BUF", "Active", "t", "30", "8", "QB", "Questionable", "Foot", "In a boot"},
+			{"17", "NULL", "NULL", "", "NULL", "f", "NULL", "NULL", "NULL", "NULL", "NULL", "NULL"},
 		},
 	}})
 	got, err := db.svc.SearchPlayers(t.Context(), "allen", new("QB"), 7)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Each column has to reach its own key: several share a type.
 	assertSameJSON(t, "SearchPlayers", got, []map[string]any{
 		{
-			"player_id": "4984", "full_name": "Josh Allen", "position": "QB", "team": "BUF",
-			"active": true, "age": 30, "injury_status": "Questionable",
+			"player_id": "4984", "full_name": "Josh Allen", "position": "QB", "team": "BUF", "status": "Active",
+			"active": true, "age": 30, "years_exp": 8, "depth_chart_position": "QB",
+			"injury_status": "Questionable", "injury_body_part": "Foot", "injury_notes": "In a boot",
 		},
 		{"player_id": "17", "full_name": "", "position": "", "team": "", "active": false},
 	})
@@ -41,29 +39,24 @@ func TestSearchPlayersResults(t *testing.T) {
 }
 
 func TestGetPlayerResults(t *testing.T) {
-	row := fakeResult{
-		types: []uint32{
-			pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.BoolOID,
-			pgtype.Int4OID, pgtype.Int4OID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
-		},
-		rows: [][]string{{"4984", "Josh Allen", "QB", "BUF", "Active", "t", "30", "8", "Out", "Foot", "In a boot"}},
-	}
 	db := newStagedDB(t, "",
-		stagedReply{"p.sleeper_player_id = '4984'", row},
-		stagedReply{"p.sleeper_player_id = '0'", fakeResult{types: row.types}},
+		stagedReply{"'{4984}'", fakeResult{types: playerMatchTypes, rows: [][]string{
+			{"4984", "Josh Allen", "QB", "BUF", "Active", "t", "30", "8", "QB", "Out", "Foot", "In a boot", "0", "9000"},
+		}}},
+		stagedReply{"'{0}'", fakeResult{types: playerMatchTypes}},
 	)
 	got, err := db.svc.GetPlayer(t.Context(), "4984")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Each column has to reach its own key: several share a type.
+	// No trade value: a profile does not say which source it would be from.
 	assertSameJSON(t, "GetPlayer", got, map[string]any{
 		"player_id": "4984", "full_name": "Josh Allen", "position": "QB", "team": "BUF", "status": "Active",
-		"active": true, "age": 30, "years_exp": 8,
+		"active": true, "age": 30, "years_exp": 8, "depth_chart_position": "QB",
 		"injury_status": "Out", "injury_body_part": "Foot", "injury_notes": "In a boot",
 	})
-	if got, err := db.svc.GetPlayer(t.Context(), "0"); !errors.Is(err, pgx.ErrNoRows) {
-		t.Errorf("unknown player: got %v with error %v, want ErrNoRows", got, err)
+	if got, err := db.svc.GetPlayer(t.Context(), "0"); !errors.Is(err, errPlayerNotFound) {
+		t.Errorf("unknown player: got %v with error %v, want errPlayerNotFound", got, err)
 	}
 }
 
@@ -281,22 +274,28 @@ func TestEvaluateTradePricesDraftPicks(t *testing.T) {
 }
 
 func TestEvaluateTradeItemsAndTotals(t *testing.T) {
-	types := []uint32{pgtype.TextOID, pgtype.TextOID, pgtype.Int4OID}
+	player := func(id, name, position, value string) fakeResult {
+		return fakeResult{types: playerMatchTypes, rows: [][]string{{
+			id, name, position, "BUF", "Active", "t", "30", "8", position, "NULL", "NULL", "NULL", "0", value,
+		}}}
+	}
 	db := newStagedDB(t, "",
-		stagedReply{"'%allen%'", fakeResult{types: types, rows: [][]string{{"4984", "Josh Allen", "9000"}}}},
-		stagedReply{"'%kicker%'", fakeResult{types: types, rows: [][]string{{"17", "Some Kicker", "NULL"}}}},
-		stagedReply{"'%nobody%'", fakeResult{types: types}},
-		stagedReply{"'%broken%'", fakeResult{types: types, fails: true}},
+		stagedReply{"'{joshallen,", player("4984", "Josh Allen", "QB", "9000")},
+		stagedReply{"'{somekicker,", player("17", "Some Kicker", "K", "NULL")},
+		stagedReply{"'{broken,", fakeResult{types: playerMatchTypes, fails: true}},
+		stagedReply{"JOIN player p", fakeResult{types: playerMatchTypes}},
 	)
-	got, err := db.svc.EvaluateTrade(t.Context(), []string{" Allen ", " "}, []string{"kicker", "nobody"}, "lg", new(false))
+	got, err := db.svc.EvaluateTrade(t.Context(), []string{" Josh Allen ", " "}, []string{"some kicker", "nobody"}, "lg", new(false))
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Counted as 0, a missing value would turn the difference around: there is none.
 	assertSameJSON(t, "EvaluateTrade", got, map[string]any{
-		"give": []map[string]any{{"player_id": "4984", "full_name": "Josh Allen", "trade_value": 9000, "found": true}},
+		"give": []map[string]any{{
+			"player_id": "4984", "full_name": "Josh Allen", "position": "QB", "team": "BUF", "trade_value": 9000, "found": true,
+		}},
 		"get": []map[string]any{
-			{"player_id": "17", "full_name": "Some Kicker", "found": true},
+			{"player_id": "17", "full_name": "Some Kicker", "position": "K", "team": "BUF", "found": true},
 			{"name": "nobody", "found": false},
 		},
 		"give_total": 9000, "get_total": 0, "league_id": "lg",
@@ -304,8 +303,8 @@ func TestEvaluateTradeItemsAndTotals(t *testing.T) {
 		"recommendation": "incomplete: an item has no trade value",
 	})
 	// Either gap alone makes the verdict incomplete.
-	for _, name := range []string{"kicker", "nobody"} {
-		got, err := db.svc.EvaluateTrade(t.Context(), []string{"allen"}, []string{name}, "", new(false))
+	for _, name := range []string{"some kicker", "nobody"} {
+		got, err := db.svc.EvaluateTrade(t.Context(), []string{"josh allen"}, []string{name}, "", new(false))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -314,7 +313,7 @@ func TestEvaluateTradeItemsAndTotals(t *testing.T) {
 		}
 	}
 	// A failure on the second side must not leave the first one standing alone.
-	if got, err := db.svc.EvaluateTrade(t.Context(), []string{"allen"}, []string{"broken"}, "", new(false)); err == nil {
+	if got, err := db.svc.EvaluateTrade(t.Context(), []string{"josh allen"}, []string{"broken"}, "", new(false)); err == nil {
 		t.Errorf("got %v, want the database error", got)
 	}
 }

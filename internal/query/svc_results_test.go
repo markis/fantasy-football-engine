@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"ff-engine/internal/models"
@@ -134,11 +133,15 @@ func TestServicePlayerLookupArguments(t *testing.T) {
 		t.Errorf("search arguments = %q, want the name in lower case and the position", args)
 	}
 
-	if got, err := service.GetPlayer(ctx, "4046"); !errors.Is(err, pgx.ErrNoRows) {
-		t.Errorf("GetPlayer = %v, %v, want pgx.ErrNoRows for an unknown player", got, err)
+	if got, err := service.GetPlayer(ctx, "4046"); !errors.Is(err, errPlayerNotFound) {
+		t.Errorf("GetPlayer = %v, %v, want errPlayerNotFound for an unknown player", got, err)
 	}
-	if args := wire.statements("")[1].args; !slices.Equal(args, []string{"4046"}) {
+	if args := wire.statements("")[1].args; !slices.Contains(args, "{4046}") {
 		t.Errorf("player arguments = %q, want the id", args)
+	}
+	// An id says whom it means: there is no name to look for.
+	if n := len(wire.statements("")); n != 2 {
+		t.Errorf("sent %d statements, want one for the search and one for the id", n)
 	}
 }
 
@@ -226,14 +229,13 @@ func TestServiceFreeAgentResults(t *testing.T) {
 }
 
 func TestServiceEvaluateTradeTotals(t *testing.T) {
-	values := map[string][]string{
-		"%allen%":  {"1", "Josh Allen", "7000"},
-		"%hall%":   {"2", "Breece Hall", "6400"},
-		"%nabers%": {"3", "Malik Nabers", "6500"},
-	}
+	values := map[string]string{"4984": "7000", "8155": "6400", "11632": "6500"}
 	wire := newSvcWireDB(t, func(s svcWireStmt) svcWireReply {
-		reply := svcWireReply{types: []uint32{pgtype.TextOID, pgtype.TextOID, pgtype.Int4OID}}
-		if row, ok := values[s.args[2]]; ok {
+		reply := svcWireReply{types: playerMatchTypes}
+		id := strings.Trim(s.args[1], "{}")
+		if value, ok := values[id]; ok {
+			row := svcPlayerMatch(0, id, "Player "+id, "WR", "NYG", 23, 3)
+			row[len(row)-1] = value
 			reply.rows = [][]string{row}
 		}
 		return reply
@@ -245,9 +247,9 @@ func TestServiceEvaluateTradeTotals(t *testing.T) {
 		delta     int
 		verdict   string
 	}{
-		{"Allen", "Hall", 600, "you're overpaying"},
-		{"Hall", "Allen", -600, "good deal for you"},
-		{"Allen", "Nabers", 500, "fair"},
+		{"4984", "8155", 600, "you're overpaying"},
+		{"8155", "4984", -600, "good deal for you"},
+		{"4984", "11632", 500, "fair"},
 	} {
 		give := []string{" " + tt.give + " ", ""}
 		got, err := service.EvaluateTrade(context.Background(), give, []string{tt.get}, svcLeagueWithMarket, new(true))
@@ -259,17 +261,17 @@ func TestServiceEvaluateTradeTotals(t *testing.T) {
 		}
 	}
 	// The league has its own FantasyCalc market.
-	if args := wire.statements("FROM player p")[0].args[:2]; !slices.Equal(args, []string{"FantasyCalc", "1"}) {
+	if args := wire.statements("JOIN player p")[0].args[3:5]; !slices.Equal(args, []string{"FantasyCalc", "1"}) {
 		t.Errorf("values from %q, want FantasyCalc market 1", args)
 	}
 
-	got, err := service.EvaluateTrade(context.Background(), []string{"Nobody"}, []string{"Hall"}, svcLeagueWithoutMarket, new(false))
+	got, err := service.EvaluateTrade(context.Background(), []string{"Nobody"}, []string{"8155"}, svcLeagueWithoutMarket, new(false))
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertSameJSON(t, "unknown player", got["give"], []map[string]any{{"name": "Nobody", "found": false}})
 	stmts := wire.statements("")
-	if args := stmts[len(stmts)-1].args[:2]; !slices.Equal(args, []string{"Dynasty Daddy", "14"}) {
+	if args := stmts[len(stmts)-1].args[3:5]; !slices.Equal(args, []string{"Dynasty Daddy", "14"}) {
 		t.Errorf("values from %q, want Dynasty Daddy market 14 for a league without its own", args)
 	}
 }

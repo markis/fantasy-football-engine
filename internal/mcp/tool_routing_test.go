@@ -151,7 +151,7 @@ func TestToolDispatch_Database(t *testing.T) {
 func TestToolDispatch_UnknownNames(t *testing.T) {
 	backends := newDispatchBackends(t)
 	for _, tc := range []struct{ tool, arguments, wantSQL string }{
-		{"get_player", `{"player_id":"4046"}`, "sleeper_player_id = 4046"},
+		{"get_player", `{"player_id":"4046"}`, "{4046}"},
 		{"manager_profile", `{"username":"someone"}`, "username = someone"},
 	} {
 		text, failed := backends.callTool(t, tc.tool, tc.arguments)

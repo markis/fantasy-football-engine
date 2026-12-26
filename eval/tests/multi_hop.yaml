@@ -92,7 +92,9 @@
           evaluate_trade:
             superflex: true
           player_trade_value:
-            player_id: 4984 # Josh Allen
+            any_of:
+              - player_id: Josh Allen
+              - player_id: 4984
         custom_check: draft_pick_priced
         must_include_any:
           - ["Josh Allen"]
@@ -127,7 +129,9 @@
           evaluate_trade:
             superflex: false
           player_trade_value:
-            player_id: 7564 # Ja'Marr Chase
+            any_of:
+              - player_id: Ja'Marr Chase
+              - player_id: 7564
         custom_check: draft_pick_priced
         must_include_any:
           - ["Ja'Marr Chase", "Chase"]
@@ -158,7 +162,6 @@
         max_latency_ms: 35000
         must_call:
           - manager_profile
-          - search_players
           - leaguemate_overlap
         must_include_any:
           - ["Bijan Robinson", "Bijan"]
@@ -186,7 +189,6 @@
         category: multi_hop
         max_latency_ms: 35000
         must_call:
-          - search_players
           - leaguemate_overlap
           - manager_profile
         must_include_any:
@@ -194,9 +196,9 @@
     - type: llm-rubric
       transform: file://assertions/judge_transform.js
       value: >
-        GROUNDEDNESS: Resolves Breece Hall's player_id via search_players, identifies the top non-owner
-        manager from leaguemate_overlap with exact share count, and summarizes that manager's leagues,
-        win-loss record, and multi-league holdings from manager_profile.
+        GROUNDEDNESS: Identifies the top non-owner manager of Breece Hall from leaguemate_overlap with
+        the exact share count, and summarizes that manager's leagues, win-loss record, and multi-league
+        holdings from manager_profile.
         COMPLETENESS & FORMAT FIT: Answers both parts of the question without fabricating manager stats.
 
 - description: "[multihop_roster_contention_audit] Dynasty roster contention vs. rebuild audit"

@@ -12,17 +12,29 @@ import (
 	"ff-engine/internal/sleeper"
 )
 
-func TestServiceTrendingPlayersDefaults(t *testing.T) {
+// Sleeper sends ids only. Nobody can answer with those, so the names come along.
+func TestServiceTrendingPlayers(t *testing.T) {
 	var requested string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requested = r.URL.String()
-		_, _ = io.WriteString(w, `[{"player_id":"4046","count":9}]`)
+		_, _ = io.WriteString(w, `[{"player_id":"4046","count":90},{"player_id":"99999","count":12},{"player_id":"8136","count":7}]`)
 	}))
 	defer srv.Close()
-	got, err := New(nil, nil, sleeper.New(srv.URL)).GetTrendingPlayers(context.Background(), "", 0, 0)
-	items, _ := got["items"].([]sleeper.TrendingPlayer)
-	if err != nil || len(items) != 1 || items[0].PlayerID != "4046" {
-		t.Errorf("players = %+v, %v, want the one Sleeper sent", got, err)
+	players := newFakePool(t, func(string) fakeResult {
+		return fakeResult{types: playerRowTypes, rows: [][]string{
+			{"4046", "Patrick Mahomes", "QB", "KC", "Active", "t", "31", "9", "QB", "NULL", "NULL", "NULL"},
+		}}
+	})
+	got, err := New(players, nil, sleeper.New(srv.URL)).GetTrendingPlayers(context.Background(), "", 2, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSameJSON(t, "trending players", got["items"], []map[string]any{
+		{"player_id": "4046", "full_name": "Patrick Mahomes", "position": "QB", "team": "KC", "count": 90},
+		{"player_id": "99999", "count": 12}, // too new for the player table
+	})
+	if got["total"] != 3 {
+		t.Errorf("total = %v, want 3", got["total"])
 	}
 	if want := "/players/nfl/trending/add?lookback_hours=24&limit=200"; requested != want {
 		t.Errorf("requested %q, want %q", requested, want)

@@ -784,6 +784,31 @@ test('formatOutputForJudge keeps both sides of a trade when the calculator is as
   assert.match(formatted, /incomplete: an item has no trade value/);
 });
 
+test('formatOutputForJudge keeps the profiles that a repeated lookup returned, also for an unclear name', () => {
+  const profile = (player_id, full_name, position, team) => ({
+    player_id, full_name, position, team, active: true, status: 'Active', age: 27, years_exp: 6,
+    depth_chart_position: `${position}1`, injury_notes: 'x'.repeat(200),
+  });
+  const call = (player_id, output) => ({ name: 'get_player', input: { player_id }, output: JSON.stringify(output), is_error: false });
+  const formatted = formatOutputForJudge('Answer.', {
+    metadata: {
+      toolCalls: [
+        call('Josh Allen', profile('4984', 'Josh Allen', 'QB', 'BUF')),
+        call('Justin Jefferson', {
+          name: 'Justin Jefferson',
+          found: false,
+          candidates: [profile('6794', 'Justin Jefferson', 'WR', 'MIN'), profile('13524', 'Justin Jefferson', 'LB', 'CLE')],
+        }),
+        call('6794', profile('6794', 'Justin Jefferson', 'WR', 'MIN')),
+      ],
+    },
+  });
+  assert.match(formatted, /\[compacted\]/);
+  assert.match(formatted, /"full_name":"Josh Allen"[^}]*"depth_chart_position":"QB1"[^}]*"years_exp":6/);
+  assert.match(formatted, /"candidates":\[\{"full_name":"Justin Jefferson","position":"WR","team":"MIN"/);
+  assert.match(formatted, /"position":"LB","team":"CLE"/);
+});
+
 test('formatOutputForJudge keeps the usernames of compacted owners', () => {
   const owners = Array.from({ length: 10 }, (_, i) => ({ user_id: String(i), username: `manager${i}`, total_leagues: 9, leagues: 'x'.repeat(300) }));
   const formatted = formatOutputForJudge('Answer.', {
