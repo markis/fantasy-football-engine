@@ -71,6 +71,8 @@ providers:
 # fail with "Could not extract JSON". The wrapper asks for JSON, falls back to the
 # reasoning field, and hands Promptfoo an already-normalised verdict object.
 defaultTest:
+  vars:
+    today: file://prompts/today.js
   options:
     provider:
       id: file://providers/judge_provider.mjs

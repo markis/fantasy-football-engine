@@ -97,6 +97,7 @@
         expected_args:
           sleeper_season_stats:
             positions: WR
+        custom_check: current_season
         must_include_any:
           - ["PPR", "points", "pts", "fpts"]
     - type: llm-rubric
@@ -123,6 +124,7 @@
           sleeper_weekly_stats:
             week: 1
             positions: QB
+        custom_check: current_season
         must_include_any:
           - ["Week 1", "week 1"]
     - type: llm-rubric
