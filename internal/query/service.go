@@ -483,13 +483,17 @@ func (s *Service) SearchPlayers(ctx context.Context, query string, position *str
 	return result, nil
 }
 
+// playerNameExpr is a player's full name. Sleeper gives a team defense a first and
+// last name ("Buffalo", "Bills") but no full name.
+const playerNameExpr = "COALESCE(NULLIF(p.full_name, ''), concat_ws(' ', p.first_name, p.last_name)) AS full_name"
+
 // GetPlayer returns full player profile.
 func (s *Service) GetPlayer(ctx context.Context, playerID string) (map[string]any, error) {
 	var sleeperID, fullName, pos, team, status, injStatus, injBodyPart, injNotes *string
 	var age, yearsExp *int
 	var active bool
 	err := s.pool.QueryRow(ctx, `
-		SELECT p.sleeper_player_id, p.full_name, p.position,
+		SELECT p.sleeper_player_id, `+playerNameExpr+`, p.position,
 		       COALESCE(NULLIF(p.team_abbr, ''), p.team, '') AS team,
 		       p.status, p.active, p.age, p.years_exp,
 		       p.injury_status, p.injury_body_part, p.injury_notes
@@ -522,7 +526,7 @@ func (s *Service) GetPlayers(ctx context.Context, playerIDs []string) ([]map[str
 	}
 
 	rows, err := s.pool.Query(ctx, `
-		SELECT p.sleeper_player_id, p.full_name, p.position,
+		SELECT p.sleeper_player_id, `+playerNameExpr+`, p.position,
 		       COALESCE(NULLIF(p.team_abbr, ''), p.team, '') AS team,
 		       p.status, p.active, p.age, p.years_exp,
 		       p.injury_status, p.injury_body_part, p.injury_notes
@@ -1255,8 +1259,7 @@ type rosterRow struct {
 // fetchRosterValues looks up a roster's players by Sleeper ID, in one batched
 // query instead of one QueryRow per player. The LEFT JOIN still means an
 // unranked player gets a row with a nil trade value; a player missing from the
-// player table entirely is missing from the result. Sleeper gives a team defense
-// a first and last name ("Buffalo", "Bills") but no full name.
+// player table entirely is missing from the result.
 func (s *Service) fetchRosterValues(
 	ctx context.Context,
 	players []string,
@@ -1270,7 +1273,7 @@ func (s *Service) fetchRosterValues(
 	}
 	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
 		SELECT p.sleeper_player_id,
-		       COALESCE(NULLIF(p.full_name, ''), concat_ws(' ', p.first_name, p.last_name)) AS full_name, p.position,
+		       `+playerNameExpr+`, p.position,
 		       COALESCE(NULLIF(p.team_abbr, ''), p.team, '') AS team, p.age, %s
 		FROM player p LEFT JOIN player_ranking r ON r.player_id = p.id AND r.source = $1 AND r.market = $2
 		WHERE p.sleeper_player_id = ANY($3)
@@ -1332,4 +1335,14 @@ func rankingColumns(source string, superflex bool) (string, string, string) {
 	oCol = "r.sf_overall_rank"
 	pCol = "r.sf_position_rank"
 	return vCol, oCol, pCol
+}
+
+// strField returns the string a tool result map holds under key, or "" when it
+// holds something else or nothing at all.
+func strField(m map[string]any, key string) string {
+	s, ok := m[key].(string)
+	if !ok {
+		return ""
+	}
+	return s
 }

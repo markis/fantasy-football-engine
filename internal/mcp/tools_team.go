@@ -78,7 +78,7 @@ func (s *Server) registerTeamTools() {
 					schemaType:        schemaTypeArray,
 					schemaItems:       map[string]any{schemaType: schemaTypeString},
 					schemaDescription: "Sleeper user IDs to price; omit for every team in the league",
-					"maxItems":        maxLeagueUsers,
+					schemaMaxItems:    maxLeagueUsers,
 				},
 				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDescription: descLeagueSuperflex},
 			},
