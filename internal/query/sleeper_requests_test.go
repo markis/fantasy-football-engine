@@ -184,8 +184,8 @@ func graphQLServiceCalls(t *testing.T, svc *Service) map[string]func() error {
 			return err
 		},
 		"PlayerStats": func() error { _, err := svc.PlayerStats(ctx, "4984", week()); return err },
-		"SeasonStats": func() error { _, err := svc.SeasonStats(ctx, week()); return err },
-		"WeeklyStats": func() error { _, err := svc.WeeklyStats(ctx, week()); return err },
+		"SeasonStats": func() error { _, err := svc.SeasonStats(ctx, week(), false); return err },
+		"WeeklyStats": func() error { _, err := svc.WeeklyStats(ctx, week(), false); return err },
 		"Scores":      func() error { _, err := svc.Scores(ctx, "", "2026", "", 3, ""); return err },
 		"CreateLeagueTransaction with a roster": func() error {
 			_, err := svc.CreateLeagueTransaction(ctx, &TransactionRequest{LeagueID: "lg", Adds: []string{"1"}, RosterID: 2, Confirm: true})
@@ -261,8 +261,8 @@ func TestStatQueriesReportFailedSeasonLookup(t *testing.T) {
 	svc.SetSleeperGraphQL(fake.client)
 	for name, call := range map[string]func() error{
 		"PlayerStats": func() error { _, err := svc.PlayerStats(t.Context(), "4984", &sleeper.StatQuery{}); return err },
-		"SeasonStats": func() error { _, err := svc.SeasonStats(t.Context(), &sleeper.StatQuery{}); return err },
-		"WeeklyStats": func() error { _, err := svc.WeeklyStats(t.Context(), &sleeper.StatQuery{}); return err },
+		"SeasonStats": func() error { _, err := svc.SeasonStats(t.Context(), &sleeper.StatQuery{}, false); return err },
+		"WeeklyStats": func() error { _, err := svc.WeeklyStats(t.Context(), &sleeper.StatQuery{}, false); return err },
 		"Scores":      func() error { _, err := svc.Scores(t.Context(), "", "", "", 0, ""); return err },
 	} {
 		before := len(fake.recorded())

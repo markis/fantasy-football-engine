@@ -36,10 +36,15 @@ const (
 	seasonTypeRegular = "regular"
 	txnTypeFreeAgent  = "free_agent"
 
-	defaultStatLimit = 25
+	defaultStatLimit = 10
 	maxStatLimit     = 100
 	defaultTxnLimit  = 50
 	maxTxnLimit      = 500
+	// The REST transaction endpoint has no limit of its own: a Week 1 sweep
+	// came back as 111 rows (89 KB) with every failed waiver claim. The tool
+	// returns ten by default; a caller who wants the sweep raises the limit.
+	defaultRestTxnLimit = 10
+	maxRestTxnLimit     = 500
 )
 
 // SetSleeperGraphQL wires the client behind the Sleeper GraphQL tools.
@@ -112,11 +117,12 @@ func (s *Service) PlayerStats(ctx context.Context, playerID string, q *sleeper.S
 	if err != nil {
 		return nil, withGraphQLErrorHint(err)
 	}
-	return statViews(rows), nil
+	return statViews(rows, nil), nil
 }
 
-// SeasonStats returns season totals for a season's players, best first.
-func (s *Service) SeasonStats(ctx context.Context, q *sleeper.StatQuery) ([]map[string]any, error) {
+// SeasonStats returns season totals for a season's players, best first. With
+// allStats false each row keeps only the headline stat columns.
+func (s *Service) SeasonStats(ctx context.Context, q *sleeper.StatQuery, allStats bool) ([]map[string]any, error) {
 	client, err := s.graphqlClient(false)
 	if err != nil {
 		return nil, withGraphQLErrorHint(err)
@@ -128,11 +134,12 @@ func (s *Service) SeasonStats(ctx context.Context, q *sleeper.StatQuery) ([]map[
 	if err != nil {
 		return nil, withGraphQLErrorHint(err)
 	}
-	return statViews(rows), nil
+	return statViews(rows, quotedColumns(q, allStats)), nil
 }
 
 // WeeklyStats returns the game rows of one week across the league, best first.
-func (s *Service) WeeklyStats(ctx context.Context, q *sleeper.StatQuery) ([]map[string]any, error) {
+// With allStats false each row keeps only the headline stat columns.
+func (s *Service) WeeklyStats(ctx context.Context, q *sleeper.StatQuery, allStats bool) ([]map[string]any, error) {
 	client, err := s.graphqlClient(false)
 	if err != nil {
 		return nil, withGraphQLErrorHint(err)
@@ -147,7 +154,7 @@ func (s *Service) WeeklyStats(ctx context.Context, q *sleeper.StatQuery) ([]map[
 	if err != nil {
 		return nil, withGraphQLErrorHint(err)
 	}
-	return statViews(rows), nil
+	return statViews(rows, quotedColumns(q, allStats)), nil
 }
 
 // Scores returns the games of a week, or one game when gameID is set.
@@ -362,13 +369,60 @@ func statView(row *sleeper.PlayerStat) map[string]any {
 	return item
 }
 
-// statViews converts stat rows.
-func statViews(rows []sleeper.PlayerStat) []map[string]any {
+// statViews converts stat rows. With columns set, each row's stats map is cut
+// to those columns.
+func statViews(rows []sleeper.PlayerStat, columns []string) []map[string]any {
 	items := make([]map[string]any, 0, len(rows))
 	for i := range rows {
-		items = append(items, statView(&rows[i]))
+		item := statView(&rows[i])
+		if columns != nil {
+			item["stats"] = pickStats(rows[i].Stats, columns)
+		}
+		items = append(items, item)
 	}
 	return items
+}
+
+// quotedStatKeys are the NFL stat columns a fantasy answer cites. A Sleeper stat
+// row also carries quarter and half splits, distance buckets, red-zone and
+// first-down splits — several times as many keys, and every one is re-sent to
+// the model on each turn. include_all_stats returns them.
+var quotedStatKeys = [...]string{
+	"gp", "gms_active",
+	"pts_ppr", "pts_half_ppr", "pts_std", "pts_idp",
+	"rank_ppr", "pos_rank_ppr", "rank_half_ppr", "pos_rank_half_ppr", "rank_std", "pos_rank_std",
+	"pass_att", "pass_cmp", "pass_yd", "pass_td", "pass_int", "pass_rtg", "pass_2pt",
+	"rush_att", "rush_yd", "rush_td", "rush_2pt",
+	"rec", "rec_tgt", "rec_yd", "rec_td", "rec_2pt",
+	"fum", "fum_lost", "anytime_tds",
+	"fgm", "fga", "fgmiss", "xpm", "xpa", "xpmiss",
+	// Team defenses.
+	"sack", "int", "ff", "fum_rec", "safe", "def_td", "def_st_td", "pts_allow", "yds_allow", "tkl", "tkl_loss",
+	// Defensive players: Sleeper prefixes all of their counters.
+	"idp_tkl", "idp_tkl_solo", "idp_tkl_ast", "idp_tkl_loss", "idp_sack", "idp_qb_hit",
+	"idp_int", "idp_pass_def", "idp_ff", "idp_fum_rec", "idp_def_td",
+}
+
+// quotedColumns returns the columns a list query is cut to, or nil for every
+// column. The list names the columns of NFL results: another sport has other
+// stats, and a projection row is short and carries the ADPs. The column that
+// ranks the rows always stays.
+func quotedColumns(q *sleeper.StatQuery, allStats bool) []string {
+	if allStats || q.Sport != sportNFL || orDefault(q.Category, "stat") != "stat" {
+		return nil
+	}
+	return append(quotedStatKeys[:len(quotedStatKeys):len(quotedStatKeys)], q.OrderBy)
+}
+
+// pickStats keeps the wanted columns a stats map has.
+func pickStats(stats map[string]any, columns []string) map[string]any {
+	kept := make(map[string]any, len(columns))
+	for _, key := range columns {
+		if value, ok := stats[key]; ok {
+			kept[key] = value
+		}
+	}
+	return kept
 }
 
 // scoreParts are the metadata keys that add up to a team's score.
@@ -380,7 +434,7 @@ func scoreView(row *sleeper.GameScore) map[string]any {
 	md := orEmptyMap(row.Metadata)
 	item := map[string]any{
 		"game_id":    row.GameID,
-		"status":     row.Status,
+		colStatus:    row.Status,
 		"home_team":  mapString(md, "home_team"),
 		"away_team":  mapString(md, "away_team"),
 		"home_score": totalScore(md, "home"),

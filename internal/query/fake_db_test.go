@@ -202,7 +202,7 @@ func TestQueriesReportFailedStatements(t *testing.T) {
 	calls["GetPlayer"] = func() (any, error) { return svc.GetPlayer(ctx, "4046") }
 	calls["EvaluateTrade"] = func() (any, error) { return svc.EvaluateTrade(ctx, []string{"a"}, []string{"b"}, "", new(false)) }
 	calls["EvaluateRoster"] = func() (any, error) { return svc.EvaluateRoster(ctx, "1", "me", new(false)) }
-	calls["LeaguemateOverlap"] = func() (any, error) { return svc.LeaguemateOverlap(ctx, "4046", false) }
+	calls["LeaguemateOverlap"] = func() (any, error) { return svc.LeaguemateOverlap(ctx, "4046", false, 0) }
 	calls["ManagerProfile"] = func() (any, error) { return svc.ManagerProfile(ctx, "someone") }
 	calls["fetchTradeAssets"] = func() (any, error) { return svc.fetchTradeAssets(ctx, []string{"1"}) }
 	calls["fetchLeagueManagers"] = func() (any, error) { return svc.fetchLeagueManagers(ctx, []string{"1"}) }

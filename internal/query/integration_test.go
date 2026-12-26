@@ -302,7 +302,7 @@ func TestIntegration_LeaguemateTools(t *testing.T) {
 	}
 
 	s := New(pool, nil, nil)
-	overlap, err := s.LeaguemateOverlap(t.Context(), "p1", false)
+	overlap, err := s.LeaguemateOverlap(t.Context(), "p1", false, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestIntegration_LeaguemateTools(t *testing.T) {
 	if overlap["owner_owns"] != true || len(owners) != 1 || owners[0]["user_id"] != "u_rival" {
 		t.Errorf("LeaguemateOverlap(includeOwner=false) = %v", overlap)
 	}
-	withOwner, err := s.LeaguemateOverlap(t.Context(), "p1", true)
+	withOwner, err := s.LeaguemateOverlap(t.Context(), "p1", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,6 +333,42 @@ func TestIntegration_LeaguemateTools(t *testing.T) {
 	}
 	if len(trades) != 1 || trades[0]["is_owner_league"] != true {
 		t.Errorf("PlayerTradeValue = %v, want 1 trade with is_owner_league=true", trades)
+	}
+}
+
+// c owns the player in three leagues, a and b in two each, and mate only in yours.
+func TestIntegration_LeaguemateOverlapOrderAndLimit(t *testing.T) {
+	pool := dbtest.Migrated(t)
+	for _, sql := range []string{
+		`INSERT INTO sleeper_user (user_id, username) VALUES ('mate', 'mate'), ('c', 'c'), ('b', 'b'), ('a', 'a')`,
+		`INSERT INTO league (league_id, name, is_owner_league) VALUES ('mine', 'Home', true)`,
+		`INSERT INTO league (league_id, name) SELECT 'away' || n, 'Away ' || n FROM generate_series(1, 7) n`,
+		`INSERT INTO league_manager (league_id, user_id, roster_id)
+			VALUES ('mine', 'mate', 1), ('away1', 'c', 1), ('away2', 'c', 1), ('away3', 'c', 1),
+			       ('away4', 'b', 1), ('away5', 'b', 1), ('away6', 'a', 1), ('away7', 'a', 1)`,
+		`INSERT INTO leaguemate_roster_player (league_id, roster_id, sleeper_player_id)
+			SELECT league_id, roster_id, 'p1' FROM league_manager`,
+	} {
+		dbtest.Exec(t, pool, sql)
+	}
+	s := New(pool, nil, nil)
+	for limit, want := range map[int][]string{
+		0: {"c", "a", "b", "mate"},
+		1: {"c", "mate"},
+		2: {"c", "a", "mate"},
+		3: {"c", "a", "b", "mate"},
+	} {
+		overlap, err := s.LeaguemateOverlap(t.Context(), "p1", false, limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		owners, _ := overlap["owners"].([]map[string]any)
+		if got := values(owners, "username"); !slices.Equal(got, want) {
+			t.Errorf("limit %d: owners %q, want %q", limit, got, want)
+		}
+		if overlap["owner_count"] != 4 || overlap["truncated"] != (len(want) < 4) {
+			t.Errorf("limit %d: owner_count=%v truncated=%v", limit, overlap["owner_count"], overlap["truncated"])
+		}
 	}
 }
 

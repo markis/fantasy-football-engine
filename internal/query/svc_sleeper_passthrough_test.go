@@ -127,8 +127,8 @@ func TestServiceGraphQLToolsReportFailures(t *testing.T) {
 			return err
 		},
 		"PlayerStats": func(s *Service) error { _, err := s.PlayerStats(ctx, "1", &sleeper.StatQuery{}); return err },
-		"SeasonStats": func(s *Service) error { _, err := s.SeasonStats(ctx, &sleeper.StatQuery{}); return err },
-		"WeeklyStats": func(s *Service) error { _, err := s.WeeklyStats(ctx, &sleeper.StatQuery{}); return err },
+		"SeasonStats": func(s *Service) error { _, err := s.SeasonStats(ctx, &sleeper.StatQuery{}, false); return err },
+		"WeeklyStats": func(s *Service) error { _, err := s.WeeklyStats(ctx, &sleeper.StatQuery{}, false); return err },
 		"Scores":      func(s *Service) error { _, err := s.Scores(ctx, "", "", "", 0, ""); return err },
 	}
 	for name, call := range calls {

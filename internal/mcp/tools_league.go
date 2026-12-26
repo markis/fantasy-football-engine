@@ -30,19 +30,31 @@ func (s *Server) registerLeagueTools() {
 		},
 	})
 	s.registerTool(Tool{
-		Name:        "get_user_leagues",
-		Description: "Fetch a Sleeper user's leagues for a season (sport nfl).",
+		Name: "get_user_leagues",
+		Description: "Fetch a Sleeper user's leagues for a season (sport nfl). Each league carries its id, " +
+			"name, format (dynasty/redraft, teams, scoring) and roster slots. Reception bonuses for RB/WR or by " +
+			"length, first-down points and points per attempt are listed only when they are not 0. Set full=true " +
+			"for Sleeper's raw league objects, with every setting and scoring value.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
 				paramUserID: map[string]any{schemaType: schemaTypeString},
 				paramSeason: map[string]any{schemaType: schemaTypeString, schemaDescription: descCurrentSeason},
+				paramFull: map[string]any{
+					schemaType:        schemaTypeBoolean,
+					schemaDefault:     false,
+					schemaDescription: "Return Sleeper's raw league objects instead of the format summary",
+				},
 			},
 			schemaRequired: []string{paramUserID},
 		},
 		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			return s.query.GetUserLeagues(ctx, getStr(args, paramUserID), getStr(args, paramSeason))
+			userID, season := getStr(args, paramUserID), getStr(args, paramSeason)
+			if getBool(args, paramFull) {
+				return s.query.GetUserLeagues(ctx, userID, season)
+			}
+			return s.query.GetUserLeagueSummaries(ctx, userID, season)
 		},
 	})
 	s.registerTool(Tool{
@@ -128,19 +140,48 @@ func (s *Server) registerLeagueTools() {
 		},
 	})
 	s.registerTool(Tool{
-		Name:        "get_league_transactions",
-		Description: "Fetch transactions (trades, waivers and free agent moves) for a Sleeper league in a given week.",
+		Name: "get_league_transactions",
+		Description: "Fetch transactions (trades, waivers and free agent moves) for a Sleeper league in a given week: " +
+			"adds, drops, draft picks, FAAB moved in a trade (waiver_budget) and any failure note, newest first. " +
+			"Returns only the 10 newest by default, and waiver claims can fill them all: set type to look for " +
+			"trades, raise limit, or pass envelope=true for {items,total,offset,next_offset} instead of a bare list.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
 				paramLeagueID: map[string]any{schemaType: schemaTypeString},
 				paramWeek:     map[string]any{schemaType: schemaTypeInteger},
+				paramType: map[string]any{
+					schemaType:        schemaTypeString,
+					schemaDescription: `Only "trade", "waiver", "free_agent" or "commissioner" moves; all types when empty`,
+				},
+				paramLimit: map[string]any{
+					schemaType:        schemaTypeInteger,
+					schemaDefault:     defaultRestTxnRows,
+					schemaDescription: "At most 500; a week can hold 100+ failed waiver claims",
+				},
+				paramOffset: map[string]any{schemaType: schemaTypeInteger, schemaDefault: 0},
+				paramEnvelope: map[string]any{
+					schemaType:        schemaTypeBoolean,
+					schemaDefault:     false,
+					schemaDescription: descPageEnvelope,
+				},
 			},
 			schemaRequired: []string{paramLeagueID, paramWeek},
 		},
 		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			return s.query.GetLeagueTransactions(ctx, getStr(args, paramLeagueID), getInt(args, paramWeek, 0))
+			page, err := s.query.LeagueTransactionSummaries(
+				ctx,
+				getStr(args, paramLeagueID),
+				getInt(args, paramWeek, 0),
+				getStr(args, paramType),
+				getInt(args, paramLimit, 0),
+				getInt(args, paramOffset, 0),
+			)
+			if err != nil {
+				return nil, err
+			}
+			return pageOrItems(page, getBoolDefault(args, paramEnvelope, false)), nil
 		},
 	})
 	s.registerTool(Tool{
