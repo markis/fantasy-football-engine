@@ -198,6 +198,28 @@ test('expected_args needs a matching call that got an answer', () => {
   assert.equal(run(ktc, call('get_rankings', { market: null, superflex: true })).pass, false);
 });
 
+test('expected_args accepts an omitted superflex when the call carries a league_id', () => {
+  const run = (expected_args, input) =>
+    assertMcpCase('Josh Allen for Drake Maye and a 2027 1st.', {
+      config: { expected_args },
+      providerResponse: {
+        metadata: { toolCalls: [{ name: 'evaluate_trade', input, output: '[]', is_error: false }] },
+      },
+    });
+  const trade = { give: ['Josh Allen'], get: ['Drake Maye', '2027 1st'] };
+  const superflex = { evaluate_trade: { superflex: true } };
+
+  // league_id present: the engine resolves the league's format, so the
+  // documented call without superflex is correct.
+  assert.equal(run(superflex, { ...trade, league_id: '1312178509908545536' }).pass, true);
+  assert.equal(run({ evaluate_trade: { superflex: false } }, { ...trade, league_id: '1' }).pass, true);
+  // No league_id: the omission is the 1QB default, so true is not satisfied.
+  assert.equal(run(superflex, trade).pass, false);
+  assert.equal(run({ evaluate_trade: { superflex: false } }, trade).pass, true);
+  // An explicit value is still checked.
+  assert.equal(run(superflex, { ...trade, league_id: '1', superflex: false }).pass, false);
+});
+
 test('checkOutputAnchors blocks TEAM_* rows and bare player IDs but allows calendar years', () => {
   const teamLeak = checkOutputAnchors(
     '1. Josh Allen - 34.2 pts\n2. TEAM_BUF - 31.0 pts',

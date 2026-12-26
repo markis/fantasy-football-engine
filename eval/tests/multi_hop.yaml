@@ -88,6 +88,8 @@
           - search_players
           - player_trade_value
         expected_args:
+          # The engine infers the format when league_id is passed, so an omitted
+          # superflex is as valid as an explicit true (see argMatchesExpected).
           evaluate_trade:
             superflex: true
         custom_check: draft_pick_not_zero

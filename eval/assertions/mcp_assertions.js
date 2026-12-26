@@ -265,9 +265,13 @@ function checkMustCallTools(trace, config) {
 function argMatchesExpected(toolName, actualInput, key, expectedVal) {
   const actualVal = actualInput?.[key];
 
-  // In evaluate_trade / get_rankings without league_id, omitting superflex defaults to false.
-  if (key === 'superflex' && expectedVal === false && actualVal === undefined) {
-    return !actualInput?.league_id;
+  // evaluate_trade and get_rankings resolve the format from the league and
+  // document superflex as optional. Omitting it without a league_id means the
+  // 1QB default (false); with a league_id the engine reads the league's own
+  // format, so an explicit value is not required and either one is satisfied.
+  if (key === 'superflex' && actualVal === undefined) {
+    const hasLeague = String(actualInput?.league_id ?? '').trim() !== '';
+    return hasLeague || expectedVal === false;
   }
 
   if (Array.isArray(actualVal) && typeof expectedVal === 'string') {
