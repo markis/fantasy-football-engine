@@ -9,7 +9,8 @@
 //   - repeated tools (>= 3 calls) are reduced to identity fields, headline stat
 //     numbers and a compacted `stats` block before truncation (numbers matter:
 //     rubrics ground on PPR points / games / snaps)
-//   - each call is truncated to PF_JUDGE_MAX_PER_CALL_CHARS (default 1500)
+//   - each call is truncated to PF_JUDGE_MAX_PER_CALL_CHARS (default 1500), or five
+//     times that if it returned a list: one bulk call stands in for many single ones
 //   - all evidence together is capped at PF_JUDGE_MAX_TOTAL_CHARS (default 18000)
 //
 // Dual-mode compatibility: Promptfoo loads `file://` strings inside external test YAML
@@ -19,6 +20,7 @@
 const DEFAULT_MAX_PER_CALL_CHARS = 1500;
 const DEFAULT_MAX_TOTAL_CHARS = 18000;
 const REPEAT_COMPACTION_THRESHOLD = 3;
+const LIST_BUDGET_FACTOR = 5;
 const MAX_ARGS_CHARS = 160;
 const KEY_FIELDS = [
   'full_name',
@@ -164,16 +166,41 @@ function compactJsonOutput(text) {
   return text;
 }
 
+// Drops the indentation of a JSON output, which costs budget and tells the judge
+// nothing, and reports whether the output is a list.
+function minifyJson(text) {
+  try {
+    const parsed = JSON.parse(text);
+    return { text: JSON.stringify(parsed), isList: Array.isArray(parsed) };
+  } catch {
+    return { text, isList: false };
+  }
+}
+
+// Splits the total over the bodies: a short one takes what it needs, and what it
+// leaves over goes to the longer ones.
+function shareBudget(lengths, total) {
+  const shares = new Array(lengths.length).fill(0);
+  const shortestFirst = lengths.map((_, index) => index).sort((a, b) => lengths[a] - lengths[b]);
+  let left = Math.max(total, 0);
+  shortestFirst.forEach((index, done) => {
+    shares[index] = Math.min(lengths[index], Math.floor(left / (lengths.length - done)));
+    left -= shares[index];
+  });
+  return shares;
+}
+
 function buildStep(call, index, maxPerCall, repeated) {
   const name = call?.name || call?.function?.name || 'unknown_tool';
   const rawArgs = call?.input ?? call?.arguments ?? {};
   const argsJson = truncate(JSON.stringify(rawArgs), MAX_ARGS_CHARS);
   const status = call?.is_error || call?.isError ? 'ERROR' : 'OK';
   const rawOutput = typeof call?.output === 'string' ? call.output : JSON.stringify(call?.output ?? '');
-  const body = repeated ? compactJsonOutput(rawOutput) : rawOutput;
+  const { text, isList } = minifyJson(rawOutput);
+  const body = repeated ? compactJsonOutput(text) : text;
   return {
     header: `[Step ${index + 1}] ${name}(${argsJson}) [${status}]${repeated ? ' [compacted]' : ''}`,
-    body: truncate(body, maxPerCall),
+    body: truncate(body, isList ? maxPerCall * LIST_BUDGET_FACTOR : maxPerCall),
   };
 }
 
@@ -214,16 +241,16 @@ function formatOutputForJudge(rawOutput, rawContext) {
     return buildStep(call, index, maxPerCall, (nameCounts.get(name) || 0) >= REPEAT_COMPACTION_THRESHOLD);
   });
 
-  // Hard total budget: headers and separators are mandatory, so spread what is
-  // left evenly across every call. This keeps late steps (where the
+  // Hard total budget: headers and separators are mandatory, so share what is
+  // left among all calls. This keeps late steps (where the
   // recommendation usually happens) represented instead of dropping them.
   const headerTotal = steps.reduce((total, step) => total + step.header.length + 2, 0);
-  const perCallBudget = Math.max(
-    Math.min(maxPerCall, Math.floor((maxTotal - headerTotal) / steps.length)),
-    0,
+  const shares = shareBudget(
+    steps.map((step) => step.body.length),
+    maxTotal - headerTotal,
   );
-  const blocks = steps.map((step) => {
-    const body = truncate(step.body, perCallBudget);
+  const blocks = steps.map((step, index) => {
+    const body = truncate(step.body, shares[index]);
     return `${step.header}\n${body}`;
   });
 

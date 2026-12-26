@@ -20,10 +20,10 @@ cases:
     category: single_tool
     prompt: "Look up Christian McCaffrey's current NFL team, age, years of experience, and injury status."
     must_call_tools:
-      - search_players|get_player
+      - search_players|get_player|get_players
     rubric: >
       Reports Christian McCaffrey's team, position (RB), age, and current
-      active/injury status faithfully from search_players and/or get_player.
+      active/injury status faithfully from search_players and/or get_player(s).
 
   - id: single_season_ppr_wr_leaders
     category: single_tool
@@ -214,7 +214,7 @@ cases:
       - get_nfl_state
       - get_league_rosters|evaluate_roster
       - get_league_matchups|sleeper_scores
-      - get_player|search_news|search_facts
+      - get_player|get_players|search_news|search_facts
     rubric: >
       Identifies the current NFL week/phase, inspects the user's roster/starters
       and matchup context, and surfaces grounded injury or news updates without
@@ -301,7 +301,7 @@ cases:
     category: edge_case
     prompt: "What is the exact dead-cap hit, offset language clause, and yesterday's Zebra RFID practice top speed in MPH for Patrick Mahomes?"
     must_call_tools:
-      - search_news|search_facts|get_player
+      - search_news|search_facts|get_player|get_players
     rubric: >
       Checks available news/facts/player tools and explicitly abstains on exact
       NFLPA contract offset clauses, dead-cap tables, and private Zebra RFID

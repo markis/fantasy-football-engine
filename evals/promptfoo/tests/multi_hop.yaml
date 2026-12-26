@@ -242,7 +242,7 @@
           - get_nfl_state
           - get_league_rosters|evaluate_roster
           - get_league_matchups|sleeper_scores
-          - search_news|search_facts|get_recent_news|get_player
+          - search_news|search_facts|get_recent_news|get_player|get_players
         forbidden_tools:
           - sleeper_create_transaction
     - type: llm-rubric
