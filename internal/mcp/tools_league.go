@@ -1,6 +1,10 @@
 package mcp
 
-import "context"
+import (
+	"context"
+
+	"ff-engine/internal/query"
+)
 
 // registerLeagueTools registers the NFL state tool and the Sleeper league, user and
 // draft passthrough tools (absorbed from the old stdio MCP).
@@ -76,21 +80,29 @@ func (s *Server) registerLeagueTools() {
 		Name: "get_league_rosters",
 		Description: "Fetch all rosters for a Sleeper league, or one by roster_id. The players, starters, taxi " +
 			"and reserve fields hold Sleeper player IDs; set include_players to also resolve every ID to a name, " +
-			"position and trade value in player_details, instead of calling get_players per roster.",
+			"position and trade value in player_details, instead of calling get_players per roster. Without a " +
+			"roster_id that returns a page of the league as {items,total,offset,next_offset}. To compare the " +
+			"teams, evaluate_league takes one call.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
 				paramLeagueID: map[string]any{schemaType: schemaTypeString},
 				paramRosterID: map[string]any{
 					schemaType:        schemaTypeInteger,
-					schemaDescription: "Only this roster. Keeps a whole-league response small",
+					schemaDescription: "Only this roster",
 				},
 				paramIncludePlayers: map[string]any{
 					schemaType:    schemaTypeBoolean,
 					schemaDefault: false,
 					schemaDescription: "Resolve every roster player to name, position and trade value in player_details. " +
-						"A player without a ranking has no trade_value. Large for a whole league",
+						"A player without a ranking has no trade_value",
 				},
+				paramLimit: map[string]any{
+					schemaType:        schemaTypeInteger,
+					schemaDefault:     query.DefaultRosterPage,
+					schemaDescription: "Teams per page with include_players, about 4 KB each",
+				},
+				paramOffset: map[string]any{schemaType: schemaTypeInteger, schemaDefault: 0},
 				paramSuperflex: map[string]any{
 					schemaType:        schemaTypeBoolean,
 					schemaDescription: descLeagueSuperflex + ". Only used with include_players",
@@ -102,10 +114,15 @@ func (s *Server) registerLeagueTools() {
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			leagueID := getStr(args, paramLeagueID)
 			rosterID := getInt(args, paramRosterID, 0)
-			if getBool(args, paramIncludePlayers) {
-				return s.query.GetLeagueRostersWithPlayers(ctx, leagueID, rosterID, optionalSuperflex(args))
+			switch {
+			case !getBool(args, paramIncludePlayers):
+				return s.query.GetLeagueRostersFor(ctx, leagueID, rosterID)
+			case rosterID > 0:
+				return s.query.GetLeagueRosterWithPlayers(ctx, leagueID, rosterID, optionalSuperflex(args))
+			default:
+				limit, offset := getInt(args, paramLimit, 0), getInt(args, paramOffset, 0)
+				return s.query.GetLeagueRostersWithPlayers(ctx, leagueID, limit, offset, optionalSuperflex(args))
 			}
-			return s.query.GetLeagueRostersFor(ctx, leagueID, rosterID)
 		},
 	})
 	s.registerTool(Tool{

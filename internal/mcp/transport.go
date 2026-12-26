@@ -259,8 +259,9 @@ func (s *Server) handleToolsCall(w http.ResponseWriter, r *http.Request, id, raw
 		writeToolError(w, id, "Error: "+err.Error())
 		return
 	}
-	// Serialize result as text content
-	resultJSON, err := json.MarshalIndent(result, "", "  ")
+	// The result goes out as text, without a layout: the model gets it again on
+	// every later turn.
+	resultJSON, err := json.Marshal(result)
 	if err != nil {
 		slog.Warn("failed to marshal result", "err", err)
 		writeToolError(w, id, "Error: failed to marshal result: "+err.Error())

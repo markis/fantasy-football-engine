@@ -55,7 +55,9 @@ With `server.mcpReadOnly: true`, `sleeper_create_transaction`, the only tool tha
 changes something, is neither listed nor callable. Use it when `/mcp` is
 reachable by others.
 
-The tools that list rows from the database return at most 500 of them.
+The tools that list rows from the database return at most 500 of them. Results are
+compact JSON, because a model gets each one again on every later turn. By default, what
+a tool returns about a whole 12-team league stays under 10 KB.
 
 ### News & stories
 
@@ -87,7 +89,7 @@ of them as `candidates`, the most valuable first, instead of picking one. Only
 - `get_user_info` — a Sleeper user by username or id
 - `get_user_leagues` — a user's leagues for a season: id, name, format and roster slots (`full` returns Sleeper's raw objects)
 - `get_league_info` — a league's settings, roster positions and scoring
-- `get_league_rosters` — every roster in a league, or one by `roster_id`; `include_players` resolves IDs to names and values
+- `get_league_rosters` — every roster in a league, or one by `roster_id`, without the nicknames that managers gave players; `include_players` resolves IDs to names and values, for a whole league as pages of two teams (`items` with `total`/`offset`/`next_offset`)
 - `get_league_users` — the managers of a league
 - `get_league_matchups` — a week's matchups
 - `get_league_transactions` — a week's trades, waiver claims and free agent moves; the 10 newest by default; filter with `type`, raise `limit` or page with `offset`; same bare-list default and opt-in envelope as `get_rankings`
@@ -107,7 +109,7 @@ leaguemates play in.
 
 - `get_lineup` — a team's week in one call: starters, bench, taxi and reserve with injury status and points, the record, and the opponent
 - `evaluate_roster` — a team's players with trade values, its value by position and by age, and its [zone](#team-zones) in the league
-- `evaluate_league` — the same for every team (or the named managers or one `roster_id`) in one call; full rosters by default, `include_players=false` for a top-players summary
+- `evaluate_league` — the totals, zone and most valuable players of every team (or the named managers or one `roster_id`) in one call; `include_players` returns what `evaluate_roster` does for each
 - `evaluate_trade` — trade proposal data (both sides' values, delta); players and draft picks, such as `2027 1st` or `2027 early 1st`
 - `get_study_material` — digest for agent self-study
 

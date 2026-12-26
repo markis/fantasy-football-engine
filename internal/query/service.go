@@ -1300,35 +1300,74 @@ func rosterPlayerItem(sid string, r rosterRow) (int, map[string]any) {
 const rosterPlayerSlots = 40
 
 // GetLeagueRostersFor returns every roster of a league, or only the roster with
-// rosterID when it is positive. An unknown roster id yields an empty list.
+// rosterID when it is positive. An unknown roster id yields an empty list. The
+// metadata lacks what only Sleeper's app uses.
 func (s *Service) GetLeagueRostersFor(ctx context.Context, leagueID string, rosterID int) ([]sleeper.Roster, error) {
 	rosters, err := s.sleeper.GetLeagueRosters(ctx, leagueID)
 	if err != nil {
 		return nil, err
 	}
-	return selectRoster(rosters, rosterID), nil
+	rosters = selectRoster(rosters, rosterID)
+	for i := range rosters {
+		maps.DeleteFunc(rosters[i].Metadata, isAppSetting)
+	}
+	return rosters, nil
 }
 
-// GetLeagueRostersWithPlayers returns every roster in a league with its players
-// resolved to names, positions and trade values. rosterID restricts the answer
-// to one team, which keeps a whole-league response out of one call. The player
-// IDs stay in players and starters, so a caller can still tell starters from
-// bench, and player_details holds one entry per player in the same order, with
-// found=false for an ID the player table does not know. A player without a
-// ranking has no trade_value, so that nobody takes it for a worthless one. The
-// values are the ones that leagueValues selects.
+// isAppSetting tells the metadata that only Sleeper's app uses: the nicknames that
+// a manager gave players, such as p_nick_4034, and the push notification settings.
+// Together they can take more room than the roster itself.
+func isAppSetting(key string, _ any) bool {
+	return strings.HasPrefix(key, "p_nick_") || strings.Contains(key, "_pn_")
+}
+
+// DefaultRosterPage is how many teams with their players a page has. A dynasty team
+// takes about 4 KB, and a result should stay under 10.
+const DefaultRosterPage = 2
+
+// GetLeagueRostersWithPlayers returns a page of a league's rosters as
+// resolveRosters does. Without a limit it has DefaultRosterPage teams.
 func (s *Service) GetLeagueRostersWithPlayers(
-	ctx context.Context,
-	leagueID string,
-	rosterID int,
-	superflex *bool,
-) ([]map[string]any, error) {
-	rosters, err := s.sleeper.GetLeagueRosters(ctx, leagueID)
+	ctx context.Context, leagueID string, limit, offset int, superflex *bool,
+) (map[string]any, error) {
+	rosters, err := s.GetLeagueRostersFor(ctx, leagueID, 0)
 	if err != nil {
 		return nil, err
 	}
-	rosters = selectRoster(rosters, rosterID)
+	slices.SortFunc(rosters, func(a, b sleeper.Roster) int { return cmp.Compare(a.RosterID, b.RosterID) })
+	if limit <= 0 {
+		limit = DefaultRosterPage
+	}
+	offset = pageOffset(offset)
+	start := min(offset, len(rosters))
+	items, err := s.resolveRosters(ctx, leagueID, rosters[start:min(start+limit, len(rosters))], superflex)
+	if err != nil {
+		return nil, err
+	}
+	return page(items, len(rosters), offset, limit, colRosterID), nil
+}
 
+// GetLeagueRosterWithPlayers returns one roster of a league as resolveRosters does,
+// or an empty list for an unknown roster id.
+func (s *Service) GetLeagueRosterWithPlayers(
+	ctx context.Context, leagueID string, rosterID int, superflex *bool,
+) ([]map[string]any, error) {
+	rosters, err := s.GetLeagueRostersFor(ctx, leagueID, rosterID)
+	if err != nil {
+		return nil, err
+	}
+	return s.resolveRosters(ctx, leagueID, rosters, superflex)
+}
+
+// resolveRosters returns rosters with their players resolved to names, positions and
+// trade values. The player IDs stay in players and starters, so a caller can still
+// tell starters from bench, and player_details holds one entry per player in the
+// same order, with found=false for an ID the player table does not know. A player
+// without a ranking has no trade_value, so that nobody takes it for a worthless one.
+// The values are the ones that leagueValues selects.
+func (s *Service) resolveRosters(
+	ctx context.Context, leagueID string, rosters []sleeper.Roster, superflex *bool,
+) ([]map[string]any, error) {
 	all := make([]string, 0, len(rosters)*rosterPlayerSlots)
 	for i := range rosters {
 		all = append(all, rosters[i].Players...)

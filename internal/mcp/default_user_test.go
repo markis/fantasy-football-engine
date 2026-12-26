@@ -54,7 +54,7 @@ func TestSetDefaultUserID(t *testing.T) {
 	result, _ := resp["result"].(map[string]any)
 	content, _ := result[contentKey].([]any)
 	entry, _ := content[0].(map[string]any)
-	if text, _ := entry[textType].(string); !strings.Contains(text, `"user_id": "42"`) {
+	if text, _ := entry[textType].(string); !strings.Contains(text, `"user_id":"42"`) {
 		t.Errorf("evaluate_roster without user_id answered %s, want user 42's roster", text)
 	}
 }

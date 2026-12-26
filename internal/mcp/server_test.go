@@ -109,7 +109,7 @@ func TestHandleMCPToolsCall(t *testing.T) {
 		t.Fatalf("content missing: %v", result)
 	}
 	entry, _ := content[0].(map[string]any)
-	if entry[schemaType] != textType || !strings.Contains(entry[textType].(string), `"echo": "hi"`) {
+	if entry[schemaType] != textType || !strings.Contains(entry[textType].(string), `"echo":"hi"`) {
 		t.Fatalf("content wrong: %v", entry)
 	}
 
