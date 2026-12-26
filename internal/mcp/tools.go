@@ -86,6 +86,11 @@ const (
 	descCurrentWeek    = "Defaults to the current NFL week. Required with another season or season_type"
 	descWeekSeasonType = "pre, regular or post. Defaults to regular; with week omitted, to that of the current week"
 
+	// descPlayerRef goes with an argument for a player, and descUnclearName with a
+	// tool that has one.
+	descPlayerRef   = "Name or Sleeper player ID, e.g. \"Josh Allen\" or \"4984\""
+	descUnclearName = "A name that fits several active players returns them as candidates, the most valuable first."
+
 	descPosition        = "Sleeper position code, e.g. QB, RB, WR, TE, K or DEF"
 	descLeagueSuperflex = "Whether the league can start two quarterbacks. Omit it to use the league's own format; " +
 		"without a league it is false. Ignored for a league with a configured FantasyCalc market, which decides the format"

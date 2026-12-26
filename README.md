@@ -67,11 +67,18 @@ The tools that list rows from the database return at most 500 of them.
 
 ### Players & valuations
 
-- `search_players` — by name, with an optional position filter
+A tool that asks about a player takes a name or a Sleeper ID. A name can leave out
+accents, punctuation and a suffix such as "Jr.", and a part of one, such as "Achane",
+will do if it fits one active player. If a name fits several, the result lists up to ten
+of them as `candidates`, the most valuable first, instead of picking one. Only
+`evaluate_trade` settles on a namesake: the one with a trade value.
+`sleeper_create_transaction` takes IDs only, because it changes a roster.
+
+- `search_players` — full profiles by a part of the name, with an optional position filter
 - `get_player` — full player profile
-- `get_players` — the same profiles for up to 100 IDs in one call
+- `get_players` — the same profiles for up to 100 players in one call
 - `get_rankings` — dynasty trade values (1QB / SF); a bare list as before, or `envelope=true` for `total`/`offset`/`next_offset`
-- `get_trending_players` — Sleeper trending (add/drop); same bare-list default and opt-in envelope
+- `get_trending_players` — Sleeper trending (add/drop) with names, positions and teams; same bare-list default and opt-in envelope
 - `get_free_agents` — best ranked available players in a league, sorted by trade value; always `items` with `total`/`offset`/`next_offset`, and where the values come from
 
 ### Leagues

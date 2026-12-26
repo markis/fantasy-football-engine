@@ -7,15 +7,15 @@ import "context"
 func (s *Server) registerLeaguemateTools() {
 	s.registerTool(Tool{
 		Name: "leaguemate_overlap",
-		Description: "For a Sleeper player_id, show which managers own that player across the tracked " +
+		Description: "Show which managers own a player across the tracked " +
 			"leagues (yours + some of your leaguemates' others), with overlap counts. owner_owns tells " +
 			"whether you own the player yourself. A leaguemate who owns a player in many leagues values " +
 			"them above market. Returns the top 20 managers by overlap, plus everyone who owns the player in " +
-			"one of your leagues; raise limit (0 = every owner) to see the rest. Resolve a name to player_id with search_players first.",
+			"one of your leagues; raise limit (0 = every owner) to see the rest. " + descUnclearName,
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
-				paramPlayerID: map[string]any{schemaType: schemaTypeString},
+				paramPlayerID: map[string]any{schemaType: schemaTypeString, schemaDescription: descPlayerRef},
 				"include_owner": map[string]any{
 					schemaType: schemaTypeBoolean, schemaDefault: false, schemaDescription: "List your own account among the owners too",
 				},
@@ -29,12 +29,11 @@ func (s *Server) registerLeaguemateTools() {
 		},
 		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			return s.query.LeaguemateOverlap(
-				ctx,
-				getStr(args, paramPlayerID),
-				getBool(args, "include_owner"),
-				getInt(args, paramLimit, defaultOverlapOwners),
-			)
+			return s.withPlayer(ctx, args, func(playerID string) (any, error) {
+				return s.query.LeaguemateOverlap(
+					ctx, playerID, getBool(args, "include_owner"), getInt(args, paramLimit, defaultOverlapOwners),
+				)
+			})
 		},
 	})
 	s.registerTool(Tool{
@@ -62,19 +61,20 @@ func (s *Server) registerLeaguemateTools() {
 			"true-market-price anchor. In each recent completed trade, from_manager gave up the player plus " +
 			"anything in packaged_with and got traded_for back (players by name + picks; FAAB is not recorded). " +
 			"teams appears when more than two teams took part: some assets then involve a third manager. " +
-			"is_owner_league marks a trade in one of your leagues. " +
-			"Resolve a name to player_id with search_players first.",
+			"is_owner_league marks a trade in one of your leagues. " + descUnclearName,
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
-				paramPlayerID: map[string]any{schemaType: schemaTypeString},
+				paramPlayerID: map[string]any{schemaType: schemaTypeString, schemaDescription: descPlayerRef},
 				paramLimit:    map[string]any{schemaType: schemaTypeInteger, schemaDefault: 12},
 			},
 			schemaRequired: []string{paramPlayerID},
 		},
 		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			return s.query.PlayerTradeValue(ctx, getStr(args, paramPlayerID), getInt(args, paramLimit, 12))
+			return s.withPlayer(ctx, args, func(playerID string) (any, error) {
+				return s.query.PlayerTradeValue(ctx, playerID, getInt(args, paramLimit, 12))
+			})
 		},
 	})
 }

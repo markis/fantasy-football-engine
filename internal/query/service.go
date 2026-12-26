@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/pgvector/pgvector-go"
 
 	"ff-engine/internal/db"
@@ -441,11 +442,12 @@ func (s *Service) recentNews(ctx context.Context, limit, hours int, relevantOnly
 }
 
 // searchName reduces a name to the form of Sleeper's search_full_name, letters
-// and digits in lower case: "A.J. Brown" and "AJ Brown" both become "ajbrown".
+// and digits in lower case and without accents: "A.J. Brown" and "AJ Brown" both
+// become "ajbrown".
 func searchName(name string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			return unicode.ToLower(r)
+			return plainLetter(unicode.ToLower(r))
 		}
 		return -1
 	}, name)
@@ -455,9 +457,7 @@ func searchName(name string) string {
 func buildSearchPlayersQuery(query string, position *string, limit int) (string, []any) {
 	limit = rowLimit(limit, 25)
 	name := strings.ToLower(strings.TrimSpace(query))
-	sql := `SELECT p.sleeper_player_id, p.full_name, p.position,
-		       COALESCE(NULLIF(p.team_abbr, ''), p.team, '') AS team,
-		       p.age, p.status, p.active, p.injury_status, p.depth_chart_position
+	sql := `SELECT ` + playerColumns + `
 		FROM player p
 		LEFT JOIN player_ranking r ON r.player_id = p.id AND r.source = 'Dynasty Daddy' AND r.market = 14
 		WHERE (lower(p.full_name) LIKE $1 OR lower(p.search_full_name) LIKE $2 OR lower(p.last_name) LIKE $1)`
@@ -484,27 +484,11 @@ func (s *Service) SearchPlayers(ctx context.Context, query string, position *str
 
 	result := []map[string]any{}
 	for rows.Next() {
-		var sleeperID string
-		var fullName, pos, team, status, injStatus, dcPos *string
-		var age *int
-		var active bool
-		if err := rows.Scan(&sleeperID, &fullName, &pos, &team, &age, &status, &active, &injStatus, &dcPos); err != nil {
-			continue
+		var p playerRow
+		if err := p.scan(rows); err != nil {
+			return nil, err
 		}
-		item := map[string]any{
-			colPlayerID: sleeperID,
-			colFullName: util.StrOrEmpty(fullName),
-			colPosition: util.StrOrEmpty(pos),
-			colTeam:     util.StrOrEmpty(team),
-			"active":    active,
-		}
-		if age != nil {
-			item["age"] = *age
-		}
-		if injStatus != nil {
-			item[colInjuryStatus] = *injStatus
-		}
-		result = append(result, item)
+		result = append(result, p.profile())
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read players: %w", err)
@@ -512,27 +496,22 @@ func (s *Service) SearchPlayers(ctx context.Context, query string, position *str
 	return result, nil
 }
 
-// playerNameExpr is a player's full name. Sleeper gives a team defense a first and
-// last name ("Buffalo", "Bills") but no full name.
-const playerNameExpr = "COALESCE(NULLIF(p.full_name, ''), concat_ws(' ', p.first_name, p.last_name)) AS full_name"
-
-// GetPlayer returns full player profile.
-func (s *Service) GetPlayer(ctx context.Context, playerID string) (map[string]any, error) {
-	var sleeperID, fullName, pos, team, status, injStatus, injBodyPart, injNotes *string
-	var age, yearsExp *int
-	var active bool
-	err := s.pool.QueryRow(ctx, `
-		SELECT p.sleeper_player_id, `+playerNameExpr+`, p.position,
-		       COALESCE(NULLIF(p.team_abbr, ''), p.team, '') AS team,
-		       p.status, p.active, p.age, p.years_exp,
-		       p.injury_status, p.injury_body_part, p.injury_notes
-		FROM player p WHERE p.sleeper_player_id = $1
-	`, playerID).Scan(&sleeperID, &fullName, &pos, &team, &status,
-		&active, &age, &yearsExp, &injStatus, &injBodyPart, &injNotes)
+// GetPlayer returns the profile of a player, given by Sleeper id or by name. For a
+// name that fits several players it returns their profiles as candidates.
+func (s *Service) GetPlayer(ctx context.Context, ref string) (map[string]any, error) {
+	ref = strings.TrimSpace(ref)
+	found, err := s.matchPlayers(ctx, defaultValues, []string{ref})
 	if err != nil {
-		return nil, fmt.Errorf("query player %s: %w", playerID, err)
+		return nil, err
 	}
-	return buildPlayerProfile(playerID, fullName, pos, team, status, active, age, yearsExp, injStatus, injBodyPart, injNotes), nil
+	switch matches := found[0]; len(matches) {
+	case 0:
+		return nil, fmt.Errorf("%w: %q", errPlayerNotFound, ref)
+	case 1:
+		return matches[0].profile, nil
+	default:
+		return unclearPlayer(ref, matches), nil
+	}
 }
 
 // maxPlayerIDs bounds one GetPlayers request. A league is far smaller than
@@ -541,29 +520,36 @@ func (s *Service) GetPlayer(ctx context.Context, playerID string) (map[string]an
 const maxPlayerIDs = 100
 
 // errTooManyPlayerIDs reports a GetPlayers request over maxPlayerIDs.
-var errTooManyPlayerIDs = errors.New("too many player ids")
+var errTooManyPlayerIDs = errors.New("too many players")
 
-// GetPlayers returns a player profile for each Sleeper player ID, in one query
-// and in the order it asked for them. An ID with no player row reports
-// found=false; the fields of a found player are those of GetPlayer.
-func (s *Service) GetPlayers(ctx context.Context, playerIDs []string) ([]map[string]any, error) {
-	if len(playerIDs) == 0 {
+// GetPlayers returns the profile of each player, given by Sleeper id or by name, in
+// the order asked. One that is unknown reports found=false, and so does a name that
+// fits several players, with their profiles as candidates.
+func (s *Service) GetPlayers(ctx context.Context, refs []string) ([]map[string]any, error) {
+	if len(refs) == 0 {
 		return []map[string]any{}, nil
 	}
-	if len(playerIDs) > maxPlayerIDs {
-		return nil, fmt.Errorf("%w: %d requested, at most %d", errTooManyPlayerIDs, len(playerIDs), maxPlayerIDs)
+	if len(refs) > maxPlayerIDs {
+		return nil, fmt.Errorf("%w: %d requested, at most %d", errTooManyPlayerIDs, len(refs), maxPlayerIDs)
 	}
-	found, err := s.playerProfiles(ctx, playerIDs)
+	trimmed := make([]string, len(refs))
+	for i, ref := range refs {
+		trimmed[i] = strings.TrimSpace(ref)
+	}
+	found, err := s.matchPlayers(ctx, defaultValues, trimmed)
 	if err != nil {
 		return nil, err
 	}
-	result := make([]map[string]any, 0, len(playerIDs))
-	for _, id := range playerIDs {
-		if item, ok := found[id]; ok {
-			result = append(result, item)
-			continue
+	result := make([]map[string]any, len(refs))
+	for i, ref := range trimmed {
+		switch matches := found[i]; {
+		case len(matches) == 1:
+			result[i] = matches[0].profile
+		case isPlayerName(ref):
+			result[i] = unclearPlayer(ref, matches)
+		default:
+			result[i] = map[string]any{colPlayerID: ref, statusFound: false}
 		}
-		result = append(result, map[string]any{colPlayerID: id, statusFound: false})
 	}
 	return result, nil
 }
@@ -571,13 +557,7 @@ func (s *Service) GetPlayers(ctx context.Context, playerIDs []string) ([]map[str
 // playerProfiles returns the profile of each player that the player table knows,
 // by Sleeper id.
 func (s *Service) playerProfiles(ctx context.Context, playerIDs []string) (map[string]map[string]any, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT p.sleeper_player_id, `+playerNameExpr+`, p.position,
-		       COALESCE(NULLIF(p.team_abbr, ''), p.team, '') AS team,
-		       p.status, p.active, p.age, p.years_exp,
-		       p.injury_status, p.injury_body_part, p.injury_notes
-		FROM player p WHERE p.sleeper_player_id = ANY($1)
-	`, playerIDs)
+	rows, err := s.pool.Query(ctx, `SELECT `+playerColumns+` FROM player p WHERE p.sleeper_player_id = ANY($1)`, playerIDs)
 	if err != nil {
 		return nil, fmt.Errorf("query players: %w", err)
 	}
@@ -585,18 +565,11 @@ func (s *Service) playerProfiles(ctx context.Context, playerIDs []string) (map[s
 
 	found := make(map[string]map[string]any, len(playerIDs))
 	for rows.Next() {
-		var sleeperID, fullName, pos, team, status, injStatus, injBodyPart, injNotes *string
-		var age, yearsExp *int
-		var active bool
-		if err := rows.Scan(&sleeperID, &fullName, &pos, &team, &status,
-			&active, &age, &yearsExp, &injStatus, &injBodyPart, &injNotes); err != nil {
-			continue
+		var p playerRow
+		if err := p.scan(rows); err != nil {
+			return nil, err
 		}
-		if sleeperID == nil {
-			continue
-		}
-		found[*sleeperID] = buildPlayerProfile(*sleeperID, fullName, pos, team, status,
-			active, age, yearsExp, injStatus, injBodyPart, injNotes)
+		found[p.id] = p.profile()
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read players: %w", err)
@@ -604,37 +577,64 @@ func (s *Service) playerProfiles(ctx context.Context, playerIDs []string) (map[s
 	return found, nil
 }
 
-func buildPlayerProfile(
-	playerID string,
-	fullName, pos, team, status *string,
-	active bool,
-	age, yearsExp *int,
-	injStatus, injBodyPart, injNotes *string,
-) map[string]any {
+const (
+	// playerNameSQL is a player's full name. Sleeper gives a team defense a first and
+	// last name ("Buffalo", "Bills") but no full name.
+	playerNameSQL = "COALESCE(NULLIF(p.full_name, ''), concat_ws(' ', p.first_name, p.last_name))"
+
+	// playerColumns are the columns of a playerRow.
+	playerColumns = `p.sleeper_player_id, ` + playerNameSQL + ` AS full_name, p.position,
+		COALESCE(NULLIF(p.team_abbr, ''), p.team, '') AS team, p.status, p.active, p.age, p.years_exp,
+		p.depth_chart_position, p.injury_status, p.injury_body_part, p.injury_notes`
+)
+
+// playerRow is what the player table says about a player.
+type playerRow struct {
+	id                                        string
+	fullName, position, team, status          *string
+	depthChart                                *string
+	injuryStatus, injuryBodyPart, injuryNotes *string
+	active                                    bool
+	age, yearsExp                             *int
+}
+
+// scan reads a row of playerColumns, and the columns that follow them into more.
+func (p *playerRow) scan(row pgx.Row, more ...any) error {
+	columns := slices.Concat([]any{
+		&p.id, &p.fullName, &p.position, &p.team, &p.status, &p.active, &p.age, &p.yearsExp,
+		&p.depthChart, &p.injuryStatus, &p.injuryBodyPart, &p.injuryNotes,
+	}, more)
+	if err := row.Scan(columns...); err != nil {
+		return fmt.Errorf("scan player: %w", err)
+	}
+	return nil
+}
+
+// profile returns the player as the tools show one.
+func (p *playerRow) profile() map[string]any {
 	item := map[string]any{
-		colPlayerID: playerID,
-		colFullName: util.StrOrEmpty(fullName),
-		colPosition: util.StrOrEmpty(pos),
-		colTeam:     util.StrOrEmpty(team),
-		"active":    active,
+		colPlayerID: p.id,
+		colFullName: util.StrOrEmpty(p.fullName),
+		colPosition: util.StrOrEmpty(p.position),
+		colTeam:     util.StrOrEmpty(p.team),
+		"active":    p.active,
 	}
-	if status != nil && *status != "" {
-		item["status"] = *status
+	if p.age != nil {
+		item["age"] = *p.age
 	}
-	if age != nil {
-		item["age"] = *age
+	if p.yearsExp != nil {
+		item["years_exp"] = *p.yearsExp
 	}
-	if yearsExp != nil {
-		item["years_exp"] = *yearsExp
-	}
-	if injStatus != nil {
-		item[colInjuryStatus] = *injStatus
-	}
-	if injBodyPart != nil {
-		item["injury_body_part"] = *injBodyPart
-	}
-	if injNotes != nil && *injNotes != "" {
-		item["injury_notes"] = *injNotes
+	for field, value := range map[string]*string{
+		colStatus:              p.status,
+		"depth_chart_position": p.depthChart,
+		colInjuryStatus:        p.injuryStatus,
+		"injury_body_part":     p.injuryBodyPart,
+		"injury_notes":         p.injuryNotes,
+	} {
+		if value != nil && *value != "" {
+			item[field] = *value
+		}
 	}
 	return item
 }
@@ -828,7 +828,37 @@ func (s *Service) GetTrendingPlayers(ctx context.Context, trendType string, limi
 	total := len(all)
 	start := min(offset, total)
 	end := min(start+limit, total)
-	return page(all[start:end], total, offset, limit, "trending count desc"), nil
+	players, err := s.namedTrending(ctx, all[start:end])
+	if err != nil {
+		return nil, err
+	}
+	return page(players, total, offset, limit, "trending count desc"), nil
+}
+
+// namedTrending adds the name, position and team to trending players. Sleeper sends
+// only their ids.
+func (s *Service) namedTrending(ctx context.Context, trending []sleeper.TrendingPlayer) ([]map[string]any, error) {
+	players := make([]map[string]any, len(trending))
+	ids := make([]string, len(trending))
+	for i, p := range trending {
+		ids[i] = string(p.PlayerID)
+		players[i] = map[string]any{colPlayerID: ids[i], "count": p.Count}
+	}
+	if len(ids) == 0 {
+		return players, nil
+	}
+	profiles, err := s.playerProfiles(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i, id := range ids {
+		if profile, ok := profiles[id]; ok {
+			for _, field := range []string{colFullName, colPosition, colTeam} {
+				players[i][field] = profile[field]
+			}
+		}
+	}
+	return players, nil
 }
 
 // collectOwnedPlayerIDs returns the deduplicated set of Sleeper player IDs
@@ -1362,7 +1392,7 @@ func (s *Service) fetchRosterValues(ctx context.Context, players []string, value
 	}
 	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
 		SELECT p.sleeper_player_id,
-		       `+playerNameExpr+`, p.position,
+		       `+playerNameSQL+` AS full_name, p.position,
 		       COALESCE(NULLIF(p.team_abbr, ''), p.team, '') AS team, p.age, %s
 		FROM player p LEFT JOIN player_ranking r ON r.player_id = p.id AND r.source = $1 AND r.market = $2
 		WHERE p.sleeper_player_id = ANY($3)

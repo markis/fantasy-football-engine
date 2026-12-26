@@ -25,6 +25,7 @@ var (
 	errConfirmRequired      = errors.New("confirm must be true to create a transaction")
 	errTransactionEmpty     = errors.New("a transaction needs at least one add or one drop")
 	errTransactionOverlap   = errors.New("a player cannot be both added and dropped")
+	errTransactionName      = errors.New("adds and drops take Sleeper player ids, not names")
 	errTransactionType      = errors.New("unsupported transaction type: only free_agent is allowed")
 	errTransactionRoster    = errors.New("roster_id does not match the authenticated account's roster")
 
@@ -251,6 +252,9 @@ func validateTransactionRequest(req *TransactionRequest) (string, []string, []st
 	drops := uniqueNonEmpty(req.Drops)
 	if len(adds) == 0 && len(drops) == 0 {
 		return "", nil, nil, errTransactionEmpty
+	}
+	if i := slices.IndexFunc(slices.Concat(adds, drops), isPlayerName); i >= 0 {
+		return "", nil, nil, fmt.Errorf("%w: %q", errTransactionName, slices.Concat(adds, drops)[i])
 	}
 	for _, pid := range drops {
 		if slices.Contains(adds, pid) {

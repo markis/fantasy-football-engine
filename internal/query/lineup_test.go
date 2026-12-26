@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgtype"
-
 	"ff-engine/internal/sleeper"
 )
 
@@ -52,16 +50,15 @@ func newLineupService(t *testing.T, answers map[string]string) *Service {
 		_, _ = io.WriteString(w, body)
 	}))
 	t.Cleanup(server.Close)
-	text, number := uint32(pgtype.TextOID), uint32(pgtype.Int4OID)
 	player := func(id, name, position, team, injury string) []string {
-		return []string{id, name, position, team, "Active", "t", "25", "3", injury, "NULL", "NULL"}
+		return []string{id, name, position, team, "Active", "t", "25", "3", position, injury, "NULL", "NULL"}
 	}
 	pool := newFakePool(t, func(sql string) fakeResult {
 		if !strings.Contains(sql, "FROM player p WHERE p.sleeper_player_id = ANY") {
 			t.Errorf("unexpected statement: %s", sql)
 		}
 		return fakeResult{
-			types: []uint32{text, text, text, text, text, pgtype.BoolOID, number, number, text, text, text},
+			types: playerRowTypes,
 			rows: [][]string{
 				player("10", "Josh Allen", "QB", "BUF", "Questionable"), player("11", "Young Receiver", "WR", "NYJ", "NULL"),
 				player("13", "Rookie Back", "RB", "LV", "NULL"), player("14", "Hurt End", "TE", "SF", "Out"),

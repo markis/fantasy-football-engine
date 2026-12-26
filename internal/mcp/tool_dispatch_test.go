@@ -153,7 +153,8 @@ func TestSleeperRESTToolsRequestTheirResource(t *testing.T) {
 		t.Run(tt.tool, func(t *testing.T) {
 			log := &dispatchLog{}
 			url := newDispatchHTTP(t, log, func(string, string) string { return tt.reply })
-			s := New(":0", query.New(nil, nil, sleeper.New(url)))
+			players := newRowlessPool(t, func(string) {}) // names the trending players
+			s := New(":0", query.New(players, nil, sleeper.New(url)))
 			text, failed := callDispatchTool(t, s, tt.tool, tt.args)
 			if failed || !strings.Contains(text, tt.wantInResult) {
 				t.Errorf("result %q does not hold %s", text, tt.wantInResult)
@@ -282,10 +283,10 @@ func TestDatabaseToolsPassTheirArguments(t *testing.T) {
 		{"get_recent_news", `{"limit":37}`, []string{"37"}},
 		{"get_study_material", `{"hours":53}`, []string{"53"}},
 		{"search_players", `{"query":"mahomes","position":"QB","limit":37}`, []string{"mahomes", "'QB'", "37"}},
-		{"get_player", `{"player_id":"4046"}`, []string{"'4046'"}},
+		{"get_player", `{"player_id":"4046"}`, []string{"'{4046}'"}},
 		{"get_rankings", `{"source":"KeepTradeCut","position":"QB","limit":37}`, []string{"'KeepTradeCut'", "'QB'", "37"}},
 		{"get_free_agents", `{"league_id":"7755","position":"QB"}`, []string{"/league/7755/rosters", "'QB'"}},
-		{"evaluate_trade", `{"give":["Josh Allen"],"get":["Rookie Back"]}`, []string{"josh allen", "rookie back"}},
+		{"evaluate_trade", `{"give":["Josh Allen"],"get":["Rookie Back"]}`, []string{"{joshallen,", "{rookieback,"}},
 		{"leaguemate_overlap", `{"player_id":"4046"}`, []string{"'4046'"}},
 		{"manager_profile", `{"username":"someone"}`, []string{"'someone'"}},
 		{"player_trade_value", `{"player_id":"4046","limit":37}`, []string{"'4046'", "37"}},

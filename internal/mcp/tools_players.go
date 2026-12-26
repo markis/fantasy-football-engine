@@ -20,11 +20,25 @@ func pageOrItems(page map[string]any, envelope bool) any {
 	return query.PageItems(page)
 }
 
+// withPlayer runs a tool for the player in its player_id argument, which can be a
+// name too. If that fits several players, the result lists them instead.
+func (s *Server) withPlayer(ctx context.Context, args map[string]any, run func(playerID string) (any, error)) (any, error) {
+	playerID, unclear, err := s.query.PlayerID(ctx, getStr(args, paramPlayerID))
+	if err != nil {
+		return nil, err
+	}
+	if unclear != nil {
+		return unclear, nil
+	}
+	return run(playerID)
+}
+
 // registerPlayerTools registers the player and valuation tools.
 func (s *Server) registerPlayerTools() {
 	s.registerTool(Tool{
-		Name:        "search_players",
-		Description: "Search NFL players by name, with optional position filter.",
+		Name: "search_players",
+		Description: "Search NFL players by a part of their name, with optional position filter. Returns full " +
+			"profiles: team, position, age, years_exp, status, depth_chart_position and injury.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
@@ -44,11 +58,11 @@ func (s *Server) registerPlayerTools() {
 
 	s.registerTool(Tool{
 		Name:        "get_player",
-		Description: "Get a full player profile by Sleeper player ID.",
+		Description: "Get a full player profile by name or Sleeper player ID. " + descUnclearName,
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
-				paramPlayerID: map[string]any{schemaType: schemaTypeString},
+				paramPlayerID: map[string]any{schemaType: schemaTypeString, schemaDescription: descPlayerRef},
 			},
 			schemaRequired: []string{paramPlayerID},
 		},
@@ -61,16 +75,16 @@ func (s *Server) registerPlayerTools() {
 
 	s.registerTool(Tool{
 		Name: "get_players",
-		Description: "Get full player profiles for several Sleeper player IDs in one call, instead of " +
-			"calling get_player once per player. Returns one profile per requested ID, in the same order; " +
-			"an ID with no player reports found=false. At most 100 IDs.",
+		Description: "Get full player profiles for several players in one call, by name or Sleeper player ID, " +
+			"instead of calling get_player once per player. Returns one profile per requested player, in the same " +
+			"order; one that is unknown reports found=false. " + descUnclearName + " At most 100 players.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
 				"ids": map[string]any{
 					schemaType:        schemaTypeArray,
 					schemaItems:       map[string]any{schemaType: schemaTypeString},
-					schemaDescription: "Sleeper player IDs, in the order the profiles are wanted",
+					schemaDescription: "Names or Sleeper player IDs, in the order the profiles are wanted",
 					schemaMinItems:    1,
 					schemaMaxItems:    100,
 				},
@@ -130,7 +144,7 @@ func (s *Server) registerPlayerTools() {
 
 	s.registerTool(Tool{
 		Name: "get_trending_players",
-		Description: "Get trending players (adds/drops) from Sleeper, sorted by trending count. " +
+		Description: "Get trending players (adds/drops) from Sleeper with name, position and team, sorted by trending count. " +
 			"Returns a bare list by default; pass envelope=true for {items,total,offset,next_offset}. " +
 			"Sleeper holds at most 200 per window.",
 		InputSchema: map[string]any{

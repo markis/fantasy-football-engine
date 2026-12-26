@@ -26,6 +26,9 @@ type valueSource struct {
 	asOf      *time.Time // the day of the values, nil without any
 }
 
+// defaultValues rank players where no league says which values count.
+var defaultValues = valueSource{name: srcDynastyDaddy, market: dynastyDaddyMarket}
+
 // leagueValues returns the source that prices the players of a league: its
 // configured FantasyCalc market, or else Dynasty Daddy. Values of two sources do
 // not compare, so every tool that prices a league has to ask here.
@@ -33,7 +36,7 @@ type valueSource struct {
 // A market has one format. For Dynasty Daddy, which has both, a nil superflex is
 // looked up, see leagueSuperflex.
 func (s *Service) leagueValues(ctx context.Context, leagueID string, superflex *bool) (valueSource, error) {
-	values := valueSource{name: srcDynastyDaddy, market: dynastyDaddyMarket}
+	values := defaultValues
 	if lf, ok := s.leagueFormats[leagueID]; ok && lf.Market != nil {
 		values.name, values.market = srcFantasyCalc, *lf.Market
 		superflex = nil

@@ -111,40 +111,33 @@ func TestCollectOwnedPlayerIDs(t *testing.T) {
 	}
 }
 
-func TestBuildPlayerProfile(t *testing.T) {
-	name := "Patrick Mahomes"
-	pos := "QB"
-	team := "KC"
-	status := "Active"
-	age := 30
-	yearsExp := 0 // rookie 0 must still be emitted
-	injStatus := "Questionable"
-	injBodyPart := "Ankle"
-	injNotes := "Limited in practice"
-
-	got := buildPlayerProfile("4046", &name, &pos, &team, &status, true, &age, &yearsExp, &injStatus, &injBodyPart, &injNotes)
-	want := map[string]any{
-		colPlayerID:        "4046",
-		colFullName:        "Patrick Mahomes",
-		colPosition:        "QB",
-		colTeam:            "KC",
-		"active":           true,
-		"status":           "Active",
-		"age":              30,
-		"years_exp":        0,
-		"injury_status":    "Questionable",
-		"injury_body_part": "Ankle",
-		"injury_notes":     "Limited in practice",
+func TestPlayerProfile(t *testing.T) {
+	full := playerRow{
+		id: "4046", fullName: new("Patrick Mahomes"), position: new("QB"), team: new("KC"), status: new("Active"),
+		depthChart: new("QB"), injuryStatus: new("Questionable"), injuryBodyPart: new("Ankle"),
+		injuryNotes: new("Limited in practice"), active: true, age: new(30),
+		yearsExp: new(0), // a rookie's 0 must still be there
 	}
-	assertSameJSON(t, "buildPlayerProfile full", got, want)
+	assertSameJSON(t, "full profile", full.profile(), map[string]any{
+		colPlayerID:            "4046",
+		colFullName:            "Patrick Mahomes",
+		colPosition:            "QB",
+		colTeam:                "KC",
+		"active":               true,
+		"status":               "Active",
+		"age":                  30,
+		"years_exp":            0,
+		"depth_chart_position": "QB",
+		"injury_status":        "Questionable",
+		"injury_body_part":     "Ankle",
+		"injury_notes":         "Limited in practice",
+	})
 
-	// Nil optional fields are omitted.
-	minimal := buildPlayerProfile("9999", &name, &pos, &team, nil, false, nil, nil, nil, nil, nil)
-	for _, omitted := range []string{"status", "age", "years_exp", "injury_status", "injury_body_part", "injury_notes"} {
-		if _, exists := minimal[omitted]; exists {
-			t.Errorf("expected %q to be omitted when nil, got %v", omitted, minimal)
-		}
-	}
+	// What Sleeper does not say is left out.
+	minimal := playerRow{id: "9999", injuryNotes: new("")}
+	assertSameJSON(t, "minimal profile", minimal.profile(), map[string]any{
+		colPlayerID: "9999", colFullName: "", colPosition: "", colTeam: "", "active": false,
+	})
 }
 
 func assertSQLContains(t *testing.T, sql string, fragments ...string) {

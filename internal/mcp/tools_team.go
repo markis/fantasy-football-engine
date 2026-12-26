@@ -72,16 +72,17 @@ func (s *Server) registerTeamTools() {
 
 	tradeItems := map[string]any{
 		schemaType: schemaTypeArray, schemaItems: map[string]any{schemaType: schemaTypeString},
-		schemaDescription: "Names of players and draft picks, one per item. A pick is \"2027 1st\", or \"2027 early 1st\" " +
-			"(early, mid or late) if its place in the round is known",
+		schemaDescription: "Players, by name or Sleeper player ID, and draft picks, one per item. A pick is \"2027 1st\", " +
+			"or \"2027 early 1st\" (early, mid or late) if its place in the round is known",
 	}
 	s.registerTool(Tool{
 		Name: "evaluate_trade",
 		Description: "Evaluate a dynasty trade proposal. Returns structured data: both sides' players and draft " +
 			"picks with trade values, totals, value_delta, and a recommendation. " + descValueSource +
 			"A pick names the tier it is priced as: tier_assumed marks a mid pick that was given without one, and " +
-			"any is one price for the whole round. If an item has no trade value, there is no value_delta and the " +
-			"recommendation is incomplete. The agent does the reasoning.",
+			"any is one price for the whole round. A name that fits several players with a trade value returns them " +
+			"as candidates. If an item has no trade value, there is no value_delta and the recommendation is " +
+			"incomplete. The agent does the reasoning.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{

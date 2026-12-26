@@ -192,14 +192,14 @@ up as latency. By default a `single_tool` case may use at most **3 tool calls an
 `max_turns`, and `0` disables it (a blank or non-numeric value keeps the
 default). Multi-hop and edge cases have no default ceiling — they are expected to
 need several tools — but the same keys apply when a case should be held to one
-(the CMC profile case is capped at 3 turns).
+(the CMC profile case is capped at 2 calls and 3 turns).
 
 The system prompt also asks for the shortest loop that answers the question: a
-profile is `search_players` for the player id, then one `get_player`; a
-stat/ranking/news question is one call; several bare player ids are one
-`get_players`; a league-wide question uses `evaluate_league`/`evaluate_roster` once
-instead of one call per team; and market comps are added only when the question
-asks for them. The final answer counts as a turn, so a profile needs 3.
+player, stats, rankings, scores or news question is one call; a league-wide question
+uses `evaluate_league`/`evaluate_roster` once instead of one call per team; and market
+comps are added only when the question asks for them. It says nothing about how to
+find a player id: every player tool takes a name. The final answer counts as a turn,
+so a profile needs 2.
 
 ## Run artefacts and repeats
 
@@ -290,11 +290,11 @@ must compute a value the tools never printed.
 
 1. **[`tests/single_tool.yaml`](tests/single_tool.yaml) (8 cases, `< 15000ms` budget):**
    - Current NFL season/phase/week (`get_nfl_state`) *[smoke]*
-   - Christian McCaffrey player profile (`search_players` / `get_player`)
+   - Christian McCaffrey player profile (`get_player` or `search_players`)
    - Current week NFL scoreboard (`sleeper_scores`)
    - Regular-season PPR WR leaders (`sleeper_season_stats`)
    - Week 1 PPR QB leaders (`sleeper_weekly_stats`)
-   - 24-hour trending Sleeper waiver adds & raw ID enrichment check (`get_trending_players`)
+   - 24-hour trending Sleeper waiver adds by name, never by raw ID (`get_trending_players`)
    - Top 10 Superflex dynasty rankings (`get_rankings`)
    - Latest fantasy-relevant news feed (`get_recent_news`)
 

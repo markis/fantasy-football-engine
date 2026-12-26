@@ -39,6 +39,7 @@ const KEY_FIELDS = [
   'slot',
   'injury_status',
   'status',
+  'depth_chart_position',
   'title',
   'published_at',
   'published',
@@ -90,8 +91,10 @@ const MAX_FIELDS_PER_RECORD = 18;
 const MAX_NESTED_RECORDS = 15;
 // Nested lists that carry the grounded facts a repeated tool call must still
 // show: a manager's leagues hold the wins/losses records, ownership holds the
-// managers, a trade holds its assets, an evaluated team its age bands and players.
+// managers, a trade holds its assets, an evaluated team its age bands and players,
+// and an unclear name the players it fits.
 const NESTED_RECORD_FIELDS = [
+  'candidates',
   'leagues',
   'most_held',
   'owners',
