@@ -14,7 +14,6 @@
       value: file://assertions/mcp_assertions.js:assertMcpCase
       config:
         category: single_tool
-        max_latency_ms: 15000
         must_call:
           - get_nfl_state
         must_include_any:
@@ -38,14 +37,16 @@
       value: file://assertions/mcp_assertions.js:assertMcpCase
       config:
         category: single_tool
-        max_latency_ms: 15000
         must_call:
           - search_players|get_player|get_players
         # get_player takes the name from the question, so the shortest loop is one call
-        # and the answer. One more of each covers a search_players first. This case used
-        # to take 8 turns, shopping through news and stat tools (#138).
+        # and the answer. One more of each covers a search_players first, for about 17,000
+        # prompt tokens. This case used to take 8 turns, shopping through news and stat
+        # tools (#138). Time says more about the gateway, so it does not count here.
         max_tool_calls: 2
         max_turns: 3
+        max_prompt_tokens: 30000
+        max_latency_ms: 0
         must_include_any:
           - ["Christian McCaffrey", "McCaffrey"]
           - ["RB", "running back"]
@@ -69,7 +70,6 @@
       value: file://assertions/mcp_assertions.js:assertMcpCase
       config:
         category: single_tool
-        max_latency_ms: 15000
         must_call:
           - sleeper_scores
         must_include_any:
@@ -92,7 +92,6 @@
       value: file://assertions/mcp_assertions.js:assertMcpCase
       config:
         category: single_tool
-        max_latency_ms: 15000
         must_call:
           - sleeper_season_stats
         expected_args:
@@ -118,7 +117,6 @@
       value: file://assertions/mcp_assertions.js:assertMcpCase
       config:
         category: single_tool
-        max_latency_ms: 15000
         must_call:
           - sleeper_weekly_stats
         expected_args:
@@ -146,7 +144,6 @@
       value: file://assertions/mcp_assertions.js:assertMcpCase
       config:
         category: single_tool
-        max_latency_ms: 15000
         must_call:
           - get_trending_players
         expected_args:
@@ -172,7 +169,6 @@
       value: file://assertions/mcp_assertions.js:assertMcpCase
       config:
         category: single_tool
-        max_latency_ms: 15000
         must_call:
           - get_rankings
         must_include_any:
@@ -196,7 +192,6 @@
       value: file://assertions/mcp_assertions.js:assertMcpCase
       config:
         category: single_tool
-        max_latency_ms: 15000
         must_call:
           - get_recent_news
         expected_args:
