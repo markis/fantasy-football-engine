@@ -740,7 +740,11 @@ function checkGrounding(outputText, config, trace, context) {
     return { pass: true, score: 1, reason: 'No tool trace to ground against' };
   }
   const toolText = normalizedDashes((trace.calls ?? []).map((call) => call.output).join('\n'));
-  const promptText = normalizedDashes(JSON.stringify(context?.vars ?? {}));
+  // vars hold the template inputs only. The user id and the league ids come from
+  // env, so they appear in the rendered prompt, which is a string here (only a
+  // transform gets it as { label }).
+  const renderedPrompt = typeof context?.prompt === 'string' ? context.prompt : '';
+  const promptText = `${renderedPrompt}\n${JSON.stringify(context?.vars ?? {})}`;
 
   const ungrounded = [];
   for (const pair of recordCandidates(outputText)) {
