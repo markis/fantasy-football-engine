@@ -68,31 +68,36 @@ func TestGetPlayerResults(t *testing.T) {
 }
 
 func TestGetRankingsResults(t *testing.T) {
-	db := newStagedDB(t, "", stagedReply{"JOIN player_ranking r", fakeResult{
-		types: []uint32{
-			pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.Int4OID, pgtype.Int4OID, pgtype.Int4OID,
-		},
-		rows: [][]string{
-			{"4984", "Josh Allen", "QB", "BUF", "9000", "2", "1"},
-			{"17", "NULL", "NULL", "NULL", "NULL", "NULL", "NULL"},
-		},
-	}})
-	got, err := db.svc.GetRankings(t.Context(), new("QB"), 3, srcFantasyCalc, 2, false)
+	db := newStagedDB(t, "",
+		stagedReply{"SELECT count(*)", fakeResult{types: []uint32{pgtype.Int8OID}, rows: [][]string{{"2"}}}},
+		stagedReply{"JOIN player_ranking r", fakeResult{
+			types: []uint32{
+				pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.Int4OID, pgtype.Int4OID, pgtype.Int4OID,
+			},
+			rows: [][]string{
+				{"4984", "Josh Allen", "QB", "BUF", "9000", "2", "1"},
+				{"17", "NULL", "NULL", "NULL", "NULL", "NULL", "NULL"},
+			},
+		}})
+	got, err := db.svc.GetRankings(t.Context(), new("QB"), 3, 0, srcFantasyCalc, 2, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// A missing rank or value stays out: 0 would read as a worthless player.
-	assertSameJSON(t, "GetRankings", got, []map[string]any{
-		{
-			"player_id": "4984", "full_name": "Josh Allen", "position": "QB", "team": "BUF",
-			"trade_value": 9000, "overall_rank": 2, "position_rank": 1,
+	assertSameJSON(t, "GetRankings", got, map[string]any{
+		"items": []map[string]any{
+			{
+				"player_id": "4984", "full_name": "Josh Allen", "position": "QB", "team": "BUF",
+				"trade_value": 9000, "overall_rank": 2, "position_rank": 1,
+			},
+			{"player_id": "17", "full_name": "", "position": "", "team": ""},
 		},
-		{"player_id": "17", "full_name": "", "position": "", "team": ""},
+		"total": 2, "offset": 0, "limit": 3, "has_more": false, "sort": "trade_value desc",
 	})
 	db.assertLastStatement(t, []string{"r.source = 'FantasyCalc' AND r.market = '2'", "p.position = 'QB'", "LIMIT '3'"}, nil)
 
 	// Without a source and limit there is still a source to filter by.
-	if _, err := db.svc.GetRankings(t.Context(), nil, 0, "", 1, false); err != nil {
+	if _, err := db.svc.GetRankings(t.Context(), nil, 0, 0, "", 1, false); err != nil {
 		t.Fatal(err)
 	}
 	db.assertLastStatement(t, []string{"r.source = 'FantasyCalc' AND r.market = '1'", "LIMIT '15'"}, []string{"p.position ="})
@@ -100,17 +105,21 @@ func TestGetRankingsResults(t *testing.T) {
 
 func TestGetFreeAgentsResults(t *testing.T) {
 	db := newStagedDB(t, `[{"roster_id":1,"players":["1","2"],"taxi":["3"],"reserve":["4"]}]`,
+		stagedReply{"SELECT count(*)", fakeResult{types: []uint32{pgtype.Int8OID}, rows: [][]string{{"2"}}}},
 		stagedReply{"JOIN player_ranking r", fakeResult{
 			types: []uint32{pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.Int4OID},
 			rows:  [][]string{{"17", "Free Agent", "TE", "NYJ", "1200"}, {"18", "NULL", "NULL", "", "NULL"}},
 		}})
-	got, err := db.svc.GetFreeAgents(t.Context(), "lg", new("TE"), 4, new(true))
+	got, err := db.svc.GetFreeAgents(t.Context(), "lg", new("TE"), 4, 0, new(true))
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertSameJSON(t, "GetFreeAgents", got, []map[string]any{
-		{"player_id": "17", "full_name": "Free Agent", "position": "TE", "team": "NYJ", "trade_value": 1200},
-		{"player_id": "18", "full_name": "", "position": "", "team": ""},
+	assertSameJSON(t, "GetFreeAgents", got, map[string]any{
+		"items": []map[string]any{
+			{"player_id": "17", "full_name": "Free Agent", "position": "TE", "team": "NYJ", "trade_value": 1200},
+			{"player_id": "18", "full_name": "", "position": "", "team": ""},
+		},
+		"total": 2, "offset": 0, "limit": 4, "has_more": false, "sort": "sf_trade_value desc",
 	})
 	db.assertLastStatement(t, []string{`NOT (p.sleeper_player_id = ANY( '{1,2,3,4}' ))`, "r.sf_trade_value", "LIMIT '4'"}, nil)
 }
@@ -119,7 +128,7 @@ func TestGetFreeAgentsResults(t *testing.T) {
 // agent would be wrong, so the database is not even asked.
 func TestRosterToolsReportSleeperFailure(t *testing.T) {
 	db := newStagedDB(t, "not JSON")
-	if got, err := db.svc.GetFreeAgents(t.Context(), "lg", nil, 5, new(false)); err == nil {
+	if got, err := db.svc.GetFreeAgents(t.Context(), "lg", nil, 5, 0, new(false)); err == nil {
 		t.Errorf("GetFreeAgents: got %v, want an error", got)
 	}
 	if got, err := db.svc.EvaluateRoster(t.Context(), "lg", "me", new(false)); err == nil {

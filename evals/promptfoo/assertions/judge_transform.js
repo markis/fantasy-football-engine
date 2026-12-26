@@ -6,9 +6,10 @@
 // Budgets matter: a 75-call trajectory can carry ~250 KB of tool output, which
 // makes every judge alias return non-JSON (or exhaust its token budget inside
 // `message.reasoning`). So evidence is compacted and hard-capped:
-//   - repeated tools (>= 3 calls) are reduced to identity fields, headline stat
-//     numbers and a compacted `stats` block before truncation (numbers matter:
-//     rubrics ground on PPR points / games / snaps)
+//   - a call that is repeated (>= 3 calls) or too big for its budget is
+//     compacted to identity fields, headline numbers, a compacted `stats`
+//     block, and the records of nested `leagues`/`owners`/trade assets before
+//     truncation (numbers matter: rubrics ground on PPR points / wins / losses)
 //   - each call is truncated to PF_JUDGE_MAX_PER_CALL_CHARS (default 1500), or five
 //     times that if it returned a list: one bulk call stands in for many single ones
 //   - all evidence together is capped at PF_JUDGE_MAX_TOTAL_CHARS (default 18000; the
@@ -37,6 +38,13 @@ const KEY_FIELDS = [
   'published',
   'trade_value',
   'value',
+  'excerpt',
+  'record',
+  'wins',
+  'losses',
+  'ties',
+  'waiver_position',
+  'waiver_budget_used',
 ];
 // Stat fields survive compaction: rubrics ground on numbers (PPR points, games,
 // snaps), so dropping them turns a passing case into a groundedness failure.
@@ -62,6 +70,14 @@ const SCALAR_PRIORITY = [
   'season',
 ];
 const MAX_FIELDS_PER_RECORD = 18;
+const MAX_NESTED_RECORDS = 10;
+// Nested lists that carry the grounded facts a repeated tool call must still
+// show: a manager's leagues hold the wins/losses records, ownership holds the
+// managers, a trade holds its assets.
+const NESTED_RECORD_FIELDS = ['leagues', 'owners', 'packaged_with', 'traded_for', 'roster', 'items'];
+// Nested objects whose numbers carry grounded facts: a roster's settings hold
+// its wins/losses and waiver position.
+const NESTED_OBJECT_FIELDS = ['settings'];
 
 function envNumber(name, fallback) {
   const raw = typeof process !== 'undefined' ? process.env?.[name] : undefined;
@@ -119,6 +135,21 @@ function pickKeyFields(item) {
     const stats = pickStatNumbers(item.stats, 12);
     if (Object.keys(stats).length > 0) {
       picked.stats = stats;
+    }
+  }
+  for (const field of NESTED_RECORD_FIELDS) {
+    const value = item[field];
+    if (Array.isArray(value) && value.length > 0) {
+      picked[field] = value.slice(0, MAX_NESTED_RECORDS).map((entry) => pickKeyFields(entry));
+    }
+  }
+  for (const field of NESTED_OBJECT_FIELDS) {
+    const value = item[field];
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const nested = pickKeyFields(value);
+      if (nested && typeof nested === 'object' && Object.keys(nested).length > 0) {
+        picked[field] = nested;
+      }
     }
   }
   if (Object.keys(picked).length === 0) {
@@ -199,10 +230,15 @@ function buildStep(call, index, maxPerCall, repeated) {
   const status = call?.is_error || call?.isError ? 'ERROR' : 'OK';
   const rawOutput = typeof call?.output === 'string' ? call.output : JSON.stringify(call?.output ?? '');
   const { text, isList } = minifyJson(rawOutput);
-  const body = repeated ? compactJsonOutput(text) : text;
+  const perCall = isList ? maxPerCall * LIST_BUDGET_FACTOR : maxPerCall;
+  // A call too big for its budget is compacted before truncation, so the facts
+  // past the cut (a roster's wins/losses, a manager's record) still reach the
+  // judge instead of being silently dropped.
+  const compacted = repeated || text.length > perCall;
+  const body = compacted ? compactJsonOutput(text) : text;
   return {
-    header: `[Step ${index + 1}] ${name}(${argsJson}) [${status}]${repeated ? ' [compacted]' : ''}`,
-    body: truncate(body, isList ? maxPerCall * LIST_BUDGET_FACTOR : maxPerCall),
+    header: `[Step ${index + 1}] ${name}(${argsJson}) [${status}]${compacted ? ' [compacted]' : ''}`,
+    body: truncate(body, perCall),
   };
 }
 

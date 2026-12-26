@@ -143,7 +143,10 @@ func TestServicePlayerLookupArguments(t *testing.T) {
 }
 
 func TestServiceRankingsResults(t *testing.T) {
-	wire := newSvcWireDB(t, func(svcWireStmt) svcWireReply {
+	wire := newSvcWireDB(t, func(stmt svcWireStmt) svcWireReply {
+		if strings.Contains(stmt.sql, "SELECT count(*)") {
+			return svcWireCount(2)
+		}
 		return svcWireReply{
 			types: []uint32{
 				pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.Int4OID, pgtype.Int4OID, pgtype.Int4OID,
@@ -156,16 +159,19 @@ func TestServiceRankingsResults(t *testing.T) {
 	})
 	service := newSvcWireService(t, wire, "")
 	position := "QB"
-	got, err := service.GetRankings(context.Background(), &position, 0, "", 2, false)
+	got, err := service.GetRankings(context.Background(), &position, 0, 0, "", 2, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertSameJSON(t, "GetRankings", got, []map[string]any{
-		{
-			"player_id": "4046", "full_name": "Patrick Mahomes", "position": "QB", "team": "KC",
-			"trade_value": 7000, "overall_rank": 3, "position_rank": 1,
+	assertSameJSON(t, "GetRankings", got, map[string]any{
+		"items": []map[string]any{
+			{
+				"player_id": "4046", "full_name": "Patrick Mahomes", "position": "QB", "team": "KC",
+				"trade_value": 7000, "overall_rank": 3, "position_rank": 1,
+			},
+			{"player_id": "1", "full_name": "", "position": "", "team": ""},
 		},
-		{"player_id": "1", "full_name": "", "position": "", "team": ""},
+		"total": 2, "offset": 0, "limit": 15, "has_more": false, "sort": "trade_value desc",
 	})
 	if args := wire.statements("")[0].args[:3]; !slices.Equal(args, []string{"FantasyCalc", "2", "QB"}) {
 		t.Errorf("arguments = %q, want the default source, the market and the position", args)
@@ -190,7 +196,10 @@ func TestServiceTradeValueColumn(t *testing.T) {
 }
 
 func TestServiceFreeAgentResults(t *testing.T) {
-	wire := newSvcWireDB(t, func(svcWireStmt) svcWireReply {
+	wire := newSvcWireDB(t, func(stmt svcWireStmt) svcWireReply {
+		if strings.Contains(stmt.sql, "SELECT count(*)") {
+			return svcWireCount(2)
+		}
 		return svcWireReply{
 			types: []uint32{pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.Int4OID},
 			rows:  [][]string{{"77", "Free Agent", "WR", "SF", "900"}, {"78", svcWireNull, svcWireNull, svcWireNull, svcWireNull}},
@@ -198,15 +207,18 @@ func TestServiceFreeAgentResults(t *testing.T) {
 	})
 	position := "WR"
 	got, err := newSvcWireService(t, wire, `[{"roster_id":1,"players":["1"],"taxi":["2"],"reserve":["3"]}]`).
-		GetFreeAgents(context.Background(), svcLeagueWithoutMarket, &position, 2, new(true))
+		GetFreeAgents(context.Background(), svcLeagueWithoutMarket, &position, 2, 0, new(true))
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertSameJSON(t, "GetFreeAgents", got, []map[string]any{
-		{"player_id": "77", "full_name": "Free Agent", "position": "WR", "team": "SF", "trade_value": 900},
-		{"player_id": "78", "full_name": "", "position": "", "team": ""},
+	assertSameJSON(t, "GetFreeAgents", got, map[string]any{
+		"items": []map[string]any{
+			{"player_id": "77", "full_name": "Free Agent", "position": "WR", "team": "SF", "trade_value": 900},
+			{"player_id": "78", "full_name": "", "position": "", "team": ""},
+		},
+		"total": 2, "offset": 0, "limit": 2, "has_more": false, "sort": "sf_trade_value desc",
 	})
-	query := wire.statements("")[0]
+	query := wire.statements("r.sf_trade_value DESC")[0]
 	if !strings.Contains(query.sql, "r.sf_trade_value DESC") || query.args[0] != "WR" {
 		t.Errorf("arguments = %q, want the position, best superflex value first:\n%s", query.args, query.sql)
 	}
@@ -301,7 +313,7 @@ func TestServiceEvaluateRosterResults(t *testing.T) {
 func TestServiceRosterToolsReportSleeperFailure(t *testing.T) {
 	wire := newSvcWireDB(t, func(svcWireStmt) svcWireReply { return svcWireReply{} })
 	service := newSvcWireService(t, wire, `"unexpected"`)
-	if got, err := service.GetFreeAgents(context.Background(), "1", nil, 0, new(false)); err == nil {
+	if got, err := service.GetFreeAgents(context.Background(), "1", nil, 0, 0, new(false)); err == nil {
 		t.Errorf("GetFreeAgents = %v without an error", got)
 	}
 	if got, err := service.EvaluateRoster(context.Background(), "1", "me", new(false)); err == nil {

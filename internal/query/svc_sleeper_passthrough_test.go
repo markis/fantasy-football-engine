@@ -19,11 +19,12 @@ func TestServiceTrendingPlayersDefaults(t *testing.T) {
 		_, _ = io.WriteString(w, `[{"player_id":"4046","count":9}]`)
 	}))
 	defer srv.Close()
-	got, err := New(nil, nil, sleeper.New(srv.URL)).GetTrendingPlayers(context.Background(), "", 0)
-	if err != nil || len(got) != 1 || got[0].PlayerID != "4046" {
+	got, err := New(nil, nil, sleeper.New(srv.URL)).GetTrendingPlayers(context.Background(), "", 0, 0)
+	items, _ := got["items"].([]sleeper.TrendingPlayer)
+	if err != nil || len(items) != 1 || items[0].PlayerID != "4046" {
 		t.Errorf("players = %+v, %v, want the one Sleeper sent", got, err)
 	}
-	if want := "/players/nfl/trending/add?lookback_hours=24&limit=25"; requested != want {
+	if want := "/players/nfl/trending/add?lookback_hours=24&limit=200"; requested != want {
 		t.Errorf("requested %q, want %q", requested, want)
 	}
 }

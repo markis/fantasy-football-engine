@@ -27,8 +27,8 @@ func TestToolDispatch_SleeperREST(t *testing.T) {
 		{"get_league_transactions", `{"league_id":"L1","week":3}`, "/league/L1/transactions/3"},
 		{"get_league_drafts", `{"league_id":"L1"}`, "/league/L1/drafts"},
 		{"get_league_traded_picks", `{"league_id":"L1"}`, "/league/L1/traded_picks"},
-		{"get_trending_players", `{}`, "/players/nfl/trending/add?lookback_hours=24&limit=25"},
-		{"get_trending_players", `{"trend_type":"drop","limit":3}`, "/players/nfl/trending/drop?lookback_hours=24&limit=3"},
+		{"get_trending_players", `{}`, "/players/nfl/trending/add?lookback_hours=24&limit=200"},
+		{"get_trending_players", `{"trend_type":"drop","limit":3}`, "/players/nfl/trending/drop?lookback_hours=24&limit=200"},
 	} {
 		text, failed := backends.callTool(t, tc.tool, tc.arguments)
 		if failed {

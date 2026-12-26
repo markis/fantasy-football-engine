@@ -529,7 +529,7 @@ func TestToolsCallRejectsWronglyTypedArguments(t *testing.T) {
 // invalidArgs only knows the types below, so a tool that declares another one
 // would skip the check.
 func TestAllRegisteredToolsDeclareCheckedTypes(t *testing.T) {
-	checked := []string{schemaTypeString, schemaTypeInteger, schemaTypeBoolean, schemaTypeArray}
+	checked := []string{schemaTypeString, schemaTypeInteger, schemaTypeNumber, schemaTypeBoolean, schemaTypeArray}
 	for name, tl := range New(":0", nil).tools {
 		props, _ := tl.InputSchema[schemaProperties].(map[string]any)
 		for arg, raw := range props {

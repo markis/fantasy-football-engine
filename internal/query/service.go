@@ -27,6 +27,7 @@ const (
 	colPlayerID       = "player_id"
 	colFullName       = "full_name"
 	colName           = "name"
+	colTradeValue     = "trade_value"
 	colPosition       = "position"
 	colTeam           = "team"
 	colLeagueID       = "league_id"
@@ -60,16 +61,27 @@ const (
 	searchNewsOverfetchFactor  = 6
 	searchNewsMinOverfetchRows = 100
 
-	// SearchFacts queries. The vector index only serves an ORDER BY on the bare
-	// <=> operator, so adding 0 to it makes the search exact.
-	selectFactsSQL = `
-		SELECT f.id, f.fact_text, f.confidence, f.occurred_at,
-		       1 - (f.embedding <=> $1::vector) AS similarity
-		FROM fact f
-		WHERE f.embedding IS NOT NULL
-		ORDER BY `
-	searchFactsSQL      = selectFactsSQL + `f.embedding <=> $1::vector LIMIT $2`
-	searchFactsExactSQL = selectFactsSQL + `(f.embedding <=> $1::vector) + 0 LIMIT $2`
+	// SearchFacts scores by similarity blended with recency, so a "latest X"
+	// query returns what is recent rather than only what is nearest. The blend
+	// is a single expression, which means the query cannot use the HNSW index;
+	// the fact table is small enough for an exact scan (a few thousand rows).
+	factRecencyWeight  = 0.15
+	factRecencyTauDays = 45.0
+
+	searchFactsSQL = `
+		WITH scored AS (
+			SELECT f.id, f.fact_text, f.confidence, f.occurred_at,
+			       1 - (f.embedding <=> $1::vector) AS similarity,
+			       GREATEST(EXTRACT(EPOCH FROM (now() - f.occurred_at))::float8 / 86400.0, 0) AS age_days
+			FROM fact f
+			WHERE f.embedding IS NOT NULL
+			  AND ($2::int IS NULL OR f.occurred_at >= now() - make_interval(days => $2))
+		)
+		SELECT id, fact_text, confidence, occurred_at, similarity, age_days
+		FROM scored
+		WHERE similarity >= $5
+		ORDER BY similarity + $3 * exp(-age_days / $4) DESC
+		LIMIT $6`
 )
 
 var (
@@ -136,7 +148,7 @@ func buildSearchNewsQuery(v pgvector.Vector, limit int, days *int, relevantOnly,
 	)
 	SELECT * FROM (
 		SELECT DISTINCT ON (ni.id)
-		       ni.id, ni.title, ni.url, ni.published_at, s.name AS source_name,
+		       ni.id, ni.title, ni.url, COALESCE(ni.published_at, ni.fetched_at) AS published_at, s.name AS source_name,
 		       1 - nc.distance AS similarity,
 		       ni.news_story
 		FROM nearest_chunks nc
@@ -147,7 +159,7 @@ func buildSearchNewsQuery(v pgvector.Vector, limit int, days *int, relevantOnly,
 	if days != nil {
 		d := max(*days, 0)
 		params = append(params, d)
-		fmt.Fprintf(&sb, " AND ni.published_at >= now() - make_interval(days => $%d)", len(params))
+		fmt.Fprintf(&sb, " AND COALESCE(ni.published_at, ni.fetched_at) >= now() - make_interval(days => $%d)", len(params))
 	}
 	if relevantOnly {
 		sb.WriteString(colRelevantFilter)
@@ -244,7 +256,7 @@ func (s *Service) GetStories(ctx context.Context, hours, limit int) ([]map[strin
 		       count(ni.id) AS item_count
 		FROM story_cluster sc
 		JOIN news_item ni ON ni.cluster_id = sc.id
-		WHERE ni.published_at >= now() - make_interval(hours => $1)
+		WHERE COALESCE(ni.published_at, ni.fetched_at) >= now() - make_interval(hours => $1)
 		  AND ni.is_relevant = true AND ni.is_news = true
 		GROUP BY sc.id, sc.representative_title, sc.importance_score,
 		         sc.first_seen_at, sc.last_seen_at
@@ -284,27 +296,37 @@ func (s *Service) GetStories(ctx context.Context, hours, limit int) ([]map[strin
 	return result, nil
 }
 
-// SearchFacts performs semantic search over extracted facts.
-func (s *Service) SearchFacts(ctx context.Context, query string, limit int) ([]map[string]any, error) {
+// SearchFacts performs semantic search over extracted facts, blending similarity
+// with recency so that a "latest X" query prefers recent facts. days limits the
+// search to facts from the last N days; minSimilarity drops facts below a
+// similarity floor. Both may be nil.
+func (s *Service) SearchFacts(
+	ctx context.Context,
+	query string,
+	limit int,
+	days *int,
+	minSimilarity *float64,
+) ([]map[string]any, error) {
 	limit = rowLimit(limit, 10)
 	v, err := s.embedQuery(ctx, query)
 	if err != nil {
 		return nil, err
 	}
 
-	return searchIndexThenExact(limit, func(exact bool) ([]map[string]any, error) {
-		sql := searchFactsSQL
-		if exact {
-			sql = searchFactsExactSQL
-		}
-		return s.queryFacts(ctx, sql, v, limit)
-	})
+	var dayArg any
+	if days != nil {
+		dayArg = max(*days, 0)
+	}
+	floor := 0.0
+	if minSimilarity != nil {
+		floor = min(max(*minSimilarity, 0), 1)
+	}
+	return s.queryFacts(ctx, v, dayArg, floor, limit)
 }
 
-// queryFacts runs searchFactsSQL or searchFactsExactSQL and maps its rows to
-// search results.
-func (s *Service) queryFacts(ctx context.Context, sql string, v pgvector.Vector, limit int) ([]map[string]any, error) {
-	rows, err := s.pool.Query(ctx, sql, v, limit)
+// queryFacts runs searchFactsSQL and maps its rows to search results.
+func (s *Service) queryFacts(ctx context.Context, v pgvector.Vector, days any, floor float64, limit int) ([]map[string]any, error) {
+	rows, err := s.pool.Query(ctx, searchFactsSQL, v, days, factRecencyWeight, factRecencyTauDays, floor, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query similar facts: %w", err)
 	}
@@ -316,8 +338,8 @@ func (s *Service) queryFacts(ctx context.Context, sql string, v pgvector.Vector,
 		var factText string
 		var confidence *string
 		var occurredAt time.Time
-		var similarity float64
-		if err := rows.Scan(&id, &factText, &confidence, &occurredAt, &similarity); err != nil {
+		var similarity, ageDays float64
+		if err := rows.Scan(&id, &factText, &confidence, &occurredAt, &similarity, &ageDays); err != nil {
 			continue
 		}
 		if math.IsNaN(similarity) {
@@ -328,6 +350,7 @@ func (s *Service) queryFacts(ctx context.Context, sql string, v pgvector.Vector,
 			"fact_text":   factText,
 			"similarity":  similarity,
 			"occurred_at": occurredAt.UTC().Format(time.RFC3339),
+			"age_days":    math.Round(ageDays*10) / 10,
 		}
 		if confidence != nil {
 			item["confidence"] = *confidence
@@ -362,19 +385,19 @@ func (s *Service) GetRecentNews(ctx context.Context, limit int, relevantOnly boo
 // is 0.
 func (s *Service) recentNews(ctx context.Context, limit, hours int, relevantOnly bool) ([]map[string]any, error) {
 	limit = rowLimit(limit, 10)
-	sql := `SELECT ni.id, ni.title, ni.url, ni.published_at, ni.news_story,
+	sql := `SELECT ni.id, ni.title, ni.url, COALESCE(ni.published_at, ni.fetched_at) AS published_at, ni.news_story,
 		       s.name AS source_name, COALESCE(ni.is_relevant, false)
 		FROM news_item ni JOIN source s ON s.id = ni.source_id`
 	sql += " WHERE ni.is_news = true AND COALESCE(ni.quality_score, 0) >= 0"
 	args := []any{limit}
 	if hours > 0 {
 		args = append(args, hours)
-		sql += " AND ni.published_at >= now() - make_interval(hours => $2)"
+		sql += " AND COALESCE(ni.published_at, ni.fetched_at) >= now() - make_interval(hours => $2)"
 	}
 	if relevantOnly {
 		sql += " AND ni.is_relevant = true"
 	}
-	sql += " ORDER BY ni.published_at DESC NULLS LAST LIMIT $1"
+	sql += " ORDER BY COALESCE(ni.published_at, ni.fetched_at) DESC NULLS LAST LIMIT $1"
 	rows, err := s.pool.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query recent news: %w", err)
@@ -602,8 +625,23 @@ func buildPlayerProfile(
 	return item
 }
 
+// buildRankingsCountQuery constructs the count for GetRankings, with the same
+// filters as buildRankingsQuery so the total matches the pages.
+func buildRankingsCountQuery(position *string, source string, market int) (string, []any) {
+	sql := `
+		SELECT count(*)
+		FROM player p JOIN player_ranking r ON r.player_id = p.id
+		WHERE r.source = $1 AND r.market = $2`
+	params := []any{source, market}
+	if position != nil && *position != "" {
+		params = append(params, *position)
+		sql += fmt.Sprintf(" AND p.position = $%d", len(params))
+	}
+	return sql, params
+}
+
 // buildRankingsQuery constructs the SQL and bound parameters for GetRankings.
-func buildRankingsQuery(position *string, limit int, source string, market int, superflex bool) (string, []any) {
+func buildRankingsQuery(position *string, limit, offset int, source string, market int, superflex bool) (string, []any) {
 	limit = rowLimit(limit, 15)
 	if source == "" {
 		source = srcFantasyCalc
@@ -624,8 +662,21 @@ func buildRankingsQuery(position *string, limit int, source string, market int, 
 		sql += fmt.Sprintf(" AND p.position = $%d", len(params))
 	}
 	params = append(params, limit)
-	sql += fmt.Sprintf(" ORDER BY %s LIMIT $%d", orderBy, len(params))
+	sql += fmt.Sprintf(" ORDER BY %s, p.sleeper_player_id LIMIT $%d", orderBy, len(params))
+	params = append(params, pageOffset(offset))
+	sql += fmt.Sprintf(" OFFSET $%d", len(params))
 	return sql, params
+}
+
+// rankingsSortLabel says how GetRankings orders its rows.
+func rankingsSortLabel(source string, position *string) string {
+	if source == srcFantasyPros {
+		if position != nil && *position != "" {
+			return "position_rank asc"
+		}
+		return "overall_rank asc"
+	}
+	return "trade_value desc"
 }
 
 func rankingsOrderBy(source string, position *string, valueCol, overallCol, posRankCol string) string {
@@ -638,17 +689,29 @@ func rankingsOrderBy(source string, position *string, valueCol, overallCol, posR
 	return valueCol + " DESC NULLS LAST"
 }
 
-// GetRankings returns dynasty trade values.
+// GetRankings returns one page of dynasty trade values. The envelope reports the
+// total for the filters, so a caller can tell a full list from a first page.
 func (s *Service) GetRankings(
 	ctx context.Context,
 	position *string,
-	limit int,
+	limit, offset int,
 	source string,
 	market int,
 	superflex bool,
-) ([]map[string]any, error) {
-	sql, params := buildRankingsQuery(position, limit, source, market, superflex)
+) (map[string]any, error) {
+	limit = rowLimit(limit, 15)
+	offset = pageOffset(offset)
+	if source == "" {
+		source = srcFantasyCalc
+	}
 
+	countSQL, countParams := buildRankingsCountQuery(position, source, market)
+	var total int
+	if err := s.pool.QueryRow(ctx, countSQL, countParams...).Scan(&total); err != nil {
+		return nil, fmt.Errorf("count rankings: %w", err)
+	}
+
+	sql, params := buildRankingsQuery(position, limit, offset, source, market, superflex)
 	rows, err := s.pool.Query(ctx, sql, params...)
 	if err != nil {
 		return nil, fmt.Errorf("query rankings: %w", err)
@@ -670,7 +733,7 @@ func (s *Service) GetRankings(
 			colTeam:     util.StrOrEmpty(team),
 		}
 		if tradeValue != nil {
-			item["trade_value"] = *tradeValue
+			item[colTradeValue] = *tradeValue
 		}
 		if overallRank != nil {
 			item["overall_rank"] = *overallRank
@@ -683,7 +746,7 @@ func (s *Service) GetRankings(
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read rankings: %w", err)
 	}
-	return result, nil
+	return page(result, total, offset, limit, rankingsSortLabel(source, position)), nil
 }
 
 // GetNFLState returns the current NFL state.
@@ -731,15 +794,27 @@ func (s *Service) GetStudyMaterial(ctx context.Context, hours int) (map[string]a
 	}, nil
 }
 
-// GetTrendingPlayers returns trending players from Sleeper.
-func (s *Service) GetTrendingPlayers(ctx context.Context, trendType string, limit int) ([]sleeper.TrendingPlayer, error) {
-	if limit <= 0 {
-		limit = 25
-	}
+// trendingFetchLimit is how many trending players one Sleeper request asks for,
+// so that the envelope can report a total and pages can be served locally.
+const trendingFetchLimit = 200
+
+// GetTrendingPlayers returns one page of trending players from Sleeper. The
+// envelope reports how many the window holds, so a caller never has to guess a
+// limit.
+func (s *Service) GetTrendingPlayers(ctx context.Context, trendType string, limit, offset int) (map[string]any, error) {
+	limit = min(rowLimit(limit, 25), trendingFetchLimit)
+	offset = min(pageOffset(offset), trendingFetchLimit)
 	if trendType == "" {
 		trendType = "add"
 	}
-	return s.sleeper.GetTrendingPlayers(ctx, trendType, 24, limit)
+	all, err := s.sleeper.GetTrendingPlayers(ctx, trendType, 24, trendingFetchLimit)
+	if err != nil {
+		return nil, err
+	}
+	total := len(all)
+	start := min(offset, total)
+	end := min(start+limit, total)
+	return page(all[start:end], total, offset, limit, "trending count desc"), nil
 }
 
 // collectOwnedPlayerIDs returns the deduplicated set of Sleeper player IDs
@@ -768,10 +843,29 @@ func collectOwnedPlayerIDs(rosters []sleeper.Roster) []string {
 	return owned
 }
 
+// buildFreeAgentsCountQuery counts the free agents that buildFreeAgentsQuery
+// pages through, with the same filters.
+func buildFreeAgentsCountQuery(ownedIDs []string, position *string) (string, []any) {
+	sql := `
+		SELECT count(*)
+		FROM player p JOIN player_ranking r ON r.player_id = p.id
+		WHERE r.source = 'Dynasty Daddy' AND r.market = 14`
+	params := []any{}
+	if position != nil && *position != "" {
+		params = append(params, *position)
+		sql += fmt.Sprintf(" AND p.position = $%d", len(params))
+	}
+	if len(ownedIDs) > 0 {
+		params = append(params, ownedIDs)
+		sql += fmt.Sprintf(" AND NOT (p.sleeper_player_id = ANY($%d))", len(params))
+	}
+	return sql, params
+}
+
 // buildFreeAgentsQuery constructs the SQL and bound parameters for GetFreeAgents,
 // filtering owned players in SQL before applying LIMIT so deep dynasty leagues
 // return unowned players instead of being truncated.
-func buildFreeAgentsQuery(ownedIDs []string, position *string, limit int, superflex bool) (string, []any) {
+func buildFreeAgentsQuery(ownedIDs []string, position *string, limit, offset int, superflex bool) (string, []any) {
 	limit = rowLimit(limit, 15)
 	valueCol := tradeValueColumn(srcDynastyDaddy, superflex)
 
@@ -791,8 +885,18 @@ func buildFreeAgentsQuery(ownedIDs []string, position *string, limit int, superf
 		sql += fmt.Sprintf(" AND NOT (p.sleeper_player_id = ANY($%d))", len(params))
 	}
 	params = append(params, limit)
-	sql += fmt.Sprintf(" ORDER BY %s DESC NULLS LAST LIMIT $%d", valueCol, len(params))
+	sql += fmt.Sprintf(" ORDER BY %s DESC NULLS LAST, p.sleeper_player_id LIMIT $%d", valueCol, len(params))
+	params = append(params, pageOffset(offset))
+	sql += fmt.Sprintf(" OFFSET $%d", len(params))
 	return sql, params
+}
+
+// freeAgentsSortLabel says how GetFreeAgents orders its rows.
+func freeAgentsSortLabel(superflex bool) string {
+	if superflex {
+		return "sf_trade_value desc"
+	}
+	return "trade_value desc"
 }
 
 // leagueSuperflex reports whether a league can start two quarterbacks, which
@@ -836,15 +940,16 @@ func configuredQbs(lf *models.LeagueFormat) int {
 	return 0
 }
 
-// GetFreeAgents returns top ranked free agents in a league. A nil superflex is
-// looked up, see leagueSuperflex.
+// GetFreeAgents returns one page of the top ranked free agents in a league. The
+// envelope reports the total available, so a caller can enumerate them instead
+// of guessing a limit. A nil superflex is looked up, see leagueSuperflex.
 func (s *Service) GetFreeAgents(
 	ctx context.Context,
 	leagueID string,
 	position *string,
-	limit int,
+	limit, offset int,
 	superflex *bool,
-) ([]map[string]any, error) {
+) (map[string]any, error) {
 	rosters, err := s.sleeper.GetLeagueRosters(ctx, leagueID)
 	if err != nil {
 		return nil, err
@@ -854,8 +959,16 @@ func (s *Service) GetFreeAgents(
 		return nil, err
 	}
 	ownedIDs := collectOwnedPlayerIDs(rosters)
+	limit = rowLimit(limit, 15)
+	offset = pageOffset(offset)
 
-	sql, params := buildFreeAgentsQuery(ownedIDs, position, limit, useSF)
+	countSQL, countParams := buildFreeAgentsCountQuery(ownedIDs, position)
+	var total int
+	if countErr := s.pool.QueryRow(ctx, countSQL, countParams...).Scan(&total); countErr != nil {
+		return nil, fmt.Errorf("count free agents: %w", countErr)
+	}
+
+	sql, params := buildFreeAgentsQuery(ownedIDs, position, limit, offset, useSF)
 	rows, err := s.pool.Query(ctx, sql, params...)
 	if err != nil {
 		return nil, fmt.Errorf("query dynasty values: %w", err)
@@ -877,14 +990,14 @@ func (s *Service) GetFreeAgents(
 			colTeam:     util.StrOrEmpty(team),
 		}
 		if tradeValue != nil {
-			item["trade_value"] = *tradeValue
+			item[colTradeValue] = *tradeValue
 		}
 		result = append(result, item)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read dynasty values: %w", err)
 	}
-	return result, nil
+	return page(result, total, offset, limit, freeAgentsSortLabel(useSF)), nil
 }
 
 // EvaluateTrade returns structured data for a trade proposal. A nil superflex is
@@ -948,8 +1061,8 @@ func (s *Service) EvaluateTrade(
 			}
 			items = append(items, map[string]any{
 				colPlayerID:   sleeperID,
-				"full_name":   util.StrOrEmpty(fullName),
-				"trade_value": val,
+				colFullName:   util.StrOrEmpty(fullName),
+				colTradeValue: val,
 				statusFound:   true,
 			})
 		}
@@ -1065,42 +1178,99 @@ func pricedRoster(leagueID string, roster *sleeper.Roster, found map[string]rost
 // league has more teams than this.
 const maxLeagueUsers = 32
 
+// Top-player list bounds for EvaluateLeague. A summary names only the players
+// worth trading for; the full roster is one argument away.
+const (
+	DefaultTopPlayers = 5
+	MaxTopPlayers     = 10
+)
+
 // errTooManyUserIDs reports an EvaluateLeague request over maxLeagueUsers.
 var errTooManyUserIDs = errors.New("too many user ids")
 
-// EvaluateLeague returns a priced roster for every team in a league, or for the
-// users named in userIDs. With userIDs the result follows that order, and a user
-// without a roster reports found=false; without them it follows the league's
-// roster order. A nil superflex is looked up, see leagueSuperflex.
+// errLeagueFiltersConflict reports an EvaluateLeague request that names both a
+// roster and managers: the two filters would have to be intersected.
+var errLeagueFiltersConflict = errors.New("roster_id cannot be combined with user_ids")
+
+// LeagueEvaluationOptions selects what EvaluateLeague prices and how much of
+// each roster it returns.
+type LeagueEvaluationOptions struct {
+	UserIDs  []string
+	RosterID int // 0: every roster
+	// IncludePlayers returns each team's full roster instead of its top players.
+	IncludePlayers bool
+	// TopPlayers is the number of players in a summary; 0 means the default.
+	TopPlayers int
+	Superflex  *bool
+}
+
+// EvaluateLeague returns one entry per team in a league, or per the users named
+// in UserIDs, or for one roster named by RosterID. With UserIDs the result
+// follows that order, and a user without a roster reports found=false. Entries
+// are summaries (total_value, player_count and the top players) unless
+// IncludePlayers asks for the full roster. A nil Superflex is looked up, see
+// leagueSuperflex.
 //
 // user_id is the user asked for, who can be a co-manager, or else the owner.
 func (s *Service) EvaluateLeague(
 	ctx context.Context,
 	leagueID string,
-	userIDs []string,
-	superflex *bool,
+	opts LeagueEvaluationOptions,
 ) ([]map[string]any, error) {
-	if len(userIDs) > maxLeagueUsers {
-		return nil, fmt.Errorf("%w: %d requested, at most %d", errTooManyUserIDs, len(userIDs), maxLeagueUsers)
+	if len(opts.UserIDs) > maxLeagueUsers {
+		return nil, fmt.Errorf("%w: %d requested, at most %d", errTooManyUserIDs, len(opts.UserIDs), maxLeagueUsers)
+	}
+	if opts.RosterID > 0 && len(opts.UserIDs) > 0 {
+		return nil, errLeagueFiltersConflict
 	}
 	rosters, err := s.sleeper.GetLeagueRosters(ctx, leagueID)
 	if err != nil {
 		return nil, err
 	}
 
-	if len(userIDs) == 0 {
-		items, evalErr := s.rosterEvaluation(ctx, leagueID, rosters, superflex)
+	topPlayers := opts.TopPlayers
+	if topPlayers <= 0 {
+		topPlayers = DefaultTopPlayers
+	}
+	topPlayers = min(topPlayers, MaxTopPlayers)
+	summarize := func(items []map[string]any) []map[string]any {
+		for i := range items {
+			items[i] = summarizeRoster(items[i], opts.IncludePlayers, topPlayers)
+		}
+		return items
+	}
+
+	if opts.RosterID > 0 {
+		rosters = selectRoster(rosters, opts.RosterID)
+	}
+	if len(opts.UserIDs) == 0 {
+		items, evalErr := s.rosterEvaluation(ctx, leagueID, rosters, opts.Superflex)
 		if evalErr != nil {
 			return nil, evalErr
 		}
 		for i := range items {
 			items[i]["roster_id"] = rosters[i].RosterID
 		}
-		return items, nil
+		return summarize(items), nil
 	}
 
 	// Keep the requested order, so a caller that asked for three managers gets
 	// three items in that order, missing roster and all.
+	items, err := s.evaluateLeagueForUsers(ctx, leagueID, rosters, opts.UserIDs, opts.Superflex)
+	if err != nil {
+		return nil, err
+	}
+	return summarize(items), nil
+}
+
+// evaluateLeagueForUsers prices the rosters of the named users, in that order.
+func (s *Service) evaluateLeagueForUsers(
+	ctx context.Context,
+	leagueID string,
+	rosters []sleeper.Roster,
+	userIDs []string,
+	superflex *bool,
+) ([]map[string]any, error) {
 	plan := make([]*sleeper.Roster, 0, len(userIDs))
 	found := make([]sleeper.Roster, 0, len(userIDs))
 	for _, uid := range userIDs {
@@ -1131,6 +1301,57 @@ func (s *Service) EvaluateLeague(
 	return result, nil
 }
 
+// selectRoster returns the rosters with the given roster id, or all of them
+// when rosterID is not positive. An unknown id yields an empty list.
+func selectRoster(rosters []sleeper.Roster, rosterID int) []sleeper.Roster {
+	if rosterID <= 0 {
+		return rosters
+	}
+	for i := range rosters {
+		if int(rosters[i].RosterID) == rosterID {
+			return []sleeper.Roster{rosters[i]}
+		}
+	}
+	return []sleeper.Roster{}
+}
+
+// summarizeRoster replaces a priced roster's player list with its top players
+// by trade value, unless the caller asked for every player.
+func summarizeRoster(item map[string]any, includePlayers bool, topPlayers int) map[string]any {
+	if includePlayers || item[statusFound] == false {
+		return item
+	}
+	players, ok := item["roster"].([]map[string]any)
+	if !ok {
+		players = nil
+	}
+	delete(item, "roster")
+	item["top_players"] = topRosterPlayers(players, topPlayers)
+	return item
+}
+
+// topRosterPlayers returns the n most valuable players, compact enough for a
+// league-wide summary.
+func topRosterPlayers(players []map[string]any, n int) []map[string]any {
+	ranked := make([]map[string]any, 0, len(players))
+	for _, p := range players {
+		if p[statusFound] == false {
+			continue
+		}
+		value := intField(p, colTradeValue)
+		ranked = append(ranked, map[string]any{
+			colPlayerID:   p[colPlayerID],
+			colFullName:   p[colFullName],
+			colPosition:   p[colPosition],
+			colTradeValue: value,
+		})
+	}
+	slices.SortStableFunc(ranked, func(a, b map[string]any) int {
+		return cmp.Compare(intField(b, colTradeValue), intField(a, colTradeValue))
+	})
+	return ranked[:min(n, len(ranked))]
+}
+
 // rosterValueSource returns the ranking source, market and trade-value column
 // that price a league's rosters. A nil superflex is looked up, see
 // leagueSuperflex.
@@ -1157,10 +1378,10 @@ func rosterPlayerItem(sid string, r rosterRow) (int, map[string]any) {
 	}
 	item := map[string]any{
 		colPlayerID:   sid,
-		"full_name":   util.StrOrEmpty(r.fullName),
+		colFullName:   util.StrOrEmpty(r.fullName),
 		colPosition:   util.StrOrEmpty(r.pos),
 		colTeam:       util.StrOrEmpty(r.team),
-		"trade_value": val,
+		colTradeValue: val,
 	}
 	if r.age != nil {
 		item["age"] = *r.age
@@ -1172,18 +1393,35 @@ func rosterPlayerItem(sid string, r rosterRow) (int, map[string]any) {
 // Sleeper roster has at most this many slots.
 const rosterPlayerSlots = 40
 
-// GetLeagueRostersWithPlayers returns every roster in a league with its players
-// resolved to names, positions and trade values. The player IDs stay in players
-// and starters, so a caller can still tell starters from bench, and
-// player_details holds one entry per player in the same order, with found=false
-// for an ID the player table does not know. A player without a ranking has no
-// trade_value, so that nobody takes it for a worthless one. A nil superflex is
-// looked up, see leagueSuperflex.
-func (s *Service) GetLeagueRostersWithPlayers(ctx context.Context, leagueID string, superflex *bool) ([]map[string]any, error) {
+// GetLeagueRostersFor returns every roster of a league, or only the roster with
+// rosterID when it is positive. An unknown roster id yields an empty list.
+func (s *Service) GetLeagueRostersFor(ctx context.Context, leagueID string, rosterID int) ([]sleeper.Roster, error) {
 	rosters, err := s.sleeper.GetLeagueRosters(ctx, leagueID)
 	if err != nil {
 		return nil, err
 	}
+	return selectRoster(rosters, rosterID), nil
+}
+
+// GetLeagueRostersWithPlayers returns every roster in a league with its players
+// resolved to names, positions and trade values. rosterID restricts the answer
+// to one team, which keeps a whole-league response out of one call. The player
+// IDs stay in players and starters, so a caller can still tell starters from
+// bench, and player_details holds one entry per player in the same order, with
+// found=false for an ID the player table does not know. A player without a
+// ranking has no trade_value, so that nobody takes it for a worthless one. A nil
+// superflex is looked up, see leagueSuperflex.
+func (s *Service) GetLeagueRostersWithPlayers(
+	ctx context.Context,
+	leagueID string,
+	rosterID int,
+	superflex *bool,
+) ([]map[string]any, error) {
+	rosters, err := s.sleeper.GetLeagueRosters(ctx, leagueID)
+	if err != nil {
+		return nil, err
+	}
+	rosters = selectRoster(rosters, rosterID)
 
 	all := make([]string, 0, len(rosters)*rosterPlayerSlots)
 	for i := range rosters {
@@ -1220,7 +1458,7 @@ func (s *Service) GetLeagueRostersWithPlayers(ctx context.Context, leagueID stri
 			}
 			_, item := rosterPlayerItem(sid, row)
 			if row.tradeValue == nil {
-				delete(item, "trade_value")
+				delete(item, colTradeValue)
 			}
 			details = append(details, item)
 		}
@@ -1335,6 +1573,16 @@ func rankingColumns(source string, superflex bool) (string, string, string) {
 	oCol = "r.sf_overall_rank"
 	pCol = "r.sf_position_rank"
 	return vCol, oCol, pCol
+}
+
+// intField returns the int a tool result map holds under key, or 0 when it holds
+// something else or nothing at all.
+func intField(m map[string]any, key string) int {
+	n, ok := m[key].(int)
+	if !ok {
+		return 0
+	}
+	return n
 }
 
 // strField returns the string a tool result map holds under key, or "" when it

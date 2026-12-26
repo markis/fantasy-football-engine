@@ -107,8 +107,8 @@ func TestBuildRankingsQuery(t *testing.T) {
 			source:      srcFantasyPros,
 			market:      1,
 			superflex:   false,
-			wantOrderBy: "ORDER BY r.overall_rank ASC NULLS LAST LIMIT $3",
-			wantParams:  3,
+			wantOrderBy: "ORDER BY r.overall_rank ASC NULLS LAST, p.sleeper_player_id LIMIT $3 OFFSET $4",
+			wantParams:  4,
 		},
 		{
 			name:        "FantasyPros ECR by position orders by position_rank ASC",
@@ -117,8 +117,8 @@ func TestBuildRankingsQuery(t *testing.T) {
 			source:      srcFantasyPros,
 			market:      1,
 			superflex:   false,
-			wantOrderBy: "ORDER BY r.position_rank ASC NULLS LAST LIMIT $4",
-			wantParams:  4,
+			wantOrderBy: "ORDER BY r.position_rank ASC NULLS LAST, p.sleeper_player_id LIMIT $4 OFFSET $5",
+			wantParams:  5,
 		},
 		{
 			name:        "FantasyPros ECR superflex orders by COALESCE overall_rank ASC",
@@ -127,8 +127,8 @@ func TestBuildRankingsQuery(t *testing.T) {
 			source:      srcFantasyPros,
 			market:      1,
 			superflex:   true,
-			wantOrderBy: "ORDER BY COALESCE(r.sf_overall_rank, r.overall_rank) ASC NULLS LAST LIMIT $3",
-			wantParams:  3,
+			wantOrderBy: "ORDER BY COALESCE(r.sf_overall_rank, r.overall_rank) ASC NULLS LAST, p.sleeper_player_id LIMIT $3 OFFSET $4",
+			wantParams:  4,
 		},
 		{
 			name:        "FantasyPros ECR superflex by position orders by COALESCE position_rank ASC",
@@ -137,8 +137,8 @@ func TestBuildRankingsQuery(t *testing.T) {
 			source:      srcFantasyPros,
 			market:      1,
 			superflex:   true,
-			wantOrderBy: "ORDER BY COALESCE(r.sf_position_rank, r.position_rank) ASC NULLS LAST LIMIT $4",
-			wantParams:  4,
+			wantOrderBy: "ORDER BY COALESCE(r.sf_position_rank, r.position_rank) ASC NULLS LAST, p.sleeper_player_id LIMIT $4 OFFSET $5",
+			wantParams:  5,
 		},
 		{
 			name:        "Dynasty Daddy standard orders by trade_value DESC",
@@ -147,8 +147,8 @@ func TestBuildRankingsQuery(t *testing.T) {
 			source:      srcDynastyDaddy,
 			market:      14,
 			superflex:   false,
-			wantOrderBy: "ORDER BY r.trade_value DESC NULLS LAST LIMIT $3",
-			wantParams:  3,
+			wantOrderBy: "ORDER BY r.trade_value DESC NULLS LAST, p.sleeper_player_id LIMIT $3 OFFSET $4",
+			wantParams:  4,
 		},
 		{
 			name:        "Dynasty Daddy superflex orders by sf_trade_value DESC",
@@ -157,14 +157,14 @@ func TestBuildRankingsQuery(t *testing.T) {
 			source:      srcDynastyDaddy,
 			market:      14,
 			superflex:   true,
-			wantOrderBy: "ORDER BY r.sf_trade_value DESC NULLS LAST LIMIT $4",
-			wantParams:  4,
+			wantOrderBy: "ORDER BY r.sf_trade_value DESC NULLS LAST, p.sleeper_player_id LIMIT $4 OFFSET $5",
+			wantParams:  5,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sql, params := buildRankingsQuery(tt.position, tt.limit, tt.source, tt.market, tt.superflex)
+			sql, params := buildRankingsQuery(tt.position, tt.limit, 0, tt.source, tt.market, tt.superflex)
 			if !strings.Contains(sql, tt.wantOrderBy) {
 				t.Errorf("SQL missing %q:\n%s", tt.wantOrderBy, sql)
 			}
@@ -174,8 +174,9 @@ func TestBuildRankingsQuery(t *testing.T) {
 			if len(params) != tt.wantParams {
 				t.Errorf("len(params) = %d, want %d (%v)", len(params), tt.wantParams, params)
 			}
-			if params[len(params)-1] != tt.limit {
-				t.Errorf("last param (limit) = %v, want %d", params[len(params)-1], tt.limit)
+			if params[len(params)-1] != 0 || params[len(params)-2] != tt.limit {
+				t.Errorf("last params (limit, offset) = %v, %v, want %d, 0",
+					params[len(params)-2], params[len(params)-1], tt.limit)
 			}
 		})
 	}

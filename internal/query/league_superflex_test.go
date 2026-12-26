@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"ff-engine/internal/models"
 	"ff-engine/internal/sleeper"
 )
@@ -52,6 +54,9 @@ func TestLeagueToolsDetectSuperflex(t *testing.T) {
 			var statement atomic.Value
 			pool := newFakePool(t, func(sql string) fakeResult {
 				statement.Store(sql)
+				if strings.Contains(sql, "SELECT count(*)") {
+					return fakeResult{types: []uint32{pgtype.Int8OID}, rows: [][]string{{"0"}}}
+				}
 				return fakeResult{}
 			})
 			svc := New(pool, nil, sleeper.New(api.URL))
@@ -71,7 +76,7 @@ func TestLeagueToolsDetectSuperflex(t *testing.T) {
 					return err
 				},
 				"GetFreeAgents": func() error {
-					_, err := svc.GetFreeAgents(t.Context(), "9", nil, 5, tt.explicit)
+					_, err := svc.GetFreeAgents(t.Context(), "9", nil, 5, 0, tt.explicit)
 					return err
 				},
 			} {
@@ -94,9 +99,11 @@ func TestLeagueToolsDetectSuperflex(t *testing.T) {
 // A market fixes the format, also for the free agents, whose values come from
 // another source.
 func TestFreeAgentsTakeSuperflexFromMarket(t *testing.T) {
-	db := newStagedDB(t, `[]`, stagedReply{"JOIN player_ranking r", fakeResult{}})
+	db := newStagedDB(t, `[]`,
+		stagedReply{"SELECT count(*)", fakeResult{types: []uint32{pgtype.Int8OID}, rows: [][]string{{"0"}}}},
+		stagedReply{"JOIN player_ranking r", fakeResult{}})
 	db.svc.SetLeagueFormats(map[string]models.LeagueFormat{"9": {Market: new(2)}})
-	if _, err := db.svc.GetFreeAgents(t.Context(), "9", nil, 5, nil); err != nil {
+	if _, err := db.svc.GetFreeAgents(t.Context(), "9", nil, 5, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	db.assertLastStatement(t, []string{"r.sf_trade_value"}, nil)

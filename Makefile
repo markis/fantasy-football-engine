@@ -13,7 +13,7 @@ MISE_EXEC := $(if $(shell command -v mise 2>/dev/null),mise exec --)
 GO := $(MISE_EXEC) go
 HK := $(MISE_EXEC) hk
 
-.PHONY: help build test test-integration test-coverage docker clean fmt lint lint-fix install-tools install-hooks check-all setup-dev deps run version eval eval-agent eval-pf eval-pf-smoke eval-pf-view eval-pf-validate
+.PHONY: help build test test-integration test-coverage docker clean fmt lint lint-fix install-tools install-hooks check-all setup-dev deps run version eval eval-agent eval-pf eval-pf-smoke eval-pf-view eval-pf-last eval-pf-validate
 
 .DEFAULT_GOAL := help
 
@@ -87,11 +87,15 @@ eval-pf: ## Run full Promptfoo end-to-end MCP evaluation suite
 eval-pf-smoke: ## Run fast 3-case Promptfoo smoke check
 	PF_PROMPTFOO_VERSION=$(PROMPTFOO_VERSION) node ./evals/promptfoo/scripts/run-eval.mjs --smoke $(PF_ARGS)
 
-eval-pf-view: ## Launch Promptfoo web UI to inspect traces and side-by-side model diffs
+eval-pf-view: ## Launch Promptfoo web UI and print the newest result artifact
+	@ls -t evals/promptfoo/results/*.json 2>/dev/null | head -1 || true
 	cd evals/promptfoo && $(PROMPTFOO) view -y
 
+eval-pf-last: ## Print the newest eval result artifact
+	@ls -t evals/promptfoo/results/*.json 2>/dev/null | head -1
+
 eval-pf-validate: ## Validate Promptfoo configs and run unit tests
-	node --test ./evals/promptfoo/assertions/mcp_assertions.test.mjs ./evals/promptfoo/providers/mcp_agent_provider.test.mjs
+	node --test ./evals/promptfoo/assertions/mcp_assertions.test.mjs ./evals/promptfoo/providers/mcp_agent_provider.test.mjs ./evals/promptfoo/scripts/run-eval.test.mjs
 	cd evals/promptfoo && $(PROMPTFOO) validate config -c promptfooconfig.yaml
 	cd evals/promptfoo && $(PROMPTFOO) validate config -c promptfooconfig.agent.yaml
 

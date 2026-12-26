@@ -2,8 +2,11 @@ package query
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -47,16 +50,14 @@ func newLeagueEvaluationService(t *testing.T) (*Service, *svcWireDB) {
 func TestEvaluateLeaguePricesEveryTeamInOneQuery(t *testing.T) {
 	service, wire := newLeagueEvaluationService(t)
 
-	teams, err := service.EvaluateLeague(context.Background(), "L1", nil, new(false))
+	teams, err := service.EvaluateLeague(context.Background(), "L1", LeagueEvaluationOptions{IncludePlayers: false, Superflex: new(false)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(teams) != 3 {
 		t.Fatalf("got %d teams, want every roster in the league", len(teams))
 	}
-	if teams[0]["total_value"] != 10500 || teams[0]["player_count"] != 2 {
-		t.Errorf("team 1 = %v, want both players priced", teams[0])
-	}
+	assertPricedSummary(t, teams[0], 10500, 2)
 	if teams[1]["total_value"] != 800 || teams[1]["roster_id"] != sleeper.FlexInt(2) {
 		t.Errorf("team 2 = %v, want its id and value", teams[1])
 	}
@@ -73,11 +74,33 @@ func TestEvaluateLeaguePricesEveryTeamInOneQuery(t *testing.T) {
 	}
 }
 
+// assertPricedSummary checks a team's totals and its compact top-player list.
+func assertPricedSummary(t *testing.T, team map[string]any, total, count int) {
+	t.Helper()
+	if team["total_value"] != total || team["player_count"] != count {
+		t.Errorf("team = %v, want total %d over %d players", team, total, count)
+	}
+	if _, ok := team["roster"]; ok {
+		t.Errorf("team = %v, want a summary without the full roster", team)
+	}
+	top, _ := team["top_players"].([]map[string]any)
+	if len(top) != count {
+		t.Fatalf("top players = %v, want %d of them", top, count)
+	}
+	if count == 2 && (top[0]["full_name"] != "Josh Allen" || top[1]["full_name"] != "Bijan Robinson") {
+		t.Errorf("top players = %v, want both priced players by value", top)
+	}
+	if _, ok := top[0]["age"]; ok {
+		t.Errorf("top player = %v, want no per-player age noise", top[0])
+	}
+}
+
 func TestEvaluateLeagueFollowsTheRequestedUsers(t *testing.T) {
 	service, _ := newLeagueEvaluationService(t)
 
-	teams, err := service.EvaluateLeague(context.Background(), "L1",
-		[]string{"u2", "ghost", "u1"}, new(false))
+	teams, err := service.EvaluateLeague(context.Background(), "L1", LeagueEvaluationOptions{
+		UserIDs: []string{"u2", "ghost", "u1"}, Superflex: new(false),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,6 +112,45 @@ func TestEvaluateLeagueFollowsTheRequestedUsers(t *testing.T) {
 	}
 	if teams[1]["user_id"] != "ghost" || teams[1]["found"] != false {
 		t.Errorf("unknown manager = %v, want found=false for the requested id", teams[1])
+	}
+}
+
+func TestEvaluateLeagueExpandsOneTeamOnRequest(t *testing.T) {
+	service, _ := newLeagueEvaluationService(t)
+
+	teams, err := service.EvaluateLeague(context.Background(), "L1", LeagueEvaluationOptions{
+		RosterID: 2, IncludePlayers: true, Superflex: new(false),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(teams) != 1 || teams[0]["roster_id"] != sleeper.FlexInt(2) {
+		t.Fatalf("teams = %v, want only roster 2", teams)
+	}
+	if players, _ := teams[0]["roster"].([]map[string]any); len(players) != 1 || players[0]["full_name"] != "Drake Maye" {
+		t.Errorf("roster = %v, want the full priced roster", teams[0]["roster"])
+	}
+	if _, ok := teams[0]["top_players"]; ok {
+		t.Errorf("team = %v, want no summary beside the full roster", teams[0])
+	}
+
+	// A team that is not in the league is not an error, it is an empty list.
+	teams, err = service.EvaluateLeague(context.Background(), "L1", LeagueEvaluationOptions{RosterID: 99, Superflex: new(false)})
+	if err != nil || len(teams) != 0 {
+		t.Errorf("unknown roster: got %v, %v, want an empty list", teams, err)
+	}
+}
+
+func TestEvaluateLeagueRejectsRosterAndUsersTogether(t *testing.T) {
+	service, wire := newLeagueEvaluationService(t)
+	_, err := service.EvaluateLeague(context.Background(), "L1", LeagueEvaluationOptions{
+		UserIDs: []string{"u1"}, RosterID: 1, Superflex: new(false),
+	})
+	if !errors.Is(err, errLeagueFiltersConflict) {
+		t.Errorf("err = %v, want errLeagueFiltersConflict", err)
+	}
+	if n := len(wire.statements("FROM player p")); n != 0 {
+		t.Errorf("issued %d value queries, want none", n)
 	}
 }
 
@@ -114,7 +176,9 @@ func TestEvaluateLeagueOfCoManagerAndBlankUser(t *testing.T) {
 		{"roster_id":2,"owner_id":"partner","co_owners":["me"],"players":["2"]}]`
 	db := newStagedDB(t, rosters, stagedReply{"player_ranking r", fakeResult{}})
 
-	teams, err := db.svc.EvaluateLeague(t.Context(), "lg", []string{"me", "", "partner"}, new(false))
+	teams, err := db.svc.EvaluateLeague(t.Context(), "lg", LeagueEvaluationOptions{
+		UserIDs: []string{"me", "", "partner"}, Superflex: new(false),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,9 +195,66 @@ func TestEvaluateLeagueOfCoManagerAndBlankUser(t *testing.T) {
 	}
 }
 
+// A league-wide summary must fit in one small tool result: the agent loop pays
+// for it on every later turn.
+func TestEvaluateLeagueSummaryStaysUnderThePayloadBudget(t *testing.T) {
+	const teams, perTeam = 12, 30
+	var rosters strings.Builder
+	rosters.WriteString("[")
+	rows := make([][]string, 0, teams*perTeam)
+	for team := 1; team <= teams; team++ {
+		if team > 1 {
+			rosters.WriteString(",")
+		}
+		fmt.Fprintf(&rosters, `{"roster_id":%d,"owner_id":"u%d","players":[`, team, team)
+		for i := range perTeam {
+			id := team*100 + i
+			if i > 0 {
+				rosters.WriteString(",")
+			}
+			fmt.Fprintf(&rosters, "%q", strconv.Itoa(id))
+			rows = append(rows, []string{
+				strconv.Itoa(id), fmt.Sprintf("Player %d of Team %d", i, team), "WR", "SF",
+				"27", strconv.Itoa(9000 - i*10 - team),
+			})
+		}
+		rosters.WriteString("]}")
+	}
+	rosters.WriteString("]")
+
+	wire := newSvcWireDB(t, func(stmt svcWireStmt) svcWireReply {
+		if !strings.Contains(stmt.sql, "FROM player p") {
+			return svcWireReply{}
+		}
+		return svcWireReply{
+			types: []uint32{
+				pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
+				pgtype.Int4OID, pgtype.Int4OID,
+			},
+			rows: rows,
+		}
+	})
+	service := newSvcWireService(t, wire, rosters.String())
+	service.SetLeagueFormats(map[string]models.LeagueFormat{"L1": {Market: new(1), NumQbs: 1}})
+
+	got, err := service.EvaluateLeague(context.Background(), "L1", LeagueEvaluationOptions{IncludePlayers: false, Superflex: new(false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) >= 10*1024 {
+		t.Errorf("a %d-team summary is %d bytes, want under 10 KiB", teams, len(raw))
+	}
+}
+
 func TestEvaluateLeagueRejectsTooManyUsers(t *testing.T) {
 	service, wire := newLeagueEvaluationService(t)
-	_, err := service.EvaluateLeague(context.Background(), "L1", make([]string, maxLeagueUsers+1), new(false))
+	_, err := service.EvaluateLeague(context.Background(), "L1", LeagueEvaluationOptions{
+		UserIDs: make([]string, maxLeagueUsers+1), Superflex: new(false),
+	})
 	if !errors.Is(err, errTooManyUserIDs) {
 		t.Errorf("err = %v, want errTooManyUserIDs", err)
 	}

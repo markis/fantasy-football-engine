@@ -57,12 +57,12 @@ func TestSleeperRESTRequests(t *testing.T) {
 			func(s *Service) (any, error) { return s.GetNFLState(ctx) }, `"week":16`,
 		},
 		{
-			"trending drops", "/players/nfl/trending/drop?lookback_hours=24&limit=3", `[{"player_id":"17","count":9}]`,
-			func(s *Service) (any, error) { return s.GetTrendingPlayers(ctx, "drop", 3) }, `"count":9`,
+			"trending drops", "/players/nfl/trending/drop?lookback_hours=24&limit=200", `[{"player_id":"17","count":9}]`,
+			func(s *Service) (any, error) { return s.GetTrendingPlayers(ctx, "drop", 3, 0) }, `"count":9`,
 		},
 		{
-			"trending defaults", "/players/nfl/trending/add?lookback_hours=24&limit=25", `[{"player_id":"18","count":8}]`,
-			func(s *Service) (any, error) { return s.GetTrendingPlayers(ctx, "", 0) }, `"count":8`,
+			"trending defaults", "/players/nfl/trending/add?lookback_hours=24&limit=200", `[{"player_id":"18","count":8}]`,
+			func(s *Service) (any, error) { return s.GetTrendingPlayers(ctx, "", 0, 0) }, `"count":8`,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

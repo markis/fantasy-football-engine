@@ -141,6 +141,36 @@ test('the judge throws when it has no verdict, so the case is not graded', async
   await assert.rejects(judge.callApi('q'), /no parsable verdict/);
 });
 
+test('a repeated identical tool call is answered from the earlier result', async (t) => {
+  const mcpCalls = [];
+  const { provider } = await startServer(t, {
+    chat: (body) => {
+      const toolMessages = body.messages.filter((m) => m.role === 'tool').length;
+      return say(toolMessages < 2 ? { tool_calls: [TOOL_CALL] } : { content: 'done' });
+    },
+    toolsCall: (body) => {
+      mcpCalls.push(body);
+      return [200, { result: { content: [{ text: '{}' }] } }];
+    },
+  });
+  const res = await provider.callApi('q');
+  assert.equal(res.output, 'done');
+  assert.equal(mcpCalls.length, 1, 'the identical call must not reach MCP twice');
+  assert.equal(res.metadata.repeatedCalls, 1);
+  assert.equal(res.metadata.toolCalls[1].repeated, true);
+});
+
+test('a tool result near the turn cap asks the model to converge', async (t) => {
+  setEnv(t, { PF_MAX_TURNS: '2' });
+  const { provider, requests } = await startServer(t, {
+    chat: (body) => say(callsTool(body) ? { tool_calls: [TOOL_CALL] } : { content: 'done' }),
+  });
+  const res = await provider.callApi('q');
+  assert.equal(res.output, 'done');
+  const toolMessage = requests[1].body.messages.find((m) => m.role === 'tool');
+  assert.match(toolMessage.content, /Convergence notice: 1 turn left/);
+});
+
 test('resolveMaxTurns: config wins over env, and a bad value falls back to 10', () => {
   const original = process.env.PF_MAX_TURNS;
   try {

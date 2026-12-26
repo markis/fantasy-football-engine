@@ -203,6 +203,24 @@ func TestNormalizeFeedItem(t *testing.T) {
 	}
 }
 
+// An item whose feed gives no date is dated from the fetch: a NULL published_at
+// would hide it from every recency filter.
+func TestInsertPublished(t *testing.T) {
+	pub := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
+	if got, inferred := insertPublished(&normalizedItem{published: &pub}); inferred || got == nil || !got.Equal(pub) {
+		t.Errorf("got %v, inferred %v, want the feed's date", got, inferred)
+	}
+	before := time.Now().UTC()
+	got, inferred := insertPublished(&normalizedItem{})
+	after := time.Now().UTC()
+	if !inferred || got == nil || got.Before(before) || got.After(after) {
+		t.Errorf("got %v, inferred %v, want the fetch time", got, inferred)
+	}
+	if !normalizeFeedItem(feedItem("https://example.com/x", "T", "text", "", nil)).publishedInferred {
+		t.Error("an undated entry must be marked as dated from the fetch")
+	}
+}
+
 // The chunker re-chunks an item when content_hash changes, so the hash must
 // follow the article text even when the feed's description stays the same.
 func TestNormalizeFeedItem_ContentHashFollowsText(t *testing.T) {

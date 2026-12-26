@@ -53,6 +53,7 @@ type NewsItem struct {
 	Title                *string    `db:"title"                   json:"title,omitempty"`
 	Author               *string    `db:"author"                  json:"author,omitempty"`
 	PublishedAt          *time.Time `db:"published_at"            json:"publishedAt,omitempty"`
+	PublishedAtInferred  bool       `db:"published_at_inferred"   json:"publishedAtInferred"`
 	ContentHTML          *string    `db:"content_html"            json:"contentHtml,omitempty"`
 	ContentText          *string    `db:"content_text"            json:"contentText,omitempty"`
 	ContentMarkdown      *string    `db:"content_markdown"        json:"contentMarkdown,omitempty"`

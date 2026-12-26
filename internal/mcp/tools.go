@@ -9,6 +9,7 @@ const (
 	schemaType        = "type"
 	schemaTypeString  = "string"
 	schemaTypeInteger = "integer"
+	schemaTypeNumber  = "number"
 	schemaTypeBoolean = "boolean"
 	schemaTypeArray   = "array"
 	schemaDescription = "description"
@@ -37,6 +38,8 @@ const (
 	paramPlayerID     = "player_id"
 	paramPlayerIDs    = "player_ids"
 	paramLimit        = "limit"
+	paramOffset       = "offset"
+	paramEnvelope     = "envelope"
 	paramDays         = "days"
 	paramRelevantOnly = "relevant_only"
 

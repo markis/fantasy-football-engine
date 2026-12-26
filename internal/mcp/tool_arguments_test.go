@@ -121,14 +121,23 @@ func TestStudyMaterialToolPassesHours(t *testing.T) {
 	}
 }
 
-// A search that comes back short through the index is repeated without it.
+// The tools embed the query and search for it. News may repeat the search
+// without the index when the index came back short; facts search once, because
+// their recency blend cannot use the vector index at all.
 func TestSemanticSearchToolsEmbedTheQuery(t *testing.T) {
 	backends := newToolBackends(t, "")
-	for _, tool := range []string{"search_news", "search_facts"} {
+	for tool, wantLen := range map[string]int{"search_news": 3, "search_facts": 2} {
 		callToolOverHTTP(t, backends.server, tool, `{"query":"is allen hurt"}`)
-		if sent := backends.take(); len(sent) != 3 || sent[0] != "embed is allen hurt" ||
-			!strings.Contains(sent[1], "'[0.5]'") || !strings.Contains(sent[2], "'[0.5]'") {
-			t.Errorf("%s: got requests %q, want the query embedded and searched for", tool, sent)
+		sent := backends.take()
+		if len(sent) != wantLen || sent[0] != "embed is allen hurt" {
+			t.Errorf("%s: got requests %q, want %d, starting with the embedded query", tool, sent, wantLen)
+			continue
+		}
+		for _, sql := range sent[1:] {
+			if !strings.Contains(sql, "'[0.5]'") {
+				t.Errorf("%s: got requests %q, want the query vector in every search", tool, sent)
+				break
+			}
 		}
 	}
 }
@@ -142,8 +151,8 @@ func TestSleeperRESTToolArguments(t *testing.T) {
 		{tool: "get_league_transactions", args: `{"league_id":"1","week":6}`, want: []string{"GET /league/1/transactions/6"}},
 		{tool: "get_league_drafts", args: `{"league_id":"1"}`, want: []string{"GET /league/1/drafts"}},
 		{tool: "get_league_traded_picks", args: `{"league_id":"1"}`, want: []string{"GET /league/1/traded_picks"}},
-		{tool: "get_trending_players", args: `{"trend_type":"drop","limit":3}`, want: []string{"/trending/drop?", "limit=3"}},
-		{tool: "get_trending_players", args: `{}`, want: []string{"/trending/add?", "limit=25"}},
+		{tool: "get_trending_players", args: `{"trend_type":"drop","limit":3}`, want: []string{"/trending/drop?", "limit=200"}},
+		{tool: "get_trending_players", args: `{}`, want: []string{"/trending/add?", "limit=200"}},
 	}
 	object := []toolCallCase{
 		{tool: "get_user_info", args: `{"username_or_user_id":"bob"}`, want: []string{"GET /user/bob"}},
@@ -358,6 +367,83 @@ func TestEvaluateLeagueHonoursUserIDs(t *testing.T) {
 	}
 	if teams[1]["user_id"] != "ghost" || teams[1]["found"] != false {
 		t.Errorf("missing manager = %v, want found=false", teams[1])
+	}
+}
+
+// The list tools returned a bare array before pagination, so that stays the
+// default; the envelope with the totals is opt-in.
+func TestListToolsKeepBareArraysUnlessEnvelope(t *testing.T) {
+	body := `[{"player_id":"4046","count":9,"roster_id":1,"owner_id":"u1","players":["4046"]}]`
+	backends := newToolBackends(t, body)
+	for _, tc := range []struct{ tool, plain, envelope string }{
+		{"get_rankings", `{}`, `{"envelope":true}`},
+		{"get_trending_players", `{}`, `{"envelope":true}`},
+		{"get_free_agents", `{"league_id":"lg-fc"}`, `{"league_id":"lg-fc","envelope":true}`},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			text, failed := callToolOverHTTP(t, backends.server, tc.tool, tc.plain)
+			if failed {
+				t.Fatalf("%s failed: %s", tc.tool, text)
+			}
+			var list []map[string]any
+			if err := json.Unmarshal([]byte(text), &list); err != nil {
+				t.Fatalf("%s default is not a bare list (%v): %s", tc.tool, err, text)
+			}
+
+			text, failed = callToolOverHTTP(t, backends.server, tc.tool, tc.envelope)
+			if failed {
+				t.Fatalf("%s with envelope failed: %s", tc.tool, text)
+			}
+			var page map[string]any
+			if err := json.Unmarshal([]byte(text), &page); err != nil {
+				t.Fatalf("%s envelope is not an object (%v): %s", tc.tool, err, text)
+			}
+			if _, ok := page["items"]; !ok {
+				t.Errorf("%s envelope has no items: %s", tc.tool, text)
+			}
+			if _, ok := page["total"]; !ok {
+				t.Errorf("%s envelope has no total: %s", tc.tool, text)
+			}
+		})
+	}
+}
+
+// evaluate_league keeps the full-roster shape unless the caller asks for the
+// summary, so existing callers do not change.
+func TestEvaluateLeagueKeepsFullRostersUnlessSummarized(t *testing.T) {
+	rosters := `[{"roster_id":1,"owner_id":"u1","players":["4046"]},` +
+		`{"roster_id":2,"owner_id":"u2","players":["8136"]}]`
+	backends := newToolBackends(t, rosters)
+
+	text, failed := callToolOverHTTP(t, backends.server, "evaluate_league", `{"league_id":"lg-fc"}`)
+	if failed {
+		t.Fatalf("evaluate_league failed: %s", text)
+	}
+	var teams []map[string]any
+	if err := json.Unmarshal([]byte(text), &teams); err != nil || len(teams) != 2 {
+		t.Fatalf("decode %s: %v", text, err)
+	}
+	if _, ok := teams[0]["roster"]; !ok {
+		t.Errorf("default team = %v, want the full roster", teams[0])
+	}
+	if _, ok := teams[0]["top_players"]; ok {
+		t.Errorf("default team = %v, want no summary fields", teams[0])
+	}
+
+	text, failed = callToolOverHTTP(t, backends.server, "evaluate_league",
+		`{"league_id":"lg-fc","include_players":false}`)
+	if failed {
+		t.Fatalf("evaluate_league summary failed: %s", text)
+	}
+	teams = nil // Unmarshal reuses map elements, which would keep the old keys.
+	if err := json.Unmarshal([]byte(text), &teams); err != nil || len(teams) != 2 {
+		t.Fatalf("decode %s: %v", text, err)
+	}
+	if _, ok := teams[0]["roster"]; ok {
+		t.Errorf("summary team = %v, want no full roster", teams[0])
+	}
+	if _, ok := teams[0]["top_players"]; !ok {
+		t.Errorf("summary team = %v, want top_players", teams[0])
 	}
 }
 

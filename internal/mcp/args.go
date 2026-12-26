@@ -94,6 +94,10 @@ func expectedType(prop map[string]any, val any) string {
 		if _, ok := parseInt(val); !ok {
 			return "an integer"
 		}
+	case schemaTypeNumber:
+		if _, ok := parseFloat(val); !ok {
+			return "a number"
+		}
 	case schemaTypeBoolean:
 		if _, ok := val.(bool); !ok {
 			return "a boolean"
@@ -137,6 +141,21 @@ func parseInt(v any) (int, bool) {
 			return 0, false
 		}
 		return int(val), true
+	default:
+		return 0, false
+	}
+}
+
+// parseFloat reads a finite number. Integers are numbers too.
+func parseFloat(v any) (float64, bool) {
+	switch val := v.(type) {
+	case int:
+		return float64(val), true
+	case float64:
+		if math.IsNaN(val) || math.IsInf(val, 0) {
+			return 0, false
+		}
+		return val, true
 	default:
 		return 0, false
 	}
@@ -187,6 +206,32 @@ func getBool(m map[string]any, key string) bool {
 	default:
 		return false
 	}
+}
+
+// getBoolDefault returns a boolean argument, or def when it is missing. It is for
+// a flag whose historical behavior has to stay the default.
+func getBoolDefault(m map[string]any, key string, def bool) bool {
+	if isMissingArg(m, key) {
+		return def
+	}
+	v, ok := m[key].(bool)
+	if !ok {
+		return def
+	}
+	return v
+}
+
+// optionalFloat returns a numeric argument, or nil when it is left out or is not
+// a number.
+func optionalFloat(m map[string]any, key string) *float64 {
+	if isMissingArg(m, key) {
+		return nil
+	}
+	f, ok := parseFloat(m[key])
+	if !ok {
+		return nil
+	}
+	return &f
 }
 
 // optionalSuperflex returns the superflex argument, or nil when the call leaves it

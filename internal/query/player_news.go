@@ -33,21 +33,23 @@ const playerNewsSQL = `
 	       substring(ni.body FROM '(?i).{0,120}' || wanted.pattern || '.{0,200}') AS excerpt
 	FROM unnest($1::text[]) WITH ORDINALITY AS wanted (pattern, n)
 	CROSS JOIN LATERAL (
-		SELECT ni.id, ni.title, ni.url, ni.published_at, ni.news_story, s.name AS source_name,
+		SELECT ni.id, ni.title, ni.url, COALESCE(ni.published_at, ni.fetched_at) AS published_at,
+		       ni.news_story, s.name AS source_name,
 		       concat_ws(E'\n', ni.content_text, ni.news_story, ni.title) AS body
 		FROM news_item ni JOIN source s ON s.id = ni.source_id
 		WHERE COALESCE(ni.is_news, true) AND COALESCE(ni.quality_score, 0) >= 0
-		  AND ni.published_at >= now() - make_interval(days => $2)
+		  AND COALESCE(ni.published_at, ni.fetched_at) >= now() - make_interval(days => $2)
 		  AND concat_ws(E'\n', ni.content_text, ni.news_story, ni.title) ~* wanted.pattern
-		ORDER BY ni.published_at DESC
+		ORDER BY COALESCE(ni.published_at, ni.fetched_at) DESC NULLS LAST
 		LIMIT $3
 	) AS ni
-	ORDER BY wanted.n, ni.published_at DESC`
+	ORDER BY wanted.n, ni.published_at DESC NULLS LAST`
 
 // GetPlayerNews returns the newest articles that name each player, in one query
 // for all of them. A player that the player table does not know reports
-// found=false. Without a positive days or perPlayer the defaults apply.
-func (s *Service) GetPlayerNews(ctx context.Context, playerIDs []string, days, perPlayer int) ([]map[string]any, error) {
+// found=false. Without a positive days or perPlayer the defaults apply; story
+// text is included only when includeStory is set.
+func (s *Service) GetPlayerNews(ctx context.Context, playerIDs []string, days, perPlayer int, includeStory bool) ([]map[string]any, error) {
 	if len(playerIDs) > maxNewsPlayers {
 		return nil, fmt.Errorf("%w: %d requested, at most %d", errTooManyPlayerIDs, len(playerIDs), maxNewsPlayers)
 	}
@@ -88,7 +90,8 @@ func (s *Service) GetPlayerNews(ctx context.Context, playerIDs []string, days, p
 		return nil, err
 	}
 	items, err := s.newsMatching(ctx, patterns,
-		orDefaultPositive(days, defaultPlayerNewsDays), min(orDefaultPositive(perPlayer, defaultPlayerNews), maxPlayerNews))
+		orDefaultPositive(days, defaultPlayerNewsDays),
+		min(orDefaultPositive(perPlayer, defaultPlayerNews), maxPlayerNews), includeStory)
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +107,7 @@ func (s *Service) GetPlayerNews(ctx context.Context, playerIDs []string, days, p
 }
 
 // newsMatching runs playerNewsSQL and returns the items of each pattern.
-func (s *Service) newsMatching(ctx context.Context, patterns []string, days, limit int) ([][]map[string]any, error) {
+func (s *Service) newsMatching(ctx context.Context, patterns []string, days, limit int, includeStory bool) ([][]map[string]any, error) {
 	rows, err := s.pool.Query(ctx, playerNewsSQL, patterns, days, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query player news: %w", err)
@@ -128,7 +131,7 @@ func (s *Service) newsMatching(ctx context.Context, patterns []string, days, lim
 			"published_at": publishedAt.UTC().Format(time.RFC3339),
 			"excerpt":      strings.TrimSpace(util.StrOrEmpty(excerpt)),
 		}
-		if story != nil && *story != "" {
+		if includeStory && story != nil && *story != "" {
 			item["story"] = *story
 		}
 		result[n-1] = append(result[n-1], item)

@@ -382,8 +382,12 @@ type normalizedItem struct {
 	cURL         string
 	cURLHash     string
 	published    *time.Time
-	bodyStatus   string
-	simhash      int64
+	// publishedInferred says that published is the fetch time, because the feed
+	// carried no date. Without one the item would be invisible to every recency
+	// filter.
+	publishedInferred bool
+	bodyStatus        string
+	simhash           int64
 }
 
 // extractAuthor picks the entry's author name from the Author or Authors field.
@@ -484,7 +488,7 @@ func normalizeFeedItem(item *gofeed.Item) normalizedItem {
 		link: link, guid: guid, title: title, author: author,
 		contentHTML: contentHTML, contentText: contentText, summaryShort: summaryShort,
 		cHash: cHash, cURL: cURL, cURLHash: cURLHash, published: published,
-		bodyStatus: bodyStatus, simhash: sh,
+		publishedInferred: published == nil, bodyStatus: bodyStatus, simhash: sh,
 	}
 }
 
@@ -510,6 +514,17 @@ func (f *RSSFetcher) findExistingItem(ctx context.Context, sourceID uuid.UUID, g
 	return existingID, nil
 }
 
+// insertPublished returns the published_at to store for a new item, and whether
+// it is the fetch time rather than the feed's date. An item without a date must
+// still get one: every recency filter looks at it.
+func insertPublished(n *normalizedItem) (*time.Time, bool) {
+	if n.published != nil {
+		return n.published, false
+	}
+	now := time.Now().UTC()
+	return &now, true
+}
+
 // insertNewNewsItem inserts a brand-new news item row for a normalized feed entry.
 func (f *RSSFetcher) insertNewNewsItem(
 	ctx context.Context, sourceID uuid.UUID, sourceType, guid string, rawDocID uuid.UUID, n *normalizedItem,
@@ -522,16 +537,19 @@ func (f *RSSFetcher) insertNewNewsItem(
 		isNews, isRelevant = false, false
 	}
 
+	// A feed entry without a date still needs one, or no recency filter finds it.
+	published, inferred := insertPublished(n)
+
 	_, err := f.pool.Exec(ctx, `
 		INSERT INTO news_item
 			(source_id, source_type, external_id, raw_document_id,
 			 url, canonical_url, canonical_url_hash, title, author,
-			 published_at, content_html, content_text, content_markdown, summary_short,
+			 published_at, published_at_inferred, content_html, content_text, content_markdown, summary_short,
 			 content_hash, simhash, fetched_at, body_fetch_status, is_news, is_relevant)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now(), $17, $18, $19)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, now(), $18, $19, $20)
 	`, sourceID, sourceType, guid, rawDocID,
 		n.link, n.cURL, util.NilIfEmpty(&n.cURLHash), n.title, n.author,
-		n.published, n.contentHTML, n.contentText, n.contentHTML, n.summaryShort,
+		published, inferred, n.contentHTML, n.contentText, n.contentHTML, n.summaryShort,
 		n.cHash, n.simhash, n.bodyStatus, isNews, isRelevant)
 	if err != nil {
 		return fmt.Errorf("insert news item: %w", err)
@@ -550,7 +568,8 @@ func (f *RSSFetcher) upsertNewsItem(
 	}
 	if existingID != nil {
 		changed, uerr := f.updateExistingItem(ctx, existingID, &n.link, &n.cURL, util.NilIfEmpty(&n.cURLHash),
-			&n.title, &n.author, n.published, &n.contentHTML, &n.contentText, &n.summaryShort, &n.cHash, &n.simhash, rawDocID, n.bodyStatus)
+			&n.title, &n.author, n.published, n.publishedInferred, &n.contentHTML, &n.contentText,
+			&n.summaryShort, &n.cHash, &n.simhash, rawDocID, n.bodyStatus)
 		// Evergreen items must stay retired even on re-ingest (a fresh pubDate
 		// update would otherwise leave a previously-de-flagged row flagged again
 		// if it was ever re-enriched). Force de-flag.
@@ -578,7 +597,7 @@ func isLongerContent(existingRuneLen int, newText string) bool {
 
 // updateExistingItem updates an existing news item if new content is longer.
 func (f *RSSFetcher) updateExistingItem(ctx context.Context, existingID *uuid.UUID,
-	link, cURL, cURLHash, title, author *string, published any,
+	link, cURL, cURLHash, title, author *string, published any, publishedInferred bool,
 	contentHTML, contentText, summaryShort, cHash *string, sh *int64, rawDocID uuid.UUID, bodyStatus string,
 ) (bool, error) {
 	// Query existing content length (Postgres length() returns rune count).
@@ -595,14 +614,15 @@ func (f *RSSFetcher) updateExistingItem(ctx context.Context, existingID *uuid.UU
 			UPDATE news_item SET
 				url = $1, canonical_url = $2, canonical_url_hash = $3,
 				title = $4, author = $5, published_at = COALESCE($6, published_at),
-				content_html = $7, content_text = $8, content_markdown = $9,
-				summary_short = $10, content_hash = $11, simhash = $12,
-				raw_document_id = $13, body_fetch_status = $14, fetched_at = now(),
+				published_at_inferred = CASE WHEN $6 IS NULL THEN published_at_inferred ELSE $7 END,
+				content_html = $8, content_text = $9, content_markdown = $10,
+				summary_short = $11, content_hash = $12, simhash = $13,
+				raw_document_id = $14, body_fetch_status = $15, fetched_at = now(),
 				facts_extracted_at = NULL,
 				news_story_generated_at = CASE WHEN news_story IS NOT NULL THEN news_story_generated_at END,
 				news_story_model = CASE WHEN news_story IS NOT NULL THEN news_story_model END
-			WHERE id = $15
-		`, link, cURL, cURLHash, title, author, published,
+			WHERE id = $16
+		`, link, cURL, cURLHash, title, author, published, publishedInferred,
 			contentHTML, contentText, contentHTML, summaryShort, cHash, sh, rawDocID, bodyStatus, *existingID)
 		if err != nil {
 			return false, fmt.Errorf("update news item %s: %w", *existingID, err)
@@ -616,15 +636,16 @@ func (f *RSSFetcher) updateExistingItem(ctx context.Context, existingID *uuid.UU
 			UPDATE news_item SET
 				url = $1, canonical_url = $2, canonical_url_hash = $3,
 				title = $4, author = $5, published_at = COALESCE($6, published_at),
-				summary_short = $7, raw_document_id = $8, fetched_at = now(),
+				published_at_inferred = CASE WHEN $6 IS NULL THEN published_at_inferred ELSE $7 END,
+				summary_short = $8, raw_document_id = $9, fetched_at = now(),
 				content_hash = CASE WHEN title IS DISTINCT FROM $4
 					THEN md5($4 || COALESCE(content_text, '')) ELSE content_hash END,
 				body_fetch_status = CASE
-					WHEN $10 = 'pending' AND body_fetch_status = 'fetched' AND body_fetch_attempts < $11
-					 AND (title IS DISTINCT FROM $4 OR summary_short IS DISTINCT FROM $7)
+					WHEN $11 = 'pending' AND body_fetch_status = 'fetched' AND body_fetch_attempts < $12
+					 AND (title IS DISTINCT FROM $4 OR summary_short IS DISTINCT FROM $8)
 					THEN 'pending' ELSE body_fetch_status END
-			WHERE id = $9
-		`, link, cURL, cURLHash, title, author, published,
+			WHERE id = $10
+		`, link, cURL, cURLHash, title, author, published, publishedInferred,
 			summaryShort, rawDocID, *existingID, bodyStatus, maxBodyAttempts)
 		if err != nil {
 			return false, fmt.Errorf("update news item %s: %w", *existingID, err)

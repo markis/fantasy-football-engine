@@ -57,22 +57,6 @@ func svcSemanticSearches() []svcSemanticSearch {
 				return s.SearchNews(context.Background(), "injury", limit, nil, false)
 			},
 		},
-		{
-			name:    "SearchFacts",
-			isExact: func(sql string) bool { return strings.Contains(sql, "+ 0") },
-			reply: func(ids []string) svcWireReply {
-				r := svcWireReply{types: []uint32{
-					pgtype.UUIDOID, pgtype.TextOID, pgtype.TextOID, pgtype.TimestamptzOID, pgtype.Float8OID,
-				}}
-				for _, id := range ids {
-					r.rows = append(r.rows, []string{id, "Fact", "high", "2026-09-10 14:00:00+02", "0.75"})
-				}
-				return r
-			},
-			run: func(s *Service, limit int) ([]map[string]any, error) {
-				return s.SearchFacts(context.Background(), "injury", limit)
-			},
-		},
 	}
 }
 
@@ -228,19 +212,34 @@ func TestServiceSearchFactsResultFields(t *testing.T) {
 	ids := newSvcIDs(2)
 	wire := newSvcWireDB(t, func(svcWireStmt) svcWireReply {
 		return svcWireReply{
-			types: []uint32{pgtype.UUIDOID, pgtype.TextOID, pgtype.TextOID, pgtype.TimestamptzOID, pgtype.Float8OID},
+			types: []uint32{pgtype.UUIDOID, pgtype.TextOID, pgtype.TextOID, pgtype.TimestamptzOID, pgtype.Float8OID, pgtype.Float8OID},
 			rows: [][]string{
-				{ids[0], "Out for Week 1", "high", "2026-09-10 14:00:00+02", "0.75"},
-				{ids[1], "Signed", svcWireNull, "2026-09-11 00:00:00+00", "0.5"},
+				{ids[0], "Out for Week 1", "high", "2026-09-10 14:00:00+02", "0.75", "53.25"},
+				{ids[1], "Signed", svcWireNull, "2026-09-11 00:00:00+00", "0.5", "0.04"},
 			},
 		}
 	})
-	got, err := newSvcWireService(t, wire, "").SearchFacts(context.Background(), "q", 2)
+	days := 60
+	floor := 0.3
+	got, err := newSvcWireService(t, wire, "").SearchFacts(context.Background(), "q", 2, &days, &floor)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertSameJSON(t, "SearchFacts", got, []map[string]any{
-		{"id": ids[0], "fact_text": "Out for Week 1", "confidence": "high", "similarity": 0.75, "occurred_at": "2026-09-10T12:00:00Z"},
-		{"id": ids[1], "fact_text": "Signed", "similarity": 0.5, "occurred_at": "2026-09-11T00:00:00Z"},
+		{
+			"id": ids[0], "fact_text": "Out for Week 1", "confidence": "high", "similarity": 0.75,
+			"occurred_at": "2026-09-10T12:00:00Z", "age_days": 53.3,
+		},
+		{
+			"id": ids[1], "fact_text": "Signed", "similarity": 0.5,
+			"occurred_at": "2026-09-11T00:00:00Z", "age_days": 0,
+		},
 	})
+	query := wire.statements("")[0]
+	if !strings.Contains(query.sql, "make_interval(days => $2)") || !strings.Contains(query.sql, "similarity >= $5") {
+		t.Errorf("the window or floor is missing:\n%s", query.sql)
+	}
+	if args := strings.Join(query.args, ","); args != "[0.5,0.25],60,0.15,45,0.3,2" {
+		t.Errorf("arguments = %q, want the window, the blend and the floor", args)
+	}
 }

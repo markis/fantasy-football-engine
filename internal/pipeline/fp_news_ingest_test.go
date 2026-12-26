@@ -46,7 +46,7 @@ func TestFPNewsFetch_StoresItems(t *testing.T) {
 	pg.wantOne(t, "INSERT INTO news_item", fpNewsSourceID, "'101'", "'Barkley limited'", "2026-11-05 12:30:00",
 		contentHash("Knee issue.\n\nMonitor him."))
 	// An unreadable date is left out, so the stored one stays.
-	pg.wantOne(t, "UPDATE news_item SET title = 'Known item'", "published_at = COALESCE( null , published_at)", rssItemID)
+	pg.wantOne(t, "UPDATE news_item SET title = 'Known item'", "published_at = COALESCE( null , published_at, now())", rssItemID)
 	if inserts := pg.containing("INSERT INTO news_item"); len(inserts) != 1 {
 		t.Errorf("inserted %q, want only item 101", inserts)
 	}

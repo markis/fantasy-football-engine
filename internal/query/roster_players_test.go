@@ -2,7 +2,10 @@ package query
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,6 +18,86 @@ const svcRostersJSON = `[
   {"roster_id": 1, "owner_id": "u1", "players": ["4046", "8136"], "starters": ["4046"]},
   {"roster_id": 2, "owner_id": "u2", "players": ["9999"]}
 ]`
+
+// A single team's details fit in one small response.
+func TestGetLeagueRostersFiltersOneRoster(t *testing.T) {
+	wire := newSvcWireDB(t, func(s svcWireStmt) svcWireReply {
+		if !strings.Contains(s.sql, "FROM player p") {
+			return svcWireReply{}
+		}
+		return svcWireReply{
+			types: []uint32{
+				pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
+				pgtype.Int4OID, pgtype.Int4OID,
+			},
+			rows: [][]string{{"9999", "Drake Maye", "QB", "NE", "23", "800"}},
+		}
+	})
+	service := newSvcWireService(t, wire, svcRostersJSON)
+	service.SetLeagueFormats(map[string]models.LeagueFormat{"L1": {Market: new(1), NumQbs: 1}})
+
+	rosters, err := service.GetLeagueRostersWithPlayers(context.Background(), "L1", 2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rosters) != 1 || rosters[0]["roster_id"] != float64(2) {
+		t.Errorf("rosters = %v, want only roster 2", rosters)
+	}
+	if none, noneErr := service.GetLeagueRostersWithPlayers(context.Background(), "L1", 99, nil); noneErr != nil || len(none) != 0 {
+		t.Errorf("unknown roster: got %v, %v, want an empty list", none, noneErr)
+	}
+
+	raw, err := service.GetLeagueRostersFor(context.Background(), "L1", 1)
+	if err != nil || len(raw) != 1 || int(raw[0].RosterID) != 1 {
+		t.Errorf("raw rosters = %v, %v, want only roster 1", raw, err)
+	}
+}
+
+// One team's resolved roster must fit in a small tool result, so a whole-league
+// response is not needed just to see a single team.
+func TestGetLeagueRostersWithPlayersOneRosterFitsTheBudget(t *testing.T) {
+	const perTeam = 30
+	ids := make([]string, 0, perTeam)
+	rows := make([][]string, 0, perTeam)
+	for i := range perTeam {
+		id := 2000 + i
+		ids = append(ids, strconv.Itoa(id))
+		rows = append(rows, []string{
+			strconv.Itoa(id), fmt.Sprintf("Player Number %d", i), "WR", "SF",
+			"27", strconv.Itoa(1200 - i*10),
+		})
+	}
+	roster := fmt.Sprintf(`[{"roster_id":1,"owner_id":"u1","players":["%s"],"starters":["%s"],`+
+		`"settings":{"wins":8,"losses":6,"ties":0,"waiver_position":4},"metadata":{"record":"8-6"}}]`,
+		strings.Join(ids, `","`), ids[0])
+
+	wire := newSvcWireDB(t, func(s svcWireStmt) svcWireReply {
+		if !strings.Contains(s.sql, "FROM player p") {
+			return svcWireReply{}
+		}
+		return svcWireReply{
+			types: []uint32{
+				pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
+				pgtype.Int4OID, pgtype.Int4OID,
+			},
+			rows: rows,
+		}
+	})
+	service := newSvcWireService(t, wire, roster)
+	service.SetLeagueFormats(map[string]models.LeagueFormat{"L1": {Market: new(1), NumQbs: 1}})
+
+	rosters, err := service.GetLeagueRostersWithPlayers(context.Background(), "L1", 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(rosters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) >= 10*1024 {
+		t.Errorf("one resolved %d-player roster is %d bytes, want under 10 KiB", perTeam, len(raw))
+	}
+}
 
 func TestGetLeagueRostersWithPlayersResolvesEachRoster(t *testing.T) {
 	wire := newSvcWireDB(t, func(s svcWireStmt) svcWireReply {
@@ -35,7 +118,7 @@ func TestGetLeagueRostersWithPlayersResolvesEachRoster(t *testing.T) {
 	service := newSvcWireService(t, wire, svcRostersJSON)
 	service.SetLeagueFormats(map[string]models.LeagueFormat{"L1": {Market: new(1), NumQbs: 1}})
 
-	rosters, err := service.GetLeagueRostersWithPlayers(context.Background(), "L1", nil)
+	rosters, err := service.GetLeagueRostersWithPlayers(context.Background(), "L1", 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +167,7 @@ func TestGetLeagueRostersWithPlayersLeavesOutMissingValues(t *testing.T) {
 		rows:  [][]string{{"1", "New Rookie", "WR", "SF", "22", "NULL"}, {"2", "Deep Bench", "WR", "SF", "28", "0"}},
 	}})
 
-	got, err := db.svc.GetLeagueRostersWithPlayers(t.Context(), "lg", new(true))
+	got, err := db.svc.GetLeagueRostersWithPlayers(t.Context(), "lg", 0, new(true))
 	if err != nil {
 		t.Fatal(err)
 	}

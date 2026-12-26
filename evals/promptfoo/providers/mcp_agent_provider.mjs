@@ -10,6 +10,21 @@
 const VERSION_SEGMENT_RE = /\/v\d+(?:(?:alpha|beta)\d*)?(?:\/|$)/;
 const DEFAULT_MAX_TURNS = 10;
 
+// Repeated identical calls waste a turn and re-send the same payload. The loop
+// answers them from the earlier result and tells the model to move on.
+const REPEATED_CALL_NOTICE =
+  'This exact tool call was already made in this run. Its result is above; use it and answer instead of repeating the call.';
+
+// convergenceNotice is appended to tool results near the turn cap, so a model
+// that keeps exploring still answers before the loop errors out.
+export function convergenceNotice(turnsLeft) {
+  if (turnsLeft > 2 || turnsLeft < 1) {
+    return '';
+  }
+  return `\n\n[Convergence notice: ${turnsLeft} turn${turnsLeft === 1 ? '' : 's'} left. ` +
+    'Answer with the evidence you have and name anything the tools did not provide.]';
+}
+
 // resolveMaxTurns reads the turn cap: the provider config wins, then
 // PF_MAX_TURNS, then the default. A blank value or one below 1 is ignored.
 export function resolveMaxTurns(configValue) {
@@ -304,6 +319,8 @@ export default class McpAgentProvider {
 
     const messages = parsePromptMessages(prompt);
     const toolCallsMeta = [];
+    const seenCalls = new Set();
+    let repeatedCalls = 0;
     const usage = { prompt: 0, completion: 0, total: 0, numRequests: 0 };
     let answeredModel = this.modelName;
 
@@ -323,7 +340,7 @@ export default class McpAgentProvider {
           error: `Incomplete reply from Agent Gateway: ${problem}`,
           latencyMs: Date.now() - startMs,
           tokenUsage: usage,
-          metadata: { toolCalls: toolCallsMeta, answeredModel },
+          metadata: { toolCalls: toolCallsMeta, answeredModel, repeatedCalls },
         };
       }
 
@@ -339,6 +356,7 @@ export default class McpAgentProvider {
             turns: turn + 1,
             answeredModel,
             mcpEndpoint: this.mcpClient.endpoint,
+            repeatedCalls,
           },
         };
       }
@@ -369,9 +387,19 @@ export default class McpAgentProvider {
         }
 
         const stepStart = Date.now();
+        const signature = `${fnName} ${JSON.stringify(parsedArgs)}`;
+        const repeated = !parseErr && seenCalls.has(signature);
+        if (!parseErr) {
+          seenCalls.add(signature);
+        }
+        if (repeated) {
+          repeatedCalls += 1;
+        }
         const res = parseErr
           ? { content: `Invalid JSON arguments: ${parseErr}`, isError: true, isRpcError: true }
-          : await this.mcpClient.callTool(fnName, parsedArgs, toolsByName);
+          : repeated
+            ? { content: REPEATED_CALL_NOTICE, isError: false }
+            : await this.mcpClient.callTool(fnName, parsedArgs, toolsByName);
         const stepLatencyMs = Date.now() - stepStart;
 
         toolCallsMeta.push({
@@ -381,14 +409,16 @@ export default class McpAgentProvider {
           output: res.content,
           is_error: res.isError,
           is_rpc_error: Boolean(res.isRpcError),
+          repeated,
           latencyMs: stepLatencyMs,
           turn: turn + 1,
         });
 
+        const notice = convergenceNotice(this.maxTurns - (turn + 1));
         messages.push({
           role: 'tool',
           tool_call_id: callId,
-          content: res.isError ? `MCP Tool Error (${fnName}): ${res.content}` : res.content,
+          content: (res.isError ? `MCP Tool Error (${fnName}): ${res.content}` : res.content) + notice,
         });
       }
     }
@@ -397,7 +427,7 @@ export default class McpAgentProvider {
       error: `Exceeded maxTurns=${this.maxTurns} while still invoking MCP tools`,
       latencyMs: Date.now() - startMs,
       tokenUsage: usage,
-      metadata: { toolCalls: toolCallsMeta, turns: this.maxTurns, answeredModel },
+      metadata: { toolCalls: toolCallsMeta, turns: this.maxTurns, answeredModel, repeatedCalls },
     };
   }
 
@@ -464,6 +494,8 @@ export default class McpAgentProvider {
     }));
 
     const toolCallsMeta = [];
+    const seenCalls = new Set();
+    let repeatedCalls = 0;
     const usage = { prompt: 0, completion: 0, total: 0, numRequests: 0 };
 
     for (let turn = 0; turn < this.maxTurns; turn++) {
@@ -505,7 +537,7 @@ export default class McpAgentProvider {
           error: `Incomplete reply from Gemini: ${problem}`,
           latencyMs: Date.now() - startMs,
           tokenUsage: usage,
-          metadata: { toolCalls: toolCallsMeta, answeredModel: data?.modelVersion || this.modelName },
+          metadata: { toolCalls: toolCallsMeta, answeredModel: data?.modelVersion || this.modelName, repeatedCalls },
         };
       }
       const parts = Array.isArray(candidate.content.parts) ? candidate.content.parts : [];
@@ -525,6 +557,7 @@ export default class McpAgentProvider {
             turns: turn + 1,
             answeredModel: data?.modelVersion || this.modelName,
             mcpEndpoint: this.mcpClient.endpoint,
+            repeatedCalls,
           },
         };
       }
@@ -544,7 +577,15 @@ export default class McpAgentProvider {
             : {};
         const callId = part.functionCall.id || `gemini_call_${turn}_${toolCallsMeta.length + 1}`;
         const stepStart = Date.now();
-        const toolRes = await this.mcpClient.callTool(fnName, parsedArgs, toolsByName);
+        const signature = `${fnName} ${JSON.stringify(parsedArgs)}`;
+        const repeated = seenCalls.has(signature);
+        seenCalls.add(signature);
+        if (repeated) {
+          repeatedCalls += 1;
+        }
+        const toolRes = repeated
+          ? { content: REPEATED_CALL_NOTICE, isError: false }
+          : await this.mcpClient.callTool(fnName, parsedArgs, toolsByName);
         const stepLatencyMs = Date.now() - stepStart;
 
         toolCallsMeta.push({
@@ -554,16 +595,18 @@ export default class McpAgentProvider {
           output: toolRes.content,
           is_error: toolRes.isError,
           is_rpc_error: Boolean(toolRes.isRpcError),
+          repeated,
           latencyMs: stepLatencyMs,
           turn: turn + 1,
         });
 
+        const notice = convergenceNotice(this.maxTurns - (turn + 1));
         responseParts.push({
           functionResponse: {
             name: fnName,
             response: toolRes.isError
               ? { error: toolRes.content }
-              : { result: toolRes.content },
+              : { result: toolRes.content + notice },
           },
         });
       }
@@ -578,7 +621,7 @@ export default class McpAgentProvider {
       error: `Exceeded maxTurns=${this.maxTurns} while still invoking MCP tools`,
       latencyMs: Date.now() - startMs,
       tokenUsage: usage,
-      metadata: { toolCalls: toolCallsMeta, turns: this.maxTurns },
+      metadata: { toolCalls: toolCallsMeta, turns: this.maxTurns, repeatedCalls },
     };
   }
 }

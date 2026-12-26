@@ -29,7 +29,8 @@ evals/promptfoo/
 │   ├── judge_transform.js      # Injects the question & MCP toolCalls ground truth into llm-rubric grading context
 │   └── mcp_assertions.test.mjs # Offline Node unit tests for all assertion helpers
 └── scripts/
-    └── run-eval.mjs            # Auto-discovers MCP context/leagues & launches promptfoo eval
+    ├── run-eval.mjs            # Auto-discovers MCP context/leagues & launches promptfoo eval
+    └── run-eval.test.mjs       # Offline unit tests for artefact naming and pass-rate aggregation
 ```
 
 ## Quick Start
@@ -129,15 +130,63 @@ Notes for gateway-only runs:
 | `EVAL_LEAGUEMATE_USERNAME` | Auto-discovered non-owner manager username | Leaguemate `@username` for scouting dossier cases |
 | `PF_MULTI_TURN` | `1` | `1` uses `promptfooconfig.agent.yaml` (full multi-hop loop); `0` uses native `promptfooconfig.yaml` |
 | `PF_FILTER_PROVIDERS` | Auto-selected from set credentials | Regex passed to `--filter-providers` |
-| `PF_LATENCY_MULTIPLIER` | `1` | Multiplier applied to case latency budgets (`15000ms` / `35000ms`) |
+| `PF_LATENCY_MULTIPLIER` | `1` | Multiplier applied to the case latency budgets (`15000ms` / `35000ms`). It also multiplies the budget overrides below. Use it for a one-off diagnostic; a multiplier that hides turn exhaustion is not a fix |
+| `PF_SINGLE_HOP_BUDGET_MS` | `15000` | Base latency budget for `single_tool` cases. Set it per alias from a measured p95 plus headroom instead of editing every test |
+| `PF_MULTI_HOP_BUDGET_MS` | `35000` | Base latency budget for `multi_hop` / `edge_case` cases; same overrides as above |
 | `PF_MAX_TURNS` | `10` | Turns the multi-turn agent loop may take before the case errors |
+| `PF_RUNS` | `1` | Run every case N times and report a per-case pass rate. A 2/3 flake then shows as a rate, not a coin flip |
 | `PF_ARGS` | *(empty)* | Extra CLI flags forwarded to `promptfoo eval` (e.g. `PF_ARGS="--filter-pattern ktc --no-cache"`) |
+
+## Run artefacts and repeats
+
+`make eval-pf` no longer writes a single shared `results/latest.json`. Each run writes
+`results/<alias>-<short-sha>-<UTC timestamp>.json` (plus a `-rN` suffix under
+`PF_RUNS=N`), and `latest.json` stays a copy of the newest one. Every artefact carries a
+`runContext` block with the model alias, judge model, promptfoo version, git SHA, MCP
+endpoint, multi-turn flag, turn cap, latency multiplier and the effective per-category
+budgets, so a result file can be read later without the shell that produced it.
+
+`PF_RUNS=3 make eval-pf` runs the suite three times and writes a `*-rates.json`
+summary with `passes/runs` per case. The exit status is still non-zero if any run
+failed; the rates are there to tell a flake from a regression. `make eval-pf-last`
+prints the newest artefact, and `make eval-pf-view` prints it and opens the Promptfoo
+UI.
+
+## Latency budgets and evidence truncation
+
+The shipped budgets (`15000ms` single-hop, `35000ms` multi-hop) were calibrated for a
+fast hosted model. The gateway aliases this suite is often pointed at spend 5–18s per
+turn, so a multi-hop case over 35s may be *turn count*, not provider slowness. Prefer
+`PF_MAX_TURNS` plus the convergence notice in `providers/mcp_agent_provider.mjs` over
+raising the budget; if a case still exceeds it after the loop converges, set
+`PF_MULTI_HOP_BUDGET_MS` (or `PF_SINGLE_HOP_BUDGET_MS`) from that alias's measured p95
+plus headroom and record the run it came from in the PR or commit. The effective
+budgets are copied into each artefact's `runContext.latencyBudgets`.
+
+The `llm-rubric` judge does not see the whole tool trace. `PF_JUDGE_MAX_PER_CALL_CHARS`
+(1500, five times that for a list call) and `PF_JUDGE_MAX_TOTAL_CHARS` (18000) compact
+and truncate evidence, so a claim can look ungrounded because its evidence was cut
+away. This was confirmed on the saved 2026-12-26 `multihop_trade_partner_scouting` run:
+the quoted `7-21` and `26-2` records were present in the full `manager_profile` and
+`get_league_rosters` outputs (the latter at character 54,762 of 81,254), while the
+judge only saw the first 7,500. `judge_transform.js` now compacts any call that is
+oversized for its budget, keeping each nested `leagues`/`owners`/roster record and its
+`wins`/`losses`/`record`/waiver fields, so those records reach the judge.
+
+`assertions/mcp_assertions.js:checkGrounding` checks record pairs and Sleeper IDs
+against the **untruncated** `metadata.toolCalls`, independent of the judge: a
+`7-21` must match a tool's `wins`/`losses` (or score) record or its literal
+rendering, and a 12+ digit id must appear in a tool result or in the question.
+Ranges such as "weeks 15-17" or "picks 25-27" are not records and are ignored.
+Player names are left to the rubric. Set `grounding: false` on a case whose answer
+must compute a value the tools never printed.
+
 
 ## Note on Native Promptfoo `0.128.x` MCP vs. Multi-Turn Agent Mode
 
 - [`promptfooconfig.yaml`](file:///home/markis/src/fantasy-football-engine/evals/promptfoo/promptfooconfig.yaml) uses Promptfoo `0.128.x`'s validated `mcp` schema (`mcp.enabled: true`, `mcp.exclude_tools`, `mcp.servers[].url`, `mcp.servers[].auth`) on `openai:chat:<model>` and `google:gemini-3.8-flash`.
 - In Promptfoo `0.128.0`, only `anthropic:messages:*` implements multi-turn MCP continuation (`resolveMcpToolUse`); built-in `openai:chat:*` executes one round of `tool_calls` without feeding tool outputs back to the model, and `google:*` returns raw `functionCall` parts without invoking `mcpClient.callTool`.
-- [`promptfooconfig.agent.yaml`](file:///home/markis/src/fantasy-football-engine/evals/promptfoo/promptfooconfig.agent.yaml) (`PF_MULTI_TURN=1`, default in `make eval-pf`) shares the exact same prompts, `defaultTest` judge, and `tests/*.yaml` files while executing up to `PF_MAX_TURNS` (default 10) Streamable HTTP MCP turns via [`mcp_agent_provider.mjs`](file:///home/markis/src/fantasy-football-engine/evals/promptfoo/providers/mcp_agent_provider.mjs), enforcing `annotations.readOnlyHint === true` and populating `metadata.toolCalls` (each with the `turn` that made it, so a run can be read turn by turn), `latencyMs`, and `tokenUsage`. Set `PF_MULTI_TURN=0` to run native `promptfooconfig.yaml` directly.
+- [`promptfooconfig.agent.yaml`](file:///home/markis/src/fantasy-football-engine/evals/promptfoo/promptfooconfig.agent.yaml) (`PF_MULTI_TURN=1`, default in `make eval-pf`) shares the exact same prompts, `defaultTest` judge, and `tests/*.yaml` files while executing up to `PF_MAX_TURNS` (default 10) Streamable HTTP MCP turns via [`mcp_agent_provider.mjs`](file:///home/markis/src/fantasy-football-engine/evals/promptfoo/providers/mcp_agent_provider.mjs), enforcing `annotations.readOnlyHint === true` and populating `metadata.toolCalls` (each with the `turn` that made it, so a run can be read turn by turn), `latencyMs`, and `tokenUsage`. An identical repeated call is answered from its earlier result instead of reaching MCP again, and with two turns left the tool result carries a convergence notice that asks for an answer. Set `PF_MULTI_TURN=0` to run native `promptfooconfig.yaml` directly.
 
 ## Golden Test Suite Coverage (24 Cases)
 

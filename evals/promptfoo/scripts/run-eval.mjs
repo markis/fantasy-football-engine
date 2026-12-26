@@ -6,7 +6,7 @@
 //    from the live MCP server when omitted so private IDs never need to be committed.
 // 4. Selects active providers (--filter-providers) and judge defaults from configured credentials.
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,6 +18,110 @@ const REPO_ROOT = path.resolve(PF_DIR, '..', '..');
 const DEFAULT_REMOTE_MCP = 'https://ff-engine.markis.network/mcp';
 // Pinned to match evals/promptfoo/README.md; override with PF_PROMPTFOO_VERSION.
 const PROMPTFOO_VERSION = process.env.PF_PROMPTFOO_VERSION || '0.128.0';
+const DEFAULT_SINGLE_HOP_BUDGET_MS = 15000;
+const DEFAULT_MULTI_HOP_BUDGET_MS = 35000;
+const RESULTS_DIR = path.join(PF_DIR, 'results');
+
+function gitShortSha() {
+  try {
+    return execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: REPO_ROOT, encoding: 'utf8' }).trim();
+  } catch {
+    return 'unknown';
+  }
+}
+
+// A filename-safe stamp: 20261225T235959Z.
+function utcStamp(date = new Date()) {
+  return date.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+}
+
+function runSlug(env) {
+  const model = env.AGENT_GATEWAY_MODEL || env.GEMINI_MODEL || 'agent-default';
+  return String(model).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'run';
+}
+
+// The artifact has to explain itself without the shell that produced it: two
+// runs with different budgets, judges or models must not look alike.
+function buildRunContext(env, settings) {
+  const multiplier = Number(env.PF_LATENCY_MULTIPLIER || 1);
+  const scaled = (raw, fallback) =>
+    Math.round(Number(raw || fallback) * (Number.isFinite(multiplier) && multiplier > 0 ? multiplier : 1));
+  return {
+    generatedAt: new Date().toISOString(),
+    model: env.AGENT_GATEWAY_MODEL || env.GEMINI_MODEL || '',
+    judgeModel: env.JUDGE_MODEL,
+    promptfooVersion: PROMPTFOO_VERSION,
+    gitSha: gitShortSha(),
+    mcpEndpoint: env.MCP_ENDPOINT,
+    configFile: settings.configFile,
+    providerFilter: settings.providerFilter || 'all',
+    smoke: settings.isSmoke,
+    run: settings.run,
+    runs: settings.runs,
+    multiTurn: (env.PF_MULTI_TURN ?? '1') !== '0',
+    maxTurns: Number(env.PF_MAX_TURNS || 10),
+    latencyMultiplier: multiplier,
+    latencyBudgets: {
+      singleToolMs: scaled(env.PF_SINGLE_HOP_BUDGET_MS, DEFAULT_SINGLE_HOP_BUDGET_MS),
+      multiHopMs: scaled(env.PF_MULTI_HOP_BUDGET_MS, DEFAULT_MULTI_HOP_BUDGET_MS),
+    },
+  };
+}
+
+// annotateArtifact embeds the run context and returns the parsed result. The file
+// may be missing when promptfoo wrote its configured outputPath instead.
+function annotateArtifact(file, context) {
+  if (!fs.existsSync(file)) {
+    return null;
+  }
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  data.runContext = context;
+  fs.writeFileSync(file, JSON.stringify(data, null, 2));
+  return data;
+}
+
+// summarizeRuns turns N artifacts into a pass rate per case, so a 2/3 flake is
+// not reported as a coin flip.
+export function summarizeRuns(artifacts) {
+  const byCase = new Map();
+  for (const data of artifacts) {
+    if (!data) {
+      continue;
+    }
+    for (const row of data?.results?.results ?? []) {
+      const id =
+        row?.testCase?.metadata?.id ||
+        row?.testCase?.description ||
+        row?.description ||
+        `test ${row?.testIdx ?? '?'}`;
+      const entry = byCase.get(id) || { id, passes: 0, runs: 0, errors: 0 };
+      entry.runs += 1;
+      if (row?.success) {
+        entry.passes += 1;
+      } else if (row?.error) {
+        entry.errors += 1;
+      }
+      byCase.set(id, entry);
+    }
+  }
+  return [...byCase.values()]
+    .map((entry) => ({ ...entry, passRate: entry.runs ? entry.passes / entry.runs : 0 }))
+    .sort((a, b) => a.id.localeCompare(b.id));
+}
+
+function runPromptfoo(pfArgs, env) {
+  return new Promise((resolve) => {
+    const child = spawn('npx', pfArgs, { cwd: PF_DIR, env, stdio: 'inherit' });
+    child.on('error', () => resolve(1));
+    child.on('exit', (code, signal) => {
+      if (signal) {
+        process.kill(process.pid, signal);
+        return;
+      }
+      resolve(code ?? 1);
+    });
+  });
+}
 
 function loadDotEnvFile(filePath, targetEnv) {
   if (!fs.existsSync(filePath)) {
@@ -372,18 +476,84 @@ async function main() {
     `[eval-pf] Endpoint=${env.MCP_ENDPOINT} | Config=${configFile} | Judge=${env.JUDGE_MODEL} (max_tokens=${env.JUDGE_MAX_TOKENS}) | Filter=${providerFilter || 'all (side-by-side)'} | Smoke=${isSmoke}`,
   );
 
-  const child = spawn('npx', pfArgs, {
-    cwd: PF_DIR,
-    env,
-    stdio: 'inherit',
-  });
-  child.on('exit', (code, signal) => {
-    if (signal) {
-      process.kill(process.pid, signal);
-      return;
+  // Every run gets its own file. `--output` on the command line wins over the
+  // config's outputPath, so two runs can no longer destroy each other.
+  const runs = Math.max(1, Math.floor(Number(env.PF_RUNS || 1)) || 1);
+  const externalOutput = forwardedArgs.some((arg) => arg === '--output' || arg.startsWith('--output='));
+  if (externalOutput) {
+    console.log('[eval-pf] --output was passed through: per-run artifacts and metadata are skipped.');
+  }
+  fs.mkdirSync(RESULTS_DIR, { recursive: true });
+  const stamp = utcStamp();
+  const slug = runSlug(env);
+  const artifacts = [];
+  const artifactPaths = [];
+  let anyFailure = false;
+
+  for (let run = 1; run <= runs; run++) {
+    const baseName = `${slug}-${gitShortSha()}-${stamp}${runs > 1 ? `-r${run}` : ''}`;
+    const artifactRel = path.join('results', `${baseName}.json`);
+    const artifactPath = path.join(PF_DIR, artifactRel);
+    const context = buildRunContext(env, {
+      configFile,
+      providerFilter,
+      isSmoke,
+      run,
+      runs,
+    });
+    if (runs > 1) {
+      console.log(`[eval-pf] Run ${run}/${runs} -> ${artifactRel}`);
+    } else {
+      console.log(`[eval-pf] Artifact -> ${artifactRel}`);
     }
-    process.exit(code ?? 1);
-  });
+    const args = [...pfArgs];
+    if (!externalOutput) {
+      args.push('--output', artifactRel);
+    }
+    const code = await runPromptfoo(args, env);
+    anyFailure = anyFailure || code !== 0;
+
+    if (!externalOutput) {
+      // promptfoo may still have written the config's outputPath; keep the
+      // per-run file either way.
+      if (!fs.existsSync(artifactPath) && fs.existsSync(path.join(RESULTS_DIR, 'latest.json'))) {
+        fs.copyFileSync(path.join(RESULTS_DIR, 'latest.json'), artifactPath);
+      }
+      const data = annotateArtifact(artifactPath, context);
+      artifacts.push(data);
+      artifactPaths.push(artifactPath);
+      if (data) {
+        fs.copyFileSync(artifactPath, path.join(RESULTS_DIR, 'latest.json'));
+      }
+    }
+  }
+
+  if (!externalOutput && runs > 1) {
+    const cases = summarizeRuns(artifacts);
+    const ratesPath = path.join(RESULTS_DIR, `${slug}-${gitShortSha()}-${stamp}-rates.json`);
+    fs.writeFileSync(
+      ratesPath,
+      JSON.stringify(
+        {
+          runContext: buildRunContext(env, { configFile, providerFilter, isSmoke, run: null, runs }),
+          artifacts: artifactPaths.map((file) => path.relative(PF_DIR, file)),
+          cases,
+        },
+        null,
+        2,
+      ),
+    );
+    console.log(`[eval-pf] Pass rates over ${runs} runs (${path.relative(PF_DIR, ratesPath)}):`);
+    for (const entry of cases) {
+      console.log(`  ${String(entry.passes).padStart(2)}/${entry.runs}  ${entry.id}${entry.errors ? ` (${entry.errors} errors)` : ''}`);
+    }
+  }
+
+  process.exit(anyFailure ? 1 : 0);
 }
 
-await main();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main();
+}
+
+export { utcStamp, runSlug };

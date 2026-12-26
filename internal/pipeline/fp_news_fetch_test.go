@@ -66,7 +66,8 @@ func TestFPNewsFetch_StoresNotes(t *testing.T) {
 		"2026-10-04 17:00:00", scriptedID(1).String())
 	script.wantCount(t, 1, fpInsertMatch)
 	script.wantCount(t, 1, fpInsertMatch, scriptedID(90).String(), "'8'",
-		"'New note' , 'Cook is healthy.' , 'Cook is healthy.'", ", null , now()")
+		"'New note' , 'Cook is healthy.' , 'Cook is healthy.' , '"+contentHash("Cook is healthy.")+"'",
+		"COALESCE( null , now()), null IS NULL, now(), 'fetched'")
 	script.wantCount(t, 0, fpNewSourceMatch)
 }
 
