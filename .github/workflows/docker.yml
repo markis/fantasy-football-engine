@@ -60,8 +60,8 @@ jobs:
         run: mise exec -- hk check --all --step go-test
 
   tag:
-    # Cut the next version tag from every commit that reached main since the
-    # newest v* tag (main pushes only). A squash-merged PR's first line IS the
+    # Cut the next version tag from every commit on main that no v* tag
+    # contains yet (main pushes only). A squash-merged PR's first line IS the
     # commit subject, and one push can carry several merges: GitHub pushed
     # five squash commits as one event, the head was a chore:, and the four
     # feat: merges underneath never got a tag. The highest bump in the range
@@ -78,13 +78,13 @@ jobs:
       contents: write
     outputs:
       # True only when this run should publish the version image itself.
-      released: ${{ steps.push.outputs.released }}
+      released: ${{ steps.push.outputs.released || steps.semver.outputs.republish }}
       version: ${{ steps.semver.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Full history + all tags: the bump is computed from the newest v* tag.
+          # Full history + all tags: the tags say which commits are released.
           fetch-depth: 0
 
       - name: Compute next version from commits since the last release
@@ -96,18 +96,34 @@ jobs:
           minor_re='^feat(\([^)]*\))?:'
           patch_re='^(fix|perf)(\([^)]*\))?:'
 
+          # "Re-run all jobs" after the image build failed: the first attempt
+          # tagged this commit, so there is nothing left to bump, but the image
+          # of that version is missing. Leave an existing one alone: a rebuild
+          # would move the version to another digest.
+          tagged="$(git tag --list 'v[0-9]*' --points-at HEAD --sort=-v:refname | head -n 1)"
+          if [[ -n "$tagged" ]] && (( GITHUB_RUN_ATTEMPT > 1 )) &&
+            ! docker manifest inspect "ghcr.io/${GITHUB_REPOSITORY}:${tagged}" > /dev/null 2>&1; then
+            echo "republish=true" >> "$GITHUB_OUTPUT"
+            echo "version=${tagged}" >> "$GITHUB_OUTPUT"
+            echo "::notice::${tagged} tags this commit but has no image yet: publishing it."
+            exit 0
+          fi
+
           latest="$(git tag --list 'v[0-9]*' --sort=-v:refname | head -n 1)"
-          # No tag yet: the whole history is candidates. Otherwise only what
-          # came after the last release can justify the next one.
-          range='HEAD'
-          if [[ -n "$latest" ]]; then
-            range="${latest}..HEAD"
+          # Only commits that no release contains can justify the next one. This
+          # excludes every tag, not just the newest name: git sorts v1.9.0-rc1
+          # above v1.9.0, and a tag can sit on another branch.
+          unreleased=(HEAD --not --tags='v[0-9]*')
+          # After a rewrite of main no tag is on it and its whole history looks
+          # unreleased, so go by the head commit alone.
+          if [[ -n "$latest" && -z "$(git tag --list 'v[0-9]*' --merged HEAD)" ]]; then
+            unreleased+=(-1)
           fi
 
           # Read each message into a variable first: piping git log into grep -q
           # would fail under pipefail when grep exits early on a match.
-          subjects="$(git log --format=%s "$range")"
-          messages="$(git log --format=%B "$range")"
+          subjects="$(git log --format=%s "${unreleased[@]}")"
+          messages="$(git log --format=%B "${unreleased[@]}")"
 
           # Every commit in the push counts, not just the head. Keep the
           # highest bump found: one feat: among five commits means a minor.
@@ -129,7 +145,7 @@ jobs:
           fi
 
           if [[ -z "$bump" ]]; then
-            echo "::notice::No release: no feat/fix/perf or breaking commit in ${range}."
+            echo "::notice::No release: no feat/fix/perf or breaking commit is unreleased."
             echo "released=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -145,10 +161,10 @@ jobs:
             patch) next="${major}.${minor:-0}.$((patch + 1))" ;;
           esac
 
-          count="$(git rev-list --count "$range")"
+          count="$(git rev-list --count "${unreleased[@]}")"
           echo "released=true" >> "$GITHUB_OUTPUT"
           echo "version=v${next}" >> "$GITHUB_OUTPUT"
-          echo "::notice::Bumping ${bump}: ${base:+v${base} -> }v${next} (${count} commit(s) in ${range})"
+          echo "::notice::Bumping ${bump}: ${base:+v${base} -> }v${next} (${count} unreleased commit(s))"
 
       - name: Push version tag
         id: push
