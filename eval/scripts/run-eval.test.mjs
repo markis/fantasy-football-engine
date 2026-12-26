@@ -26,6 +26,13 @@ test('summarizeRuns reports a pass rate per case', () => {
     { id: 'flaky', passes: 2, runs: 3, errors: 1, passRate: 2 / 3 },
     { id: 'steady', passes: 3, runs: 3, errors: 0, passRate: 1 },
   ]);
+
+  // A 2/3 flake is a rate, not a failure: only a case that passes none of its
+  // runs makes a repeated run fail.
+  assert.deepEqual(
+    rates.filter((entry) => entry.passes === 0).map((entry) => entry.id),
+    ['broken'],
+  );
 });
 
 test('run artifacts are named from the alias and a UTC stamp', () => {

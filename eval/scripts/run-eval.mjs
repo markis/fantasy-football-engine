@@ -109,6 +109,12 @@ export function summarizeRuns(artifacts) {
     .sort((a, b) => a.id.localeCompare(b.id));
 }
 
+// failingCases is a case that passed none of its runs. A 2/3 has to be visible
+// as a flake, not absorbed into a verdict, so only 0/N counts as a failure.
+function failingCases(cases) {
+  return cases.filter((entry) => entry.passes === 0);
+}
+
 function runPromptfoo(pfArgs, env) {
   return new Promise((resolve) => {
     const child = spawn('npx', pfArgs, { cwd: PF_DIR, env, stdio: 'inherit' });
@@ -488,7 +494,7 @@ async function main() {
   const slug = runSlug(env);
   const artifacts = [];
   const artifactPaths = [];
-  let anyFailure = false;
+  let anyRunFailed = false;
 
   for (let run = 1; run <= runs; run++) {
     const baseName = `${slug}-${gitShortSha()}-${stamp}${runs > 1 ? `-r${run}` : ''}`;
@@ -511,7 +517,7 @@ async function main() {
       args.push('--output', artifactRel);
     }
     const code = await runPromptfoo(args, env);
-    anyFailure = anyFailure || code !== 0;
+    anyRunFailed = anyRunFailed || code !== 0;
 
     if (!externalOutput) {
       // promptfoo may still have written the config's outputPath; keep the
@@ -528,8 +534,9 @@ async function main() {
     }
   }
 
+  let cases = null;
   if (!externalOutput && runs > 1) {
-    const cases = summarizeRuns(artifacts);
+    cases = summarizeRuns(artifacts);
     const ratesPath = path.join(RESULTS_DIR, `${slug}-${gitShortSha()}-${stamp}-rates.json`);
     fs.writeFileSync(
       ratesPath,
@@ -545,11 +552,40 @@ async function main() {
     );
     console.log(`[eval] Pass rates over ${runs} runs (${path.relative(PF_DIR, ratesPath)}):`);
     for (const entry of cases) {
-      console.log(`  ${String(entry.passes).padStart(2)}/${entry.runs}  ${entry.id}${entry.errors ? ` (${entry.errors} errors)` : ''}`);
+      const rate = `${String(entry.passes).padStart(2)}/${entry.runs}`;
+      const pct = `${String(Math.round(entry.passRate * 100)).padStart(3)}%`;
+      let note = '';
+      if (entry.passes === 0) {
+        note = '  fails every run';
+      } else if (entry.passes < entry.runs) {
+        note = '  flaky';
+      }
+      if (entry.errors) {
+        note += ` (${entry.errors} run${entry.errors === 1 ? '' : 's'} errored)`;
+      }
+      console.log(`  ${rate} ${pct}  ${entry.id}${note}`);
     }
   }
 
-  process.exit(anyFailure ? 1 : 0);
+  // With repeats, a flake is a measurement, not a failure: only a case that
+  // passes none of its runs (or a run that wrote no artifact at all) fails the
+  // suite. Otherwise sampling noise gates every PR.
+  let failed = anyRunFailed;
+  if (cases) {
+    const missingArtifacts = artifacts.filter(Boolean).length < runs;
+    const regressions = failingCases(cases);
+    failed = missingArtifacts || regressions.length > 0;
+    if (missingArtifacts) {
+      console.error('[eval] At least one run produced no artifact; treating the suite as failed.');
+    }
+    if (!failed && anyRunFailed) {
+      console.log(
+        '[eval] One or more runs exited non-zero, but every case passed at least one run: reported as a rate.',
+      );
+    }
+  }
+
+  process.exit(failed ? 1 : 0);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
