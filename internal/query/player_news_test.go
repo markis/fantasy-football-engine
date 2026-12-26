@@ -1,7 +1,10 @@
 package query
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -60,6 +63,60 @@ func TestGetPlayerNewsGroupsItemsPerPlayer(t *testing.T) {
 	}
 	if args := searches[0].args; len(args) != 3 || args[1] != "7" || args[2] != "10" {
 		t.Errorf("arguments = %q, want 7 days and the limit capped at 10", args)
+	}
+}
+
+// A roster's worth of one-item news must fit in a small tool result.
+func TestGetPlayerNewsOneItemPerPlayerFitsTheBudget(t *testing.T) {
+	const players = 20
+	ids := make([]string, 0, players)
+	playerRows := make([][]string, 0, players)
+	newsRows := make([][]string, 0, players)
+	for i := range players {
+		id := strconv.Itoa(5000 + i)
+		ids = append(ids, id)
+		playerRows = append(playerRows, svcPlayerRow(id, fmt.Sprintf("Player Number %d", i), "WR", "SF", 27, 4))
+		newsRows = append(newsRows, []string{
+			strconv.Itoa(i + 1), "0b0e9c3c-7f3f-4c57-9d52-6f3f3a2f1a10",
+			fmt.Sprintf("Player Number %d has a knee issue", i), "https://news.test/" + id,
+			"2026-12-24 12:00:00+00", "Rotowire Fantasy News", svcWireNull, strings.Repeat("x", maxPlayerNewsExcerpt),
+		})
+	}
+
+	wire := newSvcWireDB(t, func(s svcWireStmt) svcWireReply {
+		switch {
+		case strings.Contains(s.sql, "HAVING"):
+			return svcWireReply{types: []uint32{pgtype.TextOID}}
+		case strings.Contains(s.sql, "FROM player p"):
+			return svcWireReply{
+				types: []uint32{
+					pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
+					pgtype.BoolOID, pgtype.Int4OID, pgtype.Int4OID,
+					pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
+				},
+				rows: playerRows,
+			}
+		default:
+			return svcWireReply{
+				types: []uint32{
+					pgtype.Int8OID, pgtype.UUIDOID, pgtype.TextOID, pgtype.TextOID, pgtype.TimestamptzOID,
+					pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
+				},
+				rows: newsRows,
+			}
+		}
+	})
+	got, err := New(wire.pool, nil, nil).GetPlayerNews(t.Context(), ids, 0, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) >= 10*1024 {
+		t.Errorf("%d players with one %d-char excerpt each is %d bytes, want under 10 KiB",
+			players, maxPlayerNewsExcerpt, len(raw))
 	}
 }
 

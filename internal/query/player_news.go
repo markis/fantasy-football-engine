@@ -21,7 +21,7 @@ const (
 
 	defaultPlayerNews     = 1
 	defaultPlayerNewsDays = 30
-	maxPlayerNewsExcerpt  = 240
+	maxPlayerNewsExcerpt  = 200
 )
 
 // playerNewsSQL finds the newest articles that match each name pattern, anywhere
