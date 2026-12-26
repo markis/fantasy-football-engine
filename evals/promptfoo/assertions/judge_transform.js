@@ -38,6 +38,7 @@ const KEY_FIELDS = [
   'published',
   'trade_value',
   'value',
+  'excerpt',
   'record',
   'wins',
   'losses',
