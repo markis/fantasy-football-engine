@@ -65,7 +65,7 @@ func TestIntegration_LeaguemateToolsIgnoreRenewedLeagues(t *testing.T) {
 		INSERT INTO leaguemate_roster_player (league_id, roster_id, sleeper_player_id)
 		VALUES ('old', 1, 'traded'), ('new', 2, 'traded'), ('old', 2, 'kept'), ('new', 2, 'kept')`)
 
-	overlap, err := s.LeaguemateOverlap(t.Context(), "traded", true)
+	overlap, err := s.LeaguemateOverlap(t.Context(), "traded", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestIntegration_LeaguemateToolsIgnoreRenewedLeagues(t *testing.T) {
 		t.Errorf("owners = %q, want only the rival", got)
 	}
 
-	overlap, err = s.LeaguemateOverlap(t.Context(), "kept", false)
+	overlap, err = s.LeaguemateOverlap(t.Context(), "kept", false, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -162,8 +162,8 @@ func graphQLReadsCalls(ctx context.Context, svc *Service) map[string]func() (any
 		"MyLeagues":          func() (any, error) { return svc.MyLeagues(ctx) },
 		"LeagueTransactions": func() (any, error) { return svc.LeagueTransactions(ctx, "11", sleeper.TransactionOptions{}) },
 		"PlayerStats":        func() (any, error) { return svc.PlayerStats(ctx, "4046", stats()) },
-		"SeasonStats":        func() (any, error) { return svc.SeasonStats(ctx, stats()) },
-		"WeeklyStats":        func() (any, error) { return svc.WeeklyStats(ctx, stats()) },
+		"SeasonStats":        func() (any, error) { return svc.SeasonStats(ctx, stats(), false) },
+		"WeeklyStats":        func() (any, error) { return svc.WeeklyStats(ctx, stats(), false) },
 		"Scores":             func() (any, error) { return svc.Scores(ctx, "nfl", "2026", "regular", 3, "") },
 	}
 }
@@ -220,8 +220,8 @@ func TestGraphQLReadsWithoutCurrentSeason(t *testing.T) {
 	svc.SetSleeperGraphQL(fake.client)
 	for name, call := range map[string]func() (any, error){
 		"PlayerStats": func() (any, error) { return svc.PlayerStats(t.Context(), "4046", &sleeper.StatQuery{}) },
-		"SeasonStats": func() (any, error) { return svc.SeasonStats(t.Context(), &sleeper.StatQuery{}) },
-		"WeeklyStats": func() (any, error) { return svc.WeeklyStats(t.Context(), &sleeper.StatQuery{}) },
+		"SeasonStats": func() (any, error) { return svc.SeasonStats(t.Context(), &sleeper.StatQuery{}, false) },
+		"WeeklyStats": func() (any, error) { return svc.WeeklyStats(t.Context(), &sleeper.StatQuery{}, false) },
 		"Scores":      func() (any, error) { return svc.Scores(t.Context(), "", "", "", 0, "") },
 	} {
 		_, err := call()

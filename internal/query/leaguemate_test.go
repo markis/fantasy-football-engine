@@ -2,6 +2,7 @@ package query
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -189,6 +190,104 @@ func TestGetUserLeaguesDefaultsToCurrentSeason(t *testing.T) {
 		got, err := svc.GetUserLeagues(t.Context(), "u1", season)
 		if err != nil || len(got) != 1 || string(got[0].LeagueID) != want {
 			t.Errorf("season %q: got %v err %v, want league %q", season, got, err, want)
+		}
+	}
+}
+
+// A raw Sleeper league is mostly settings and scoring keys an answer never
+// quotes (six leagues were 15 KB); the summary keeps the format.
+func TestGetUserLeagueSummariesTrimFormat(t *testing.T) {
+	raw := `[{"league_id":"111","name":"Dynasty","season":"2026","status":"in_season","sport":"nfl",` +
+		`"season_type":"regular","total_rosters":12,"previous_league_id":"110",` +
+		`"roster_positions":["QB","SUPER_FLEX","BN"],` +
+		`"settings":{"type":2,"num_teams":12,"daily_waivers_days":5461,"trade_deadline":11,"waiver_budget":100},` +
+		`"scoring_settings":{"rec":1,"bonus_rec_te":0.5,"pass_td":4,"def_kr_td":6,"unused_key":1}}]`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, raw)
+	}))
+	defer server.Close()
+
+	got, err := New(nil, nil, sleeper.New(server.URL)).GetUserLeagueSummaries(t.Context(), "u1", "2026")
+	if err != nil || len(got) != 1 {
+		t.Fatalf("got %v err %v, want one league", got, err)
+	}
+	league := got[0]
+	if league["name"] != "Dynasty" || league["season"] != "2026" || league["previous_league_id"] != "110" {
+		t.Errorf("identity lost: %v", league)
+	}
+	if positions, _ := league["roster_positions"].([]string); len(positions) != 3 {
+		t.Errorf("roster_positions: got %v", league["roster_positions"])
+	}
+	settings, _ := league["settings"].(map[string]any)
+	if settings["type"] != 2 || settings["trade_deadline"] != 11 {
+		t.Errorf("format settings lost: %v", settings)
+	}
+	if _, ok := settings["daily_waivers_days"]; ok {
+		t.Errorf("summary kept the daily_waivers_days key: %v", settings)
+	}
+	scoring, _ := league["scoring"].(map[string]any)
+	if scoring["rec"] != 1.0 || scoring["bonus_rec_te"] != 0.5 || scoring["pass_td"] != 4.0 {
+		t.Errorf("format scoring lost: %v", scoring)
+	}
+	for _, key := range []string{"def_kr_td", "unused_key"} {
+		if _, ok := scoring[key]; ok {
+			t.Errorf("summary kept %q: %v", key, scoring)
+		}
+	}
+}
+
+// A Week 1 transaction list is 100+ rows with every failed waiver claim; the
+// tool filters, caps and drops the envelopes.
+func TestLeagueTransactionSummariesFilterCapAndTrim(t *testing.T) {
+	rows := make([]map[string]any, 0, 12)
+	for i := range 12 {
+		rows = append(rows, map[string]any{
+			"transaction_id": fmt.Sprintf("t%d", i),
+			"type":           []string{"trade", "waiver", "free_agent"}[i%3],
+			"status":         "complete",
+			"roster_ids":     []int{i + 1},
+			"adds":           map[string]any{"111": i + 1},
+			"settings":       map[string]any{"waiver_bid": 5},
+			"metadata":       map[string]any{"notes": "kept note"},
+		})
+	}
+	body, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+
+	svc := New(nil, nil, sleeper.New(server.URL))
+	all, err := svc.LeagueTransactionSummaries(t.Context(), "lg", 1, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != defaultRestTxnLimit {
+		t.Errorf("default limit: got %d rows, want %d", len(all), defaultRestTxnLimit)
+	}
+	if _, ok := all[0]["settings"]; ok {
+		t.Errorf("summary kept the raw settings envelope: %v", all[0])
+	}
+	if all[0]["waiver_bid"] != 5.0 {
+		t.Errorf("waiver_bid must survive as a top-level field: %v", all[0])
+	}
+	if all[0]["notes"] != "kept note" {
+		t.Errorf("the failure note must survive: %v", all[0])
+	}
+
+	trades, err := svc.LeagueTransactionSummaries(t.Context(), "lg", 1, "trade", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(trades) != 4 {
+		t.Errorf("type filter: got %d trades, want 4", len(trades))
+	}
+	for _, txn := range trades {
+		if txn["type"] != "trade" {
+			t.Errorf("type filter kept %v", txn["type"])
 		}
 	}
 }

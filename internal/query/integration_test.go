@@ -302,7 +302,7 @@ func TestIntegration_LeaguemateTools(t *testing.T) {
 	}
 
 	s := New(pool, nil, nil)
-	overlap, err := s.LeaguemateOverlap(t.Context(), "p1", false)
+	overlap, err := s.LeaguemateOverlap(t.Context(), "p1", false, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestIntegration_LeaguemateTools(t *testing.T) {
 	if overlap["owner_owns"] != true || len(owners) != 1 || owners[0]["user_id"] != "u_rival" {
 		t.Errorf("LeaguemateOverlap(includeOwner=false) = %v", overlap)
 	}
-	withOwner, err := s.LeaguemateOverlap(t.Context(), "p1", true)
+	withOwner, err := s.LeaguemateOverlap(t.Context(), "p1", true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

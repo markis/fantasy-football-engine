@@ -205,6 +205,20 @@ func TestSleeperGraphQLToolArguments(t *testing.T) {
 	})
 }
 
+// A Sleeper season row carries ~150 stat columns; the list tool keeps the
+// headline ones unless the caller asks for all of them.
+func TestSeasonStatsTrimColumnsUnlessAsked(t *testing.T) {
+	backends := newToolBackends(t, "")
+	compact, failed := callToolOverHTTP(t, backends.server, "sleeper_season_stats", `{"season":"2025"}`)
+	if failed || !strings.Contains(compact, "pts_ppr") || strings.Contains(compact, "q1_rec_yd") {
+		t.Errorf("compact stats: got %s", compact)
+	}
+	full, failed := callToolOverHTTP(t, backends.server, "sleeper_season_stats", `{"season":"2025","include_all_stats":true}`)
+	if failed || !strings.Contains(full, "q1_rec_yd") {
+		t.Errorf("include_all_stats: got %s", full)
+	}
+}
+
 // Sleeper has no limit argument for stats: the rows are cut here.
 func TestStatToolsPassLimit(t *testing.T) {
 	backends := newToolBackends(t, "")

@@ -57,6 +57,33 @@ func (f *fakeGraphQL) recorded() []graphqlCall {
 	return append([]graphqlCall(nil), f.calls...)
 }
 
+// A full Sleeper stat row carries quarter splits, distance buckets and IDP
+// counters; the list tools keep only the columns an answer quotes.
+func TestStatViewsKeepOnlyQuotedColumns(t *testing.T) {
+	row := sleeper.PlayerStat{
+		PlayerID: "9488",
+		Stats: map[string]any{
+			"pts_ppr": 381.96, "gp": 15, "rec": 109, "rec_yd": 1500, "pos_rank_ppr": 1,
+			"q1_rec_yd": 196, "rec_0_4": 10, "bonus_rec_wr": 109, "off_snp": 734,
+		},
+	}
+	compact := statViews([]sleeper.PlayerStat{row}, true)[0]["stats"].(map[string]any)
+	for _, key := range []string{"pts_ppr", "gp", "rec", "rec_yd", "pos_rank_ppr"} {
+		if _, ok := compact[key]; !ok {
+			t.Errorf("compact stats dropped %q: %v", key, compact)
+		}
+	}
+	for _, key := range []string{"q1_rec_yd", "rec_0_4", "bonus_rec_wr", "off_snp"} {
+		if _, ok := compact[key]; ok {
+			t.Errorf("compact stats kept %q: %v", key, compact)
+		}
+	}
+	full := statViews([]sleeper.PlayerStat{row}, false)[0]["stats"].(map[string]any)
+	if len(full) != len(row.Stats) {
+		t.Errorf("all-stats view kept %d of %d columns", len(full), len(row.Stats))
+	}
+}
+
 func TestStatViewTrimsRow(t *testing.T) {
 	row := sleeper.PlayerStat{
 		PlayerID: "12502",
@@ -294,7 +321,7 @@ func TestGraphQLErrorHints(t *testing.T) {
 	if _, err := none.MyLeagues(context.Background()); !errors.Is(err, errGraphQLNotConfigured) {
 		t.Errorf("without a client: got %v", err)
 	}
-	if _, err := none.SeasonStats(context.Background(), &sleeper.StatQuery{}); !errors.Is(err, errGraphQLNotConfigured) {
+	if _, err := none.SeasonStats(context.Background(), &sleeper.StatQuery{}, false); !errors.Is(err, errGraphQLNotConfigured) {
 		t.Errorf("stats without a client: got %v", err)
 	}
 
@@ -369,14 +396,14 @@ func TestSeasonStatsBoundedAndWeeklyDefaultsWeek(t *testing.T) {
 	})
 	svc := &Service{gql: fake.client}
 
-	got, err := svc.SeasonStats(context.Background(), &sleeper.StatQuery{Season: "2026"})
+	got, err := svc.SeasonStats(context.Background(), &sleeper.StatQuery{Season: "2026"}, false)
 	if err != nil {
 		t.Fatalf("SeasonStats: %v", err)
 	}
 	if len(got) != defaultStatLimit {
 		t.Errorf("rows: got %d, want the default limit %d", len(got), defaultStatLimit)
 	}
-	got, err = svc.SeasonStats(context.Background(), &sleeper.StatQuery{Season: "2026", Limit: 1000})
+	got, err = svc.SeasonStats(context.Background(), &sleeper.StatQuery{Season: "2026", Limit: 1000}, false)
 	if err != nil {
 		t.Fatalf("SeasonStats: %v", err)
 	}
@@ -388,7 +415,7 @@ func TestSeasonStatsBoundedAndWeeklyDefaultsWeek(t *testing.T) {
 	}
 
 	// A missing season and week come from the sport's current state.
-	if _, err := svc.WeeklyStats(context.Background(), &sleeper.StatQuery{}); err != nil {
+	if _, err := svc.WeeklyStats(context.Background(), &sleeper.StatQuery{}, false); err != nil {
 		t.Fatalf("WeeklyStats: %v", err)
 	}
 	calls := fake.recorded()
@@ -421,7 +448,7 @@ func TestCurrentWeekKeepsItsSeasonType(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			q := sleeper.StatQuery{Season: tt.given.season, SeasonType: tt.given.seasonType, Week: tt.given.week}
-			if _, err := svc.WeeklyStats(t.Context(), &q); err != nil {
+			if _, err := svc.WeeklyStats(t.Context(), &q, false); err != nil {
 				t.Fatalf("WeeklyStats: %v", err)
 			}
 			calls := fake.recorded()
@@ -446,7 +473,7 @@ func TestWeeklyStatsWithoutCurrentWeek(t *testing.T) {
 		return `{"data":{"info":{"season":"2027","season_type":"pre"}}}`
 	})
 	svc := &Service{gql: fake.client}
-	if _, err := svc.WeeklyStats(context.Background(), &sleeper.StatQuery{}); !errors.Is(err, errGraphQLWeek) {
+	if _, err := svc.WeeklyStats(context.Background(), &sleeper.StatQuery{}, false); !errors.Is(err, errGraphQLWeek) {
 		t.Errorf("got %v, want errGraphQLWeek", err)
 	}
 	// Nor for a past season. Without a week the request would cover all its games.

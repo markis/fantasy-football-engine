@@ -26,7 +26,14 @@ var (
 )
 
 // LeaguemateOverlap shows which leaguemates own a player across all their leagues.
-func (s *Service) LeaguemateOverlap(ctx context.Context, playerID string, includeOwner bool) (map[string]any, error) {
+// limit caps the owner list (a popular player has 150+ owners); limit <= 0 keeps
+// every owner. owner_count is always the full count.
+func (s *Service) LeaguemateOverlap(
+	ctx context.Context,
+	playerID string,
+	includeOwner bool,
+	limit int,
+) (map[string]any, error) {
 	player := map[string]any{colPlayerID: playerID, colName: nil, colPosition: nil, colTeam: nil}
 	var name, pos, team *string
 	err := s.pool.QueryRow(ctx,
@@ -103,10 +110,17 @@ func (s *Service) LeaguemateOverlap(ctx context.Context, playerID string, includ
 	if owners == nil {
 		owners = []map[string]any{}
 	}
+	ownerCount := len(owners)
+	truncated := limit > 0 && ownerCount > limit
+	if truncated {
+		owners = owners[:limit]
+	}
 	return map[string]any{
-		colPlayer:    player,
-		"owner_owns": ownerOwns,
-		"owners":     owners,
+		colPlayer:     player,
+		"owner_owns":  ownerOwns,
+		"owner_count": ownerCount,
+		"truncated":   truncated,
+		"owners":      owners,
 	}, nil
 }
 
@@ -205,7 +219,7 @@ func (s *Service) fetchManagerLeagues(ctx context.Context, uid string) ([]map[st
 			colName:           util.StrOrEmpty(lName),
 			colLeagueID:       leagueID,
 			"is_owner_league": boolPtrVal(isOwner),
-			"status":          util.StrOrEmpty(status),
+			colStatus:         util.StrOrEmpty(status),
 			"has_superflex":   boolPtrVal(hasSF),
 			"is_best_ball":    boolPtrVal(isBB),
 			"team_name":       util.StrOrEmpty(teamName),
@@ -400,7 +414,7 @@ func buildTradeAsset(
 	var fields map[string]any
 	if assetType == colPlayer {
 		fields = map[string]any{
-			"type":      colPlayer,
+			colType:     colPlayer,
 			colPlayerID: util.StrOrEmpty(pid),
 			colName:     util.StrOrEmpty(fName),
 			colPosition: util.StrOrEmpty(pos),
@@ -408,7 +422,7 @@ func buildTradeAsset(
 		}
 	} else {
 		fields = map[string]any{
-			"type":   "pick",
+			colType:  "pick",
 			"desc":   fmt.Sprintf("%s R%d", util.StrOrEmpty(pickSeason), intPtrOr(pickRound, 0)),
 			"season": util.StrOrEmpty(pickSeason),
 			"round":  intPtrOr(pickRound, 0),
@@ -544,6 +558,167 @@ func (s *Service) GetUserLeagues(ctx context.Context, userID, season string) ([]
 		season = s.sleeper.CurrentSeason(ctx)
 	}
 	return s.sleeper.GetUserLeagues(ctx, userID, season)
+}
+
+// GetUserLeagueSummaries returns the user's leagues with only what identifies
+// each one and its format. Sleeper's raw object carries every setting and
+// scoring key: six leagues weighed 15 KB, mostly keys no answer quotes.
+func (s *Service) GetUserLeagueSummaries(ctx context.Context, userID, season string) ([]map[string]any, error) {
+	leagues, err := s.GetUserLeagues(ctx, userID, season)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]map[string]any, 0, len(leagues))
+	for i := range leagues {
+		out = append(out, leagueSummary(&leagues[i]))
+	}
+	return out, nil
+}
+
+// leagueSummary keeps a league's identity, its format settings and its scoring
+// values that define the format. full=true on the tool returns the raw object.
+func leagueSummary(l *sleeper.League) map[string]any {
+	item := map[string]any{
+		"league_id":        string(l.LeagueID),
+		"total_rosters":    int(l.TotalRosters),
+		"roster_positions": emptyIfNil(l.RosterPositions),
+	}
+	putFlexString(item, "name", l.Name)
+	putFlexString(item, "season", l.Season)
+	putFlexString(item, colStatus, l.Status)
+	putFlexString(item, "sport", l.Sport)
+	putFlexString(item, "season_type", l.SeasonType)
+	putFlexString(item, "previous_league_id", l.PreviousLeagueID)
+	if settings := l.Settings; settings != nil {
+		item["settings"] = map[string]any{
+			colType:              int(settings.Type),
+			"num_teams":          int(settings.NumTeams),
+			"draft_rounds":       int(settings.DraftRounds),
+			"playoff_week_start": int(settings.PlayoffWeekStart),
+			"playoff_teams":      int(settings.PlayoffTeams),
+			"trade_deadline":     int(settings.TradeDeadline),
+			"waiver_type":        int(settings.WaiverType),
+			"waiver_budget":      int(settings.WaiverBudget),
+			"max_keepers":        int(settings.MaxKeepers),
+			"taxi_slots":         int(settings.TaxiSlots),
+			"reserve_slots":      int(settings.ReserveSlots),
+			"best_ball":          int(settings.BestBall),
+		}
+	}
+	scoring := make(map[string]any, len(formatScoringKeys))
+	for _, key := range formatScoringKeys {
+		if value, ok := l.ScoringSettings[key]; ok {
+			scoring[key] = value
+		}
+	}
+	item["scoring"] = scoring
+	return item
+}
+
+// formatScoringKeys are the scoring values that decide how a player is valued;
+// the rest are yardage fractions and defensive quirks.
+var formatScoringKeys = [...]string{
+	"rec", "bonus_rec_te", "pass_td", "pass_int", "rush_td", "rec_td", "fum_lost",
+}
+
+// LeagueTransactionSummaries returns a week's transactions filtered by type and
+// capped at limit, without Sleeper's opaque settings/metadata envelopes. limit
+// <= 0 uses the REST default; it never returns the whole 100+ row week unless
+// asked.
+func (s *Service) LeagueTransactionSummaries(
+	ctx context.Context,
+	leagueID string,
+	week int,
+	txnType string,
+	limit int,
+) ([]map[string]any, error) {
+	txns, err := s.GetLeagueTransactions(ctx, leagueID, week)
+	if err != nil {
+		return nil, err
+	}
+	limit = min(orDefaultPositive(limit, defaultRestTxnLimit), maxRestTxnLimit)
+	out := make([]map[string]any, 0, min(len(txns), limit))
+	for i := range txns {
+		if txnType != "" && !strings.EqualFold(string(txns[i].Type), txnType) {
+			continue
+		}
+		out = append(out, transactionSummary(&txns[i]))
+		if len(out) == limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+// transactionSummary keeps who moved and what changed, not the envelope that
+// carried it: a waiver's add is the player and the roster, and its note says
+// whether the claim failed.
+func transactionSummary(txn *sleeper.Transaction) map[string]any {
+	item := map[string]any{
+		"transaction_id": string(txn.TxnID),
+		colType:          string(txn.Type),
+		colStatus:        string(txn.Status),
+	}
+	if creator := string(txn.Creator); creator != "" {
+		item["creator"] = creator
+	}
+	if ids := []int(txn.RosterIDs); len(ids) > 0 {
+		item["roster_ids"] = ids
+	}
+	if len(txn.Adds) > 0 {
+		item["adds"] = txn.Adds
+	}
+	if len(txn.Drops) > 0 {
+		item["drops"] = txn.Drops
+	}
+	if picks := draftPickSummaries(txn.DraftPicks); len(picks) > 0 {
+		item["draft_picks"] = picks
+	}
+	if bid, ok := txn.Settings["waiver_bid"]; ok {
+		item["waiver_bid"] = bid
+	}
+	if note, ok := txn.Metadata["notes"].(string); ok && note != "" {
+		item["notes"] = note
+	}
+	if txn.Created != nil {
+		item["created"] = txn.Created
+	}
+	if txn.StatusUpdated != nil {
+		item["status_updated"] = txn.StatusUpdated
+	}
+	return item
+}
+
+// draftPickSummaries keeps the picks a trade moved; the roster ids identify the
+// original and the new owner.
+func draftPickSummaries(picks []sleeper.TradeDraftPick) []map[string]any {
+	out := make([]map[string]any, 0, len(picks))
+	for _, pick := range picks {
+		out = append(out, map[string]any{
+			"season":            string(pick.Season),
+			"round":             int(pick.Round),
+			"roster_id":         int(pick.RosterID),
+			"previous_owner_id": int(pick.PreviousOwnerID),
+			"owner_id":          int(pick.OwnerID),
+		})
+	}
+	return out
+}
+
+// putFlexString stores an optional Sleeper string field, leaving the key out
+// when Sleeper sent null.
+func putFlexString(item map[string]any, key string, value *sleeper.FlexString) {
+	if value != nil {
+		item[key] = string(*value)
+	}
+}
+
+// emptyIfNil makes a missing list serialize as [] rather than null.
+func emptyIfNil[T any](items []T) []T {
+	if items == nil {
+		return []T{}
+	}
+	return items
 }
 
 func (s *Service) GetLeagueInfo(ctx context.Context, leagueID string) (sleeper.League, error) {

@@ -65,6 +65,79 @@ func TestSleeperGraphQLToolsAreRegistered(t *testing.T) {
 	}
 }
 
+// Sleeper's raw league object is mostly settings and scoring keys no answer
+// quotes. The tool shows the format and hides the rest behind full=true.
+func TestGetUserLeaguesSummarizesFormatUnlessFull(t *testing.T) {
+	const raw = `[{"league_id":"77","name":"Dynasty","season":"2026","total_rosters":12,` +
+		`"roster_positions":["QB","SUPER_FLEX"],` +
+		`"settings":{"type":2,"num_teams":12,"daily_waivers_days":5461},` +
+		`"scoring_settings":{"rec":1,"def_kr_td":6}}]`
+	backends := newToolBackends(t, raw)
+	text, failed := callToolOverHTTP(t, backends.server, "get_user_leagues", `{"user_id":"42","season":"2026"}`)
+	if failed {
+		t.Fatalf("get_user_leagues: %s", text)
+	}
+	var leagues []map[string]any
+	if err := json.Unmarshal([]byte(text), &leagues); err != nil || len(leagues) != 1 {
+		t.Fatalf("got %q (%v), want one league", text, err)
+	}
+	settings, _ := leagues[0]["settings"].(map[string]any)
+	if settings["type"] != 2.0 {
+		t.Errorf("format type lost: %v", settings)
+	}
+	if _, ok := settings["daily_waivers_days"]; ok {
+		t.Errorf("summary kept the raw settings: %v", settings)
+	}
+	if scoring, _ := leagues[0]["scoring"].(map[string]any); scoring["rec"] != 1.0 {
+		t.Errorf("scoring format lost: %v", leagues[0]["scoring"])
+	}
+
+	full, failed := callToolOverHTTP(t, backends.server, "get_user_leagues",
+		`{"user_id":"42","season":"2026","full":true}`)
+	if failed || !strings.Contains(full, "daily_waivers_days") {
+		t.Errorf("full=true must return the raw league: %s", full)
+	}
+}
+
+// A week of REST transactions is 100+ rows with failure notes; the tool caps,
+// filters by type and drops the raw settings/metadata envelopes.
+func TestGetLeagueTransactionsSummarizesFiltersAndDropsEnvelope(t *testing.T) {
+	const raw = `[{"transaction_id":"t1","type":"trade","status":"complete","roster_ids":[1,2],` +
+		`"adds":{"111":2},"draft_picks":[{"season":"2027","round":1,"roster_id":1,` +
+		`"previous_owner_id":1,"owner_id":2}],"settings":{"waiver_bid":0},"metadata":{}},` +
+		`{"transaction_id":"t2","type":"waiver","status":"failed","roster_ids":[2],"adds":{"222":2},` +
+		`"settings":{"waiver_bid":55},"metadata":{"notes":"This player was claimed by another owner."}}]`
+	backends := newToolBackends(t, raw)
+
+	text, failed := callToolOverHTTP(t, backends.server, "get_league_transactions", `{"league_id":"77","week":1}`)
+	if failed {
+		t.Fatalf("get_league_transactions: %s", text)
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal([]byte(text), &rows); err != nil || len(rows) != 2 {
+		t.Fatalf("got %q (%v), want two transactions", text, err)
+	}
+	if _, ok := rows[0]["settings"]; ok {
+		t.Errorf("summary kept the raw settings envelope: %v", rows[0])
+	}
+	if picks, _ := rows[0]["draft_picks"].([]any); len(picks) != 1 {
+		t.Errorf("draft picks lost: %v", rows[0]["draft_picks"])
+	}
+	if rows[1]["waiver_bid"] != 55.0 || rows[1]["notes"] != "This player was claimed by another owner." {
+		t.Errorf("failed waiver lost its bid/note: %v", rows[1])
+	}
+
+	filtered, failed := callToolOverHTTP(t, backends.server, "get_league_transactions",
+		`{"league_id":"77","week":1,"type":"waiver"}`)
+	if failed {
+		t.Fatalf("type filter: %s", filtered)
+	}
+	rows = nil
+	if err := json.Unmarshal([]byte(filtered), &rows); err != nil || len(rows) != 1 || rows[0]["transaction_id"] != "t2" {
+		t.Errorf("type=waiver returned %q", filtered)
+	}
+}
+
 func TestSleeperCreateTransactionIsGuarded(t *testing.T) {
 	// No GraphQL client is wired: nothing can leave the process in this test.
 	s := New(":0", query.New(nil, nil, nil))

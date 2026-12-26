@@ -36,10 +36,15 @@ const (
 	seasonTypeRegular = "regular"
 	txnTypeFreeAgent  = "free_agent"
 
-	defaultStatLimit = 25
+	defaultStatLimit = 10
 	maxStatLimit     = 100
 	defaultTxnLimit  = 50
 	maxTxnLimit      = 500
+	// The REST transaction endpoint has no limit of its own: a Week 1 sweep
+	// came back as 111 rows (89 KB) with every failed waiver claim. The tool
+	// returns ten by default; a caller who wants the sweep raises the limit.
+	defaultRestTxnLimit = 10
+	maxRestTxnLimit     = 500
 )
 
 // SetSleeperGraphQL wires the client behind the Sleeper GraphQL tools.
@@ -112,11 +117,12 @@ func (s *Service) PlayerStats(ctx context.Context, playerID string, q *sleeper.S
 	if err != nil {
 		return nil, withGraphQLErrorHint(err)
 	}
-	return statViews(rows), nil
+	return statViews(rows, false), nil
 }
 
-// SeasonStats returns season totals for a season's players, best first.
-func (s *Service) SeasonStats(ctx context.Context, q *sleeper.StatQuery) ([]map[string]any, error) {
+// SeasonStats returns season totals for a season's players, best first. With
+// allStats false each row keeps only the headline stat columns.
+func (s *Service) SeasonStats(ctx context.Context, q *sleeper.StatQuery, allStats bool) ([]map[string]any, error) {
 	client, err := s.graphqlClient(false)
 	if err != nil {
 		return nil, withGraphQLErrorHint(err)
@@ -128,11 +134,12 @@ func (s *Service) SeasonStats(ctx context.Context, q *sleeper.StatQuery) ([]map[
 	if err != nil {
 		return nil, withGraphQLErrorHint(err)
 	}
-	return statViews(rows), nil
+	return statViews(rows, !allStats), nil
 }
 
 // WeeklyStats returns the game rows of one week across the league, best first.
-func (s *Service) WeeklyStats(ctx context.Context, q *sleeper.StatQuery) ([]map[string]any, error) {
+// With allStats false each row keeps only the headline stat columns.
+func (s *Service) WeeklyStats(ctx context.Context, q *sleeper.StatQuery, allStats bool) ([]map[string]any, error) {
 	client, err := s.graphqlClient(false)
 	if err != nil {
 		return nil, withGraphQLErrorHint(err)
@@ -147,7 +154,7 @@ func (s *Service) WeeklyStats(ctx context.Context, q *sleeper.StatQuery) ([]map[
 	if err != nil {
 		return nil, withGraphQLErrorHint(err)
 	}
-	return statViews(rows), nil
+	return statViews(rows, !allStats), nil
 }
 
 // Scores returns the games of a week, or one game when gameID is set.
@@ -362,13 +369,48 @@ func statView(row *sleeper.PlayerStat) map[string]any {
 	return item
 }
 
-// statViews converts stat rows.
-func statViews(rows []sleeper.PlayerStat) []map[string]any {
+// statViews converts stat rows. With compact set, each row's stats map is cut
+// to the columns a fantasy answer quotes.
+func statViews(rows []sleeper.PlayerStat, compact bool) []map[string]any {
 	items := make([]map[string]any, 0, len(rows))
 	for i := range rows {
+		if compact {
+			items = append(items, statSummaryView(&rows[i]))
+			continue
+		}
 		items = append(items, statView(&rows[i]))
 	}
 	return items
+}
+
+// quotedStatKeys are the stat columns a fantasy answer cites. A Sleeper stat
+// row also carries quarter and half splits, distance buckets, red-zone and
+// first-down splits, and IDP counters — several times as many keys, and every
+// one is re-sent to the model on each turn. include_all_stats returns them.
+var quotedStatKeys = [...]string{
+	"gp", "gms_active",
+	"pts_ppr", "pts_half_ppr", "pts_std", "pts_idp",
+	"rank_ppr", "pos_rank_ppr", "rank_half_ppr", "pos_rank_half_ppr", "rank_std", "pos_rank_std",
+	"pass_att", "pass_cmp", "pass_yd", "pass_td", "pass_int", "pass_rtg",
+	"rush_att", "rush_yd", "rush_td", "rush_2pt",
+	"rec", "rec_tgt", "rec_yd", "rec_td", "rec_2pt",
+	"fum", "fum_lost", "any_td",
+	"fgm", "fga", "fgmiss", "xpm", "xpa", "xpmiss",
+	"sack", "int", "ff", "fum_rec", "def_td", "pts_allow", "yds_allow", "tkl", "tkl_loss",
+}
+
+// statSummaryView is statView with only the quoted stats.
+func statSummaryView(row *sleeper.PlayerStat) map[string]any {
+	item := statView(row)
+	stats := make(map[string]any, len(quotedStatKeys))
+	for i := range quotedStatKeys {
+		key := quotedStatKeys[i]
+		if value, ok := row.Stats[key]; ok {
+			stats[key] = value
+		}
+	}
+	item["stats"] = stats
+	return item
 }
 
 // scoreParts are the metadata keys that add up to a team's score.
@@ -380,7 +422,7 @@ func scoreView(row *sleeper.GameScore) map[string]any {
 	md := orEmptyMap(row.Metadata)
 	item := map[string]any{
 		"game_id":    row.GameID,
-		"status":     row.Status,
+		colStatus:    row.Status,
 		"home_team":  mapString(md, "home_team"),
 		"away_team":  mapString(md, "away_team"),
 		"home_score": totalScore(md, "home"),

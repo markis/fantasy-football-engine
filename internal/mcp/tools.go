@@ -43,7 +43,9 @@ const (
 	paramDays         = "days"
 	paramRelevantOnly = "relevant_only"
 
-	paramIncludePlayers = "include_players"
+	paramIncludePlayers  = "include_players"
+	paramIncludeAllStats = "include_all_stats"
+	paramFull            = "full"
 
 	// Sleeper GraphQL tool arguments.
 	paramSport      = "sport"
@@ -66,8 +68,13 @@ const (
 	statCategory      = "stat"
 	statOrderByPtsPPR = "pts_ppr"
 	txnTypeFreeAgent  = "free_agent"
-	defaultStatRows   = 25
+	defaultStatRows   = 10
 	defaultTxnRows    = 50
+	// The REST transaction endpoint returns a whole week; ten rows keeps the
+	// tool output near the size of the GraphQL one.
+	defaultRestTxnRows = 10
+	// A popular player is owned by 150+ managers; the top 20 carry the signal.
+	defaultOverlapOwners = 20
 	// maxTxnPlayers bounds each list of a transaction; no roster is this large.
 	maxTxnPlayers = 100
 

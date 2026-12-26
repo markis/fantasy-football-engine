@@ -14,7 +14,7 @@ func rowQueries(t *testing.T, svc *Service) map[string]func() (any, error) {
 	ctx := t.Context()
 	calls := listQueries(ctx, svc, 5)
 	calls["EvaluateRoster"] = func() (any, error) { return svc.EvaluateRoster(ctx, "1", "me", new(false)) }
-	calls["LeaguemateOverlap"] = func() (any, error) { return svc.LeaguemateOverlap(ctx, "4046", false) }
+	calls["LeaguemateOverlap"] = func() (any, error) { return svc.LeaguemateOverlap(ctx, "4046", false, 0) }
 	calls["fetchTradeAssets"] = func() (any, error) { return svc.fetchTradeAssets(ctx, []string{"1"}) }
 	calls["fetchLeagueManagers"] = func() (any, error) { return svc.fetchLeagueManagers(ctx, []string{"1"}) }
 	return calls

@@ -30,19 +30,30 @@ func (s *Server) registerLeagueTools() {
 		},
 	})
 	s.registerTool(Tool{
-		Name:        "get_user_leagues",
-		Description: "Fetch a Sleeper user's leagues for a season (sport nfl).",
+		Name: "get_user_leagues",
+		Description: "Fetch a Sleeper user's leagues for a season (sport nfl). Each league carries its id, " +
+			"name, format (dynasty/redraft, teams, scoring) and roster slots. Set full=true for Sleeper's " +
+			"raw league objects, settings and scoring included.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
 				paramUserID: map[string]any{schemaType: schemaTypeString},
 				paramSeason: map[string]any{schemaType: schemaTypeString, schemaDescription: descCurrentSeason},
+				paramFull: map[string]any{
+					schemaType:        schemaTypeBoolean,
+					schemaDefault:     false,
+					schemaDescription: "Return Sleeper's raw league objects instead of the format summary",
+				},
 			},
 			schemaRequired: []string{paramUserID},
 		},
 		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			return s.query.GetUserLeagues(ctx, getStr(args, paramUserID), getStr(args, paramSeason))
+			userID, season := getStr(args, paramUserID), getStr(args, paramSeason)
+			if getBool(args, paramFull) {
+				return s.query.GetUserLeagues(ctx, userID, season)
+			}
+			return s.query.GetUserLeagueSummaries(ctx, userID, season)
 		},
 	})
 	s.registerTool(Tool{
@@ -128,19 +139,36 @@ func (s *Server) registerLeagueTools() {
 		},
 	})
 	s.registerTool(Tool{
-		Name:        "get_league_transactions",
-		Description: "Fetch transactions (trades, waivers and free agent moves) for a Sleeper league in a given week.",
+		Name: "get_league_transactions",
+		Description: "Fetch transactions (trades, waivers and free agent moves) for a Sleeper league in a given week: " +
+			"adds, drops, draft picks and any failure note, newest first. Returns at most 10 rows by default; " +
+			"raise limit or set type to trade/waiver/free_agent for a narrower view.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
 				paramLeagueID: map[string]any{schemaType: schemaTypeString},
 				paramWeek:     map[string]any{schemaType: schemaTypeInteger},
+				paramType: map[string]any{
+					schemaType:        schemaTypeString,
+					schemaDescription: `e.g. "trade", "waiver", "free_agent"`,
+				},
+				paramLimit: map[string]any{
+					schemaType:        schemaTypeInteger,
+					schemaDefault:     defaultRestTxnRows,
+					schemaDescription: "At most 500; a week can hold 100+ failed waiver claims",
+				},
 			},
 			schemaRequired: []string{paramLeagueID, paramWeek},
 		},
 		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			return s.query.GetLeagueTransactions(ctx, getStr(args, paramLeagueID), getInt(args, paramWeek, 0))
+			return s.query.LeagueTransactionSummaries(
+				ctx,
+				getStr(args, paramLeagueID),
+				getInt(args, paramWeek, 0),
+				getStr(args, paramType),
+				getInt(args, paramLimit, 0),
+			)
 		},
 	})
 	s.registerTool(Tool{

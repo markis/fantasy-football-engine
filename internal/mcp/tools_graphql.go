@@ -88,29 +88,38 @@ func (s *Server) registerSleeperGraphQLTools() {
 	s.registerTool(Tool{
 		Name: "sleeper_season_stats",
 		Description: "Rank a season's players by a stat (default: PPR points) and return the top rows. " +
-			"Each row is a player's season totals.",
+			"Each row is a player's season totals with the headline stats (points, ranks, and core " +
+			"passing/rushing/receiving lines); set include_all_stats=true for every Sleeper column.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
-				paramOrderBy:    map[string]any{schemaType: schemaTypeString, schemaDefault: statOrderByPtsPPR},
-				paramPositions:  map[string]any{schemaType: schemaTypeArray, schemaItems: map[string]any{schemaType: schemaTypeString}},
-				paramLimit:      map[string]any{schemaType: schemaTypeInteger, schemaDefault: defaultStatRows, schemaDescription: "At most 100"},
-				paramSeason:     map[string]any{schemaType: schemaTypeString, schemaDescription: descCurrentSeason},
-				paramSeasonType: map[string]any{schemaType: schemaTypeString, schemaDefault: seasonTypeRegular},
-				paramSport:      map[string]any{schemaType: schemaTypeString, schemaDefault: sportNFL},
-				paramCategory:   map[string]any{schemaType: schemaTypeString, schemaDefault: statCategory},
+				paramOrderBy:   map[string]any{schemaType: schemaTypeString, schemaDefault: statOrderByPtsPPR},
+				paramPositions: map[string]any{schemaType: schemaTypeArray, schemaItems: map[string]any{schemaType: schemaTypeString}},
+				paramLimit:     map[string]any{schemaType: schemaTypeInteger, schemaDefault: defaultStatRows, schemaDescription: "At most 100"},
+				paramSeason:    map[string]any{schemaType: schemaTypeString, schemaDescription: descCurrentSeason},
+				paramSeasonType: map[string]any{
+					schemaType: schemaTypeString, schemaDefault: seasonTypeRegular,
+				},
+				paramSport:    map[string]any{schemaType: schemaTypeString, schemaDefault: sportNFL},
+				paramCategory: map[string]any{schemaType: schemaTypeString, schemaDefault: statCategory},
+				paramIncludeAllStats: map[string]any{
+					schemaType:        schemaTypeBoolean,
+					schemaDefault:     false,
+					schemaDescription: "Return every Sleeper stat column instead of the headline set",
+				},
 			},
 		},
 		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			q := statQueryArgs(args)
-			return s.query.SeasonStats(ctx, &q)
+			return s.query.SeasonStats(ctx, &q, getBool(args, paramIncludeAllStats))
 		},
 	})
 	s.registerTool(Tool{
 		Name: "sleeper_weekly_stats",
 		Description: "Rank one week's players by a stat (default: PPR points) and return the top rows. " +
-			"Each row is one player's game that week.",
+			"Each row is one player's game that week, with the headline stats; set include_all_stats=true " +
+			"for every Sleeper column.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
@@ -122,12 +131,17 @@ func (s *Server) registerSleeperGraphQLTools() {
 				paramSeasonType: map[string]any{schemaType: schemaTypeString, schemaDescription: descWeekSeasonType},
 				paramSport:      map[string]any{schemaType: schemaTypeString, schemaDefault: sportNFL},
 				paramCategory:   map[string]any{schemaType: schemaTypeString, schemaDefault: statCategory},
+				paramIncludeAllStats: map[string]any{
+					schemaType:        schemaTypeBoolean,
+					schemaDefault:     false,
+					schemaDescription: "Return every Sleeper stat column instead of the headline set",
+				},
 			},
 		},
 		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			q := statQueryArgs(args)
-			return s.query.WeeklyStats(ctx, &q)
+			return s.query.WeeklyStats(ctx, &q, getBool(args, paramIncludeAllStats))
 		},
 	})
 	s.registerTool(Tool{

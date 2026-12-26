@@ -83,7 +83,11 @@ func newToolBackends(t *testing.T, restBody string) *toolBackends {
 		}
 		b.record(words[1] + " " + string(vars))
 		_, _ = io.WriteString(w, `{"data":{"me":{"user_id":"7"},"rosters":[{"roster_id":4,"owner_id":"7"}],`+
-			`"leagues":[],"transactions":[],"stats":[{},{},{}],"games":[],"transaction":{"transaction_id":"t9"}}}`)
+			`"leagues":[],"transactions":[],"stats":[`+
+			`{"player_id":"1","stats":{"pts_ppr":18.6,"q1_rec_yd":22}},`+
+			`{"player_id":"2","stats":{"pts_ppr":16.2,"q1_rec_yd":19}},`+
+			`{"player_id":"3","stats":{"pts_ppr":14.9,"q1_rec_yd":11}}],`+
+			`"games":[],"transaction":{"transaction_id":"t9"}}}`)
 	}))
 	t.Cleanup(gqlServer.Close)
 

@@ -38,6 +38,8 @@ const (
 	colURL            = "url"
 	colSimilarity     = "similarity"
 	colSource         = "source"
+	colStatus         = "status"
+	colType           = "type"
 	colRelevantFilter = " AND ni.is_relevant = true"
 	srcFantasyCalc    = "FantasyCalc"
 	srcFantasyPros    = "FantasyPros ECR"
