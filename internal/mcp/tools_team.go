@@ -30,7 +30,7 @@ func (s *Server) registerTeamTools() {
 			if userID == "" {
 				userID = s.defaultUserID
 			}
-			superflex := optionalBool(args, paramSuperflex)
+			superflex := optionalSuperflex(args)
 			return s.query.EvaluateRoster(ctx, leagueID, userID, superflex)
 		},
 	})
@@ -59,7 +59,7 @@ func (s *Server) registerTeamTools() {
 			give := toStrSlice(args["give"])
 			get := toStrSlice(args["get"])
 			leagueID := getStr(args, paramLeagueID)
-			superflex := optionalBool(args, paramSuperflex)
+			superflex := optionalSuperflex(args)
 			return s.query.EvaluateTrade(ctx, give, get, leagueID, superflex)
 		},
 	})

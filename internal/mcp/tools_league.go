@@ -61,18 +61,34 @@ func (s *Server) registerLeagueTools() {
 		},
 	})
 	s.registerTool(Tool{
-		Name:        "get_league_rosters",
-		Description: "Fetch all rosters for a Sleeper league.",
+		Name: "get_league_rosters",
+		Description: "Fetch all rosters for a Sleeper league. The players, starters, taxi and reserve " +
+			"fields hold Sleeper player IDs; set include_players to also resolve every ID to a name, " +
+			"position and trade value in player_details, instead of calling get_players per roster.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
 				paramLeagueID: map[string]any{schemaType: schemaTypeString},
+				paramIncludePlayers: map[string]any{
+					schemaType:    schemaTypeBoolean,
+					schemaDefault: false,
+					schemaDescription: "Resolve every roster player to name, position and trade value in player_details. " +
+						"A player without a ranking has no trade_value. Large for a whole league",
+				},
+				paramSuperflex: map[string]any{
+					schemaType:        schemaTypeBoolean,
+					schemaDescription: descLeagueSuperflex + ". Only used with include_players",
+				},
 			},
 			schemaRequired: []string{paramLeagueID},
 		},
 		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			return s.query.GetLeagueRosters(ctx, getStr(args, paramLeagueID))
+			leagueID := getStr(args, paramLeagueID)
+			if getBool(args, paramIncludePlayers) {
+				return s.query.GetLeagueRostersWithPlayers(ctx, leagueID, optionalSuperflex(args))
+			}
+			return s.query.GetLeagueRosters(ctx, leagueID)
 		},
 	})
 	s.registerTool(Tool{

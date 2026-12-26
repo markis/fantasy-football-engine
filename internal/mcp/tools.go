@@ -36,6 +36,8 @@ const (
 	paramDays         = "days"
 	paramRelevantOnly = "relevant_only"
 
+	paramIncludePlayers = "include_players"
+
 	// Sleeper GraphQL tool arguments.
 	paramSport      = "sport"
 	paramSeason     = "season"

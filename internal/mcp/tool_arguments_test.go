@@ -82,6 +82,10 @@ func TestDatabaseToolArguments(t *testing.T) {
 				tool: "evaluate_roster", args: `{"league_id":"1","user_id":"u1","superflex":true}`,
 				want: []string{"'{11}'", superflexColumn},
 			},
+			{
+				tool: "get_league_rosters", args: `{"league_id":"1","include_players":true,"superflex":true}`,
+				want: []string{"'{11,22}'", superflexColumn},
+			},
 			{tool: "evaluate_roster", args: `{"league_id":"1"}`, want: []string{"'{22}'"}, unwanted: []string{superflexColumn}},
 			// League lg-fc has its own FantasyCalc market.
 			{
@@ -241,5 +245,66 @@ func TestGetPlayersResolvesTheWholeListInOneStatement(t *testing.T) {
 	}
 	if len(players) != 3 {
 		t.Errorf("got %d profiles, want one per requested ID", len(players))
+	}
+}
+
+// One call resolves a whole league's rosters, instead of one get_players per team.
+func TestGetLeagueRostersIncludePlayersResolvesTheLeagueInOneQuery(t *testing.T) {
+	rosters := `[{"roster_id": 1, "owner_id": "u1", "players": ["4046", "8136"]},` +
+		`{"roster_id": 2, "owner_id": "u2", "players": ["9999"]}]`
+	backends := newToolBackends(t, rosters)
+
+	text, failed := callToolOverHTTP(t, backends.server, "get_league_rosters",
+		`{"league_id":"lg-fc","include_players":true}`)
+	if failed {
+		t.Fatalf("get_league_rosters failed: %s", text)
+	}
+
+	var got []map[string]any
+	if err := json.Unmarshal([]byte(text), &got); err != nil {
+		t.Fatalf("decode %s: %v", text, err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d rosters, want 2", len(got))
+	}
+	for i, want := range []int{2, 1} {
+		details, _ := got[i]["player_details"].([]any)
+		if len(details) != want {
+			t.Errorf("roster %d details = %v, want one per player", i+1, got[i]["player_details"])
+		}
+	}
+
+	statements := backends.take()
+	var valueQueries []string
+	for _, s := range statements {
+		if strings.Contains(s, "ANY(") {
+			valueQueries = append(valueQueries, s)
+		}
+	}
+	if len(valueQueries) != 1 {
+		t.Fatalf("issued %d value queries, want 1 for the whole league", len(valueQueries))
+	}
+	for _, id := range []string{"4046", "8136", "9999"} {
+		if !strings.Contains(valueQueries[0], id) {
+			t.Errorf("query %q left out %s", valueQueries[0], id)
+		}
+	}
+}
+
+// Without include_players the tool stays a plain Sleeper passthrough.
+func TestGetLeagueRostersKeepsRawSleeperPayloadByDefault(t *testing.T) {
+	backends := newToolBackends(t, `[{"roster_id": 1, "owner_id": "u1", "players": ["4046"]}]`)
+
+	text, failed := callToolOverHTTP(t, backends.server, "get_league_rosters", `{"league_id":"lg-fc"}`)
+	if failed {
+		t.Fatalf("get_league_rosters failed: %s", text)
+	}
+	if strings.Contains(text, "player_details") {
+		t.Errorf("response = %s, want no resolved players unless include_players is set", text)
+	}
+	for _, s := range backends.take() {
+		if strings.Contains(s, "FROM player p") {
+			t.Errorf("sent %q, want no player query by default", s)
+		}
 	}
 }

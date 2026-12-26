@@ -134,7 +134,7 @@ func (s *Server) registerPlayerTools() {
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			leagueID := getStr(args, paramLeagueID)
 			limit := getInt(args, "limit", 15)
-			superflex := optionalBool(args, paramSuperflex)
+			superflex := optionalSuperflex(args)
 			return s.query.GetFreeAgents(ctx, leagueID, positionArg(args), limit, superflex)
 		},
 	})
