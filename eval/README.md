@@ -308,7 +308,7 @@ must compute a value the tools never printed.
 
 3. **[`tests/edge_cases.yaml`](tests/edge_cases.yaml) (8 cases, `< 35000ms` budget):**
    - `"KTC rankings"` natural shorthand alias handling / recovery (`get_rankings`) *[smoke]*
-   - Draft pick (`"2027 1st"`) inside `evaluate_trade` (must never treat unvalued 1st-round pick as worth `0`)
+   - A draft pick without a price (`"2031 1st"`) inside `evaluate_trade` (must never count as worth `0`)
    - Pre-kickoff / unplayed weekly stats (`sleeper_weekly_stats` Week 18) & `TEAM_*` aggregate row exclusion
    - Completed Week 1 overall leaders excluding `TEAM_*` rows
    - Eliminated / non-existent user roster fallback (`evaluate_roster` error → `get_league_rosters` / `get_league_users`)

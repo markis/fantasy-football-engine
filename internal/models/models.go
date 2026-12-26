@@ -361,18 +361,6 @@ var MarketLabel = map[int]string{
 	3: "10t-SF-HalfPPR-none",
 }
 
-// PickValue constants — 1QB dynasty pick values.
-var (
-	Round1       = map[int]int{1: 9000, 2: 8200, 3: 7600, 4: 6800, 5: 6200, 6: 5600, 7: 5000, 8: 4500, 9: 4000, 10: 3600, 11: 3200, 12: 2900}
-	Round2       = map[int]int{1: 2600, 2: 2300, 3: 2100, 4: 1900, 5: 1700, 6: 1500, 7: 1400, 8: 1300, 9: 1200, 10: 1100, 11: 1000, 12: 950}
-	RoundDefault = map[int]int{1: 3400, 2: 2000, 3: 600, 4: 250}
-	Tranche      = map[string]map[int]int{
-		"early": {1: 8200, 2: 2300},
-		"mid":   {1: 6200, 2: 1700},
-		"late":  {1: 3400, 2: 1100},
-	}
-)
-
 // AgeBands are age-retention factors per position (from DYNASTY_PLAYBOOK.md).
 var AgeBands = map[string][]AgeBand{
 	"RB": {{25, 1.0}, {26, 0.85}, {27, 0.70}, {28, 0.50}, {29, 0.30}, {200, 0.15}},

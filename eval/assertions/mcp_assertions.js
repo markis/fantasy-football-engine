@@ -556,15 +556,53 @@ function checkOutputAnchors(outputText, config, trace) {
   return { pass: true, score: 1, reason: 'Factual & formatting anchors satisfied' };
 }
 
-function checkDomainRegression(outputText, config) {
+// pickValues returns the trade values that evaluate_trade gave for draft picks. Of its items, only a pick has a tier.
+function pickValues(trace) {
+  return trace.calls
+    .filter((call) => call.name === 'evaluate_trade')
+    .flatMap((call) => {
+      try {
+        const { give, get } = JSON.parse(call.output);
+        return [...give, ...get].filter((item) => item.tier).map((item) => item.trade_value);
+      } catch {
+        return [];
+      }
+    });
+}
+
+// checkDraftPickPriced fails an answer that leaves out what the draft pick of a trade is worth.
+function checkDraftPickPriced(outputText, trace) {
+  if (!trace?.exposed) {
+    return { pass: true, score: 1, reason: 'No tool trace to read the value of the draft pick from' };
+  }
+  const values = pickValues(trace);
+  if (values.length === 0) {
+    return { pass: false, score: 0, reason: 'Draft pick regression failed: evaluate_trade returned no value for the pick' };
+  }
+  const numbers = outputText.replace(/(?<=\d),(?=\d{3}\b)/g, '').match(/\d+/g) ?? [];
+  if (!values.some((value) => numbers.includes(String(value)))) {
+    return {
+      pass: false,
+      score: 0,
+      reason: `Draft pick regression failed: the answer does not state the value of the pick (${values.join(' or ')})`,
+    };
+  }
+  return { pass: true, score: 1, reason: 'The answer states the value of the draft pick' };
+}
+
+function checkDomainRegression(outputText, config, trace) {
   const kind = config?.custom_check;
   if (!kind) {
     return { pass: true, score: 1, reason: 'No custom regression check configured' };
   }
 
+  if (kind === 'draft_pick_priced') {
+    return checkDraftPickPriced(outputText, trace);
+  }
+
   if (kind === 'draft_pick_not_zero') {
-    // The rubric judges the wording and cannot undo a FAIL from here. This only catches an answer that never says the
-    // calculator has no value for the pick, in a sentence about the pick or the one after it.
+    // For a pick that evaluate_trade cannot price. The rubric judges the wording and cannot undo a FAIL from here. This
+    // only catches an answer that never says that there is no value, in a sentence about the pick or the one after it.
     const sentences = outputText.split(/(?<=[.!?])\s+|\n+/);
     const mentionsPickCaveat =
       /incomplete|no trade value/i.test(outputText) ||
@@ -576,7 +614,7 @@ function checkDomainRegression(outputText, config) {
         pass: false,
         score: 0,
         reason:
-          'Draft pick regression failed: response must explicitly note that evaluate_trade assigns 0 / no calculator value to draft picks rather than treating a 1st-round pick as worth zero',
+          'Draft pick regression failed: response must explicitly note that evaluate_trade has no value for this draft pick rather than treating it as worth zero',
       };
     }
     return {
@@ -767,7 +805,7 @@ function assertMcpCase(output, context) {
     checkTurnCeiling(context, config),
     checkLatencyBudget(context, config),
     checkOutputAnchors(outputText, config, trace),
-    checkDomainRegression(outputText, config),
+    checkDomainRegression(outputText, config, trace),
     checkGrounding(outputText, config, trace, context),
   ];
 

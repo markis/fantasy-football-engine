@@ -100,7 +100,7 @@ leaguemates play in.
 
 - `evaluate_roster` — structured roster data with trade values
 - `evaluate_league` — every team (or the named managers or one `roster_id`) priced in one call; full rosters by default, `include_players=false` for a top-players summary
-- `evaluate_trade` — trade proposal data (both sides' values, delta)
+- `evaluate_trade` — trade proposal data (both sides' values, delta); players and draft picks, such as `2027 1st` or `2027 early 1st`
 - `get_study_material` — digest for agent self-study
 
 ### Sleeper GraphQL
@@ -159,6 +159,11 @@ A market has one format. Without a market, the tools use superflex values in lea
 that can start two quarterbacks. They take that from `numQbs` in `sleeper.leagues`,
 or else from the lineup that Sleeper has for the league, and a `superflex` argument
 overrides it.
+
+The sources also price the draft picks of the next three rookie drafts. Without a
+tier (`early`, `mid` or `late`), `evaluate_trade` prices a pick as a mid one and marks
+it with `tier_assumed`. Where the source has one price for the whole round, the tier in
+the result is `any`. A trade with an item that has no price has no `value_delta`.
 
 Changing `userId` later does not clear the old owner's marks in the database.
 Restart the daemon with the new id, then correct them, here for the id `42`:
