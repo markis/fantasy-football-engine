@@ -227,11 +227,11 @@ func (s *Service) fetchManagerLeagues(ctx context.Context, uid string) ([]map[st
 			colStatus:         util.StrOrEmpty(status),
 			"has_superflex":   boolPtrVal(hasSF),
 			"is_best_ball":    boolPtrVal(isBB),
-			"team_name":       util.StrOrEmpty(teamName),
+			colTeamName:       util.StrOrEmpty(teamName),
 			"wins":            intPtrVal(wins),
 			"losses":          intPtrVal(losses),
 			"ties":            intPtrVal(ties),
-			"roster_id":       intPtrVal(rosterID),
+			colRosterID:       intPtrVal(rosterID),
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -275,7 +275,7 @@ func (s *Service) fetchMostHeldPlayers(ctx context.Context, uid string) ([]map[s
 			colName:              util.StrOrEmpty(fName),
 			colPosition:          util.StrOrEmpty(pos),
 			colTeam:              util.StrOrEmpty(team),
-			"injury_status":      util.StrOrEmpty(inj),
+			colInjuryStatus:      util.StrOrEmpty(inj),
 			"leagues_owned":      leaguesOwned,
 			"in_my_leagues":      inMy,
 			"starting_somewhere": starting,
@@ -728,7 +728,7 @@ func draftPickSummaries(picks []sleeper.TradeDraftPick) []map[string]any {
 		out = append(out, map[string]any{
 			"season":            string(pick.Season),
 			"round":             int(pick.Round),
-			"roster_id":         int(pick.RosterID),
+			colRosterID:         int(pick.RosterID),
 			"previous_owner_id": int(pick.PreviousOwnerID),
 			"owner_id":          int(pick.OwnerID),
 		})
@@ -764,8 +764,14 @@ func (s *Service) GetLeagueUsers(ctx context.Context, leagueID string) ([]sleepe
 	return s.sleeper.GetLeagueUsers(ctx, leagueID)
 }
 
+// GetLeagueMatchups returns the matchups of a league in a week. The points of each
+// player are left out: GetLineup returns them with the names.
 func (s *Service) GetLeagueMatchups(ctx context.Context, leagueID string, week int) ([]sleeper.Matchup, error) {
-	return s.sleeper.GetLeagueMatchups(ctx, leagueID, week)
+	matchups, err := s.sleeper.GetLeagueMatchups(ctx, leagueID, week)
+	for i := range matchups {
+		matchups[i].PlayersPoints = nil
+	}
+	return matchups, err
 }
 
 func (s *Service) GetLeagueTransactions(ctx context.Context, leagueID string, week int) ([]sleeper.Transaction, error) {

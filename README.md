@@ -98,6 +98,7 @@ leaguemates play in.
 
 ### Team & assessment
 
+- `get_lineup` — a team's week in one call: starters, bench, taxi and reserve with injury status and points, the record, and the opponent
 - `evaluate_roster` — structured roster data with trade values
 - `evaluate_league` — every team (or the named managers or one `roster_id`) priced in one call; full rosters by default, `include_players=false` for a top-players summary
 - `evaluate_trade` — trade proposal data (both sides' values, delta); players and draft picks, such as `2027 1st` or `2027 early 1st`

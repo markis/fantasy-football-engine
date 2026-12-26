@@ -359,8 +359,8 @@ func statView(row *sleeper.PlayerStat) map[string]any {
 	if pos := mapString(row.Player, "position"); pos != "" {
 		item[colPosition] = pos
 	}
-	if status := mapString(row.Player, "injury_status"); status != "" {
-		item["injury_status"] = status
+	if status := mapString(row.Player, colInjuryStatus); status != "" {
+		item[colInjuryStatus] = status
 	}
 	putIfSet(item, colTeam, row.Team)
 	putIfSet(item, "opponent", row.Opponent)

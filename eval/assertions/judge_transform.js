@@ -31,9 +31,12 @@ const KEY_FIELDS = [
   'player_name',
   'name',
   'username',
+  'display_name',
+  'team_name',
   'owner_id',
   'position',
   'team',
+  'slot',
   'injury_status',
   'status',
   'title',
@@ -95,9 +98,10 @@ const NESTED_RECORD_FIELDS = [
   'give',
   'get',
 ];
-// Nested objects whose numbers carry grounded facts: a roster's settings hold
-// its wins/losses and waiver position.
-const NESTED_OBJECT_FIELDS = ['settings', 'standings'];
+// Nested objects that carry grounded facts: a roster's settings hold its
+// wins/losses and waiver position, a lineup names the opponent and a manager has
+// the standings over all leagues.
+const NESTED_OBJECT_FIELDS = ['settings', 'opponent', 'standings'];
 // The slots of a fantasy roster, in the order in which their names make way when
 // an output is over its budget.
 const SLOT_FIELDS = ['bench', 'starters', 'taxi', 'reserve'];
@@ -229,18 +233,25 @@ function pickStatNumbers(stats, limit) {
   return picked;
 }
 
-// Compacts an output that is a list, bare or in a page envelope, or one record. The
-// rows of a page are its answer, so none is left out like those of a nested list.
+// Compacts an output that is a list, bare or as the rows of a record, or one record.
+// The rows are the answer, so none is left out like those of a nested list.
 function compactOutput(parsed, namedSlots) {
   const compactRows = (rows) => rows.map((item) => pickKeyFields(item, namedSlots));
   if (Array.isArray(parsed)) {
     return compactRows(parsed);
   }
   const picked = pickKeyFields(parsed, namedSlots);
-  if (Array.isArray(parsed?.items)) {
-    picked.items = compactRows(parsed.items);
+  const field = rowsField(parsed);
+  if (field) {
+    picked[field] = compactRows(parsed[field]);
   }
   return picked;
+}
+
+// Names the field with the rows of an output that is a list with a header: the
+// items of a page, or the players of a lineup.
+function rowsField(parsed) {
+  return ['items', 'players'].find((field) => Array.isArray(parsed?.[field]));
 }
 
 // Compacts a JSON output to its key fields. Truncation cuts off the last records,
@@ -268,11 +279,11 @@ function compactJsonOutput(text, maxChars) {
 }
 
 // Drops the indentation of a JSON output, which costs budget and tells the judge
-// nothing, and reports whether the output is a list, bare or in a page envelope.
+// nothing, and reports whether the output is a list, bare or with a header.
 function minifyJson(text) {
   try {
     const parsed = JSON.parse(text);
-    return { text: JSON.stringify(parsed), isList: Array.isArray(parsed) || Array.isArray(parsed?.items) };
+    return { text: JSON.stringify(parsed), isList: Array.isArray(parsed) || rowsField(parsed) !== undefined };
   } catch {
     return { text, isList: false };
   }

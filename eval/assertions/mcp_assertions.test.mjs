@@ -726,6 +726,39 @@ test('formatOutputForJudge keeps every row of a compacted page, and where its va
   }
 });
 
+test('formatOutputForJudge shows every player of a lineup in their slot, and the opponent', () => {
+  const slots = [...Array(10).fill('starter'), ...Array(14).fill('bench'), ...Array(4).fill('taxi'), ...Array(3).fill('reserve')];
+  const lineup = {
+    league_id: '1',
+    week: 16,
+    user_id: '7',
+    display_name: 'me',
+    roster_id: 3,
+    record: '11-4',
+    points: 45,
+    opponent: { user_id: '8', display_name: 'bob', team_name: "Bob's Burgers", roster_id: 2, record: '8-7', points: 40.5 },
+    players: slots.map((slot, i) => ({
+      player_id: String(4000 + i),
+      full_name: `Christopher Longlastname${i}x`,
+      position: 'WR',
+      team: 'SEA',
+      slot,
+      injury_status: 'Questionable',
+      points: i + 0.25,
+    })),
+  };
+  const call = (week) => ({ name: 'get_lineup', input: { league_id: '1', week }, output: JSON.stringify(lineup, null, 2), is_error: false });
+  for (const toolCalls of [[call(16)], [call(14), call(15), call(16)]]) {
+    const formatted = formatOutputForJudge('Answer.', { metadata: { toolCalls } });
+    const rows = (formatted.match(/\{[^{}]*\}/g) ?? []).map((row) => JSON.parse(row));
+    const count = (fields) => rows.filter((row) => Object.entries(fields).every(([key, value]) => row[key] === value)).length;
+    lineup.players.forEach(({ full_name, slot, injury_status, points }) => {
+      assert.equal(count({ full_name, slot, injury_status, points }), toolCalls.length, `${full_name} (${slot})`);
+    });
+    assert.equal(count({ display_name: 'bob', team_name: "Bob's Burgers", record: '8-7', points: 40.5 }), toolCalls.length);
+  }
+});
+
 test('formatOutputForJudge keeps both sides of a trade when the calculator is asked again', () => {
   const call = (pick) => ({
     name: 'evaluate_trade',

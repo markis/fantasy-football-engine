@@ -31,6 +31,10 @@ const (
 	colTeam           = "team"
 	colLeagueID       = "league_id"
 	colUserID         = "user_id"
+	colRosterID       = "roster_id"
+	colTeamName       = "team_name"
+	colInjuryStatus   = "injury_status"
+	colPoints         = "points"
 	colLeagues        = "leagues"
 	colPlayer         = "player"
 	colTitle          = "title"
@@ -497,7 +501,7 @@ func (s *Service) SearchPlayers(ctx context.Context, query string, position *str
 			item["age"] = *age
 		}
 		if injStatus != nil {
-			item["injury_status"] = *injStatus
+			item[colInjuryStatus] = *injStatus
 		}
 		result = append(result, item)
 	}
@@ -548,7 +552,24 @@ func (s *Service) GetPlayers(ctx context.Context, playerIDs []string) ([]map[str
 	if len(playerIDs) > maxPlayerIDs {
 		return nil, fmt.Errorf("%w: %d requested, at most %d", errTooManyPlayerIDs, len(playerIDs), maxPlayerIDs)
 	}
+	found, err := s.playerProfiles(ctx, playerIDs)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]map[string]any, 0, len(playerIDs))
+	for _, id := range playerIDs {
+		if item, ok := found[id]; ok {
+			result = append(result, item)
+			continue
+		}
+		result = append(result, map[string]any{colPlayerID: id, statusFound: false})
+	}
+	return result, nil
+}
 
+// playerProfiles returns the profile of each player that the player table knows,
+// by Sleeper id.
+func (s *Service) playerProfiles(ctx context.Context, playerIDs []string) (map[string]map[string]any, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT p.sleeper_player_id, `+playerNameExpr+`, p.position,
 		       COALESCE(NULLIF(p.team_abbr, ''), p.team, '') AS team,
@@ -579,16 +600,7 @@ func (s *Service) GetPlayers(ctx context.Context, playerIDs []string) ([]map[str
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read players: %w", err)
 	}
-
-	result := make([]map[string]any, 0, len(playerIDs))
-	for _, id := range playerIDs {
-		if item, ok := found[id]; ok {
-			result = append(result, item)
-			continue
-		}
-		result = append(result, map[string]any{colPlayerID: id, statusFound: false})
-	}
-	return result, nil
+	return found, nil
 }
 
 func buildPlayerProfile(
@@ -615,7 +627,7 @@ func buildPlayerProfile(
 		item["years_exp"] = *yearsExp
 	}
 	if injStatus != nil {
-		item["injury_status"] = *injStatus
+		item[colInjuryStatus] = *injStatus
 	}
 	if injBodyPart != nil {
 		item["injury_body_part"] = *injBodyPart
@@ -1144,7 +1156,7 @@ func (s *Service) EvaluateLeague(
 			return nil, evalErr
 		}
 		for i := range items {
-			items[i]["roster_id"] = rosters[i].RosterID
+			items[i][colRosterID] = rosters[i].RosterID
 		}
 		return summarize(items), nil
 	}
@@ -1188,7 +1200,7 @@ func (s *Service) evaluateLeagueForUsers(
 			result = append(result, map[string]any{colUserID: userIDs[i], statusFound: false})
 			continue
 		}
-		items[next]["roster_id"] = r.RosterID
+		items[next][colRosterID] = r.RosterID
 		items[next][colUserID] = userIDs[i]
 		result = append(result, items[next])
 		next++

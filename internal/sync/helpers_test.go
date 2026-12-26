@@ -16,24 +16,6 @@ func jsonUnmarshal(data string, v any) error { return json.Unmarshal([]byte(data
 
 // --- leaguemates helpers ---
 
-func TestRosterSlot(t *testing.T) {
-	starters := []string{"1"}
-	taxi := []string{"2"}
-	reserve := []string{"3"}
-	if got := rosterSlot("1", starters, taxi, reserve); got != "starter" {
-		t.Fatalf("starter: %q", got)
-	}
-	if got := rosterSlot("2", starters, taxi, reserve); got != "taxi" {
-		t.Fatalf("taxi: %q", got)
-	}
-	if got := rosterSlot("3", starters, taxi, reserve); got != "reserve" {
-		t.Fatalf("reserve: %q", got)
-	}
-	if got := rosterSlot("9", starters, taxi, reserve); got != "bench" {
-		t.Fatalf("bench: %q", got)
-	}
-}
-
 func TestNilIfEmpty(t *testing.T) {
 	if got := nilIfEmpty(""); got != nil {
 		t.Fatalf("empty: %v", got)

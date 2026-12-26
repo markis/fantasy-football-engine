@@ -393,9 +393,6 @@ func buildLeagueSnapshot(
 }
 
 func appendRosterPlayers(dst []rosterPlayerRow, leagueID string, rosterID int, roster *sleeper.Roster) []rosterPlayerRow {
-	starters := []string(roster.Starters)
-	taxi := []string(roster.Taxi)
-	reserve := []string(roster.Reserve)
 	seen := make(map[string]bool, len(roster.Players))
 	for _, pid := range roster.Players {
 		if pid == "" || pid == nilStr || seen[pid] {
@@ -406,7 +403,7 @@ func appendRosterPlayers(dst []rosterPlayerRow, leagueID string, rosterID int, r
 			leagueID:        leagueID,
 			rosterID:        rosterID,
 			sleeperPlayerID: pid,
-			slot:            rosterSlot(pid, starters, taxi, reserve),
+			slot:            roster.Slot(pid),
 		})
 	}
 	return dst
@@ -520,20 +517,6 @@ func mapString(m map[string]any, key string) string {
 // back its whole league on every run.
 func stripNUL(s string) string {
 	return strings.ReplaceAll(s, "\x00", "")
-}
-
-// rosterSlot classifies a player id into starter/taxi/reserve/bench.
-func rosterSlot(pid string, starters, taxi, reserve []string) string {
-	switch {
-	case contains(starters, pid):
-		return "starter"
-	case contains(taxi, pid):
-		return "taxi"
-	case contains(reserve, pid):
-		return "reserve"
-	default:
-		return "bench"
-	}
 }
 
 // replaceLeagueSnapshot atomically replaces league_manager and

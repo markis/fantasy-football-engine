@@ -16,7 +16,8 @@ const matchupDocsSample = `[
     "players": ["1352", "1387", "2118", "2133", "2182", "223", "2319", "2449", "3208", "4035", "421", "4881", "4892", "788", "CLE"],
     "matchup_id": 2,
     "points": 20.0,
-    "custom_points": null
+    "custom_points": null,
+    "players_points": {"421": 10.04, "4035": 9.96, "1352": 0}
   },
   {
     "starters": [],
@@ -48,6 +49,9 @@ func TestParseMatchupsDocsSample(t *testing.T) {
 	}
 	eqLen(t, "Starters", m0.Starters, 9)
 	eqLen(t, "Players", m0.Players, 15)
+	if m0.PlayersPoints["4035"] != 9.96 || len(m0.PlayersPoints) != 3 {
+		t.Errorf("PlayersPoints: got %v", m0.PlayersPoints)
+	}
 
 	// Second: null matchup_id/points -> nil pointers.
 	m1 := ms[1]
