@@ -114,6 +114,8 @@ func (d *daemonDB) reply(sql string) daemonReply {
 		return daemonReply{types: []uint32{pgtype.Int8OID}, rows: [][]string{{"8"}}}
 	case strings.Contains(sql, "SELECT count(*)"):
 		return daemonReply{types: []uint32{pgtype.Int8OID}, rows: [][]string{{"0"}}}
+	case strings.Contains(sql, "SELECT max("):
+		return daemonReply{types: []uint32{pgtype.DateOID}, rows: [][]string{{"NULL"}}}
 	default:
 		return daemonReply{}
 	}

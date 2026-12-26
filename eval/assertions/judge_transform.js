@@ -41,6 +41,9 @@ const KEY_FIELDS = [
   'published',
   'trade_value',
   'value',
+  'source',
+  'format',
+  'as_of',
   'excerpt',
   'record',
   'wins',
@@ -220,6 +223,20 @@ function pickStatNumbers(stats, limit) {
   return picked;
 }
 
+// Compacts an output that is a list, bare or in a page envelope, or one record. The
+// rows of a page are its answer, so none is left out like those of a nested list.
+function compactOutput(parsed, namedSlots) {
+  const compactRows = (rows) => rows.map((item) => pickKeyFields(item, namedSlots));
+  if (Array.isArray(parsed)) {
+    return compactRows(parsed);
+  }
+  const picked = pickKeyFields(parsed, namedSlots);
+  if (Array.isArray(parsed?.items)) {
+    picked.items = compactRows(parsed.items);
+  }
+  return picked;
+}
+
 // Compacts a JSON output to its key fields. Truncation cuts off the last records,
 // so while the output is over maxChars the names of one more roster slot go first.
 function compactJsonOutput(text, maxChars) {
@@ -236,10 +253,7 @@ function compactJsonOutput(text, maxChars) {
   }
   let compacted;
   for (let left = 0; left <= SLOT_FIELDS.length; left += 1) {
-    const namedSlots = SLOT_FIELDS.slice(left);
-    compacted = JSON.stringify(
-      Array.isArray(parsed) ? parsed.map((item) => pickKeyFields(item, namedSlots)) : pickKeyFields(parsed, namedSlots),
-    );
+    compacted = JSON.stringify(compactOutput(parsed, SLOT_FIELDS.slice(left)));
     if (compacted.length <= maxChars) {
       break;
     }

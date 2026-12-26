@@ -650,7 +650,7 @@ func (s *LeaguemateSyncer) upsertLeague(ctx context.Context, lg *sleeper.League,
 			is_owner_league = league.is_owner_league OR EXCLUDED.is_owner_league,
 			last_synced_at = now()
 	`, leagueID, name, lg.Season.Ptr(), "nfl", lg.Status.Ptr(), int(lg.TotalRosters),
-		hasSuperflex(lg), isBestBall(lg), leagueType,
+		lg.StartsTwoQuarterbacks(), isBestBall(lg), leagueType,
 		rosterPositions, settings, lg.PreviousLeagueID.Ptr(),
 		isOwner, nilIfEmpty(discoveredVia)); err != nil {
 		return fmt.Errorf("upsert league %s: %w", leagueID, err)
@@ -682,15 +682,6 @@ func (s *LeaguemateSyncer) upsertSleeperUser(ctx context.Context, userID string,
 	if err != nil {
 		slog.Warn("upsert sleeper_user", "id", userID, "err", err)
 	}
-}
-
-func hasSuperflex(lg *sleeper.League) bool {
-	for _, v := range lg.RosterPositions {
-		if strings.EqualFold(v, "SUPER_FLEX") {
-			return true
-		}
-	}
-	return false
 }
 
 func isBestBall(lg *sleeper.League) bool {

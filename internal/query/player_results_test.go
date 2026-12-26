@@ -120,6 +120,7 @@ func TestGetFreeAgentsResults(t *testing.T) {
 			{"player_id": "18", "full_name": "", "position": "", "team": ""},
 		},
 		"total": 2, "offset": 0, "limit": 4, "has_more": false, "sort": "sf_trade_value desc",
+		"source": "Dynasty Daddy", "format": "superflex",
 	})
 	db.assertLastStatement(t, []string{`NOT (p.sleeper_player_id = ANY( '{1,2,3,4}' ))`, "r.sf_trade_value", "LIMIT '4'"}, nil)
 }
@@ -150,6 +151,7 @@ func TestEvaluateRosterResults(t *testing.T) {
 	}
 	assertSameJSON(t, "EvaluateRoster", got, map[string]any{
 		"league_id": "lg", "user_id": "me", "total_value": 9000, "player_count": 3,
+		"source": "Dynasty Daddy", "format": "1QB",
 		"roster": []map[string]any{
 			{"player_id": "1", "full_name": "Josh Allen", "position": "QB", "team": "BUF", "age": 30, "trade_value": 9000},
 			{"player_id": "2", "found": false},
@@ -164,9 +166,10 @@ func TestEvaluateRosterResults(t *testing.T) {
 	}
 	assertSameJSON(t, "EvaluateRoster of an empty roster", got, map[string]any{
 		"league_id": "lg", "user_id": "empty", "total_value": 0, "player_count": 0, "roster": []any{},
+		"source": "Dynasty Daddy", "format": "1QB",
 	})
-	if n := len(db.statements); n != 1 {
-		t.Errorf("an empty roster needs no lookup, got %d statements", n)
+	if last := db.last(t); !asksValuesDate(last) {
+		t.Errorf("an empty roster needs no lookup, got %s", last)
 	}
 
 	if got, err := db.svc.EvaluateRoster(t.Context(), "lg", "stranger", new(false)); !errors.Is(err, errRosterNotFound) {
@@ -254,6 +257,7 @@ func TestEvaluateTradeItemsAndTotals(t *testing.T) {
 			{"name": "nobody", "found": false},
 		},
 		"give_total": 9000, "get_total": 0, "value_delta": 9000, "league_id": "lg",
+		"source": "Dynasty Daddy", "format": "1QB",
 		"recommendation": "incomplete: an item has no trade value",
 	})
 	// Either gap alone makes the verdict incomplete.

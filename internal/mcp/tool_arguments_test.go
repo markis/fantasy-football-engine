@@ -392,7 +392,6 @@ func TestListToolsKeepBareArraysUnlessEnvelope(t *testing.T) {
 	for _, tc := range []struct{ tool, plain, envelope string }{
 		{"get_rankings", `{}`, `{"envelope":true}`},
 		{"get_trending_players", `{}`, `{"envelope":true}`},
-		{"get_free_agents", `{"league_id":"lg-fc"}`, `{"league_id":"lg-fc","envelope":true}`},
 	} {
 		t.Run(tc.tool, func(t *testing.T) {
 			text, failed := callToolOverHTTP(t, backends.server, tc.tool, tc.plain)
@@ -419,6 +418,25 @@ func TestListToolsKeepBareArraysUnlessEnvelope(t *testing.T) {
 				t.Errorf("%s envelope has no total: %s", tc.tool, text)
 			}
 		})
+	}
+}
+
+// A bare list could not say which source its values come from, so the free agents
+// always come in the envelope. It once was opt-in, and asking for it still works.
+func TestFreeAgentsNameTheirValueSource(t *testing.T) {
+	backends := newToolBackends(t, `[{"roster_id":1,"owner_id":"u1","players":["4046"]}]`)
+	for _, tc := range []struct{ args, want string }{
+		{`{"league_id":"lg-fc"}`, `"source": "FantasyCalc"`},
+		{`{"league_id":"lg-fc"}`, `"format": "superflex"`},
+		{`{"league_id":"lg-fc","superflex":false}`, `"format": "superflex"`}, // the market decides
+		{`{"league_id":"1"}`, `"source": "Dynasty Daddy"`},
+		{`{"league_id":"1"}`, `"format": "1QB"`},
+		{`{"league_id":"1","envelope":true}`, `"source": "Dynasty Daddy"`},
+	} {
+		text, failed := callToolOverHTTP(t, backends.server, "get_free_agents", tc.args)
+		if failed || !strings.HasPrefix(text, "{") || !strings.Contains(text, `"items": []`) || !strings.Contains(text, tc.want) {
+			t.Errorf("get_free_agents %s: no %s next to the items: %s", tc.args, tc.want, text)
+		}
 	}
 }
 

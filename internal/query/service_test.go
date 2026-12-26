@@ -58,41 +58,44 @@ func TestBuildSearchPlayersQuery(t *testing.T) {
 func TestBuildFreeAgentsQueryFiltersOwnedPlayers(t *testing.T) {
 	owned := []string{"1001", "1002", "1003"}
 	pos := "RB"
-	sql, params := buildFreeAgentsQuery(owned, &pos, 15, 0, false)
+	sql, params := buildFreeAgentsQuery(valueSource{name: srcFantasyCalc, market: 2, superflex: true}, owned, &pos, 15, 0)
 
 	if !strings.Contains(sql, "COALESCE(NULLIF(p.team_abbr, ''), p.team, '')") {
 		t.Errorf("SQL must coalesce team_abbr and team:\n%s", sql)
 	}
-	if !strings.Contains(sql, "AND p.position = $1") {
+	if !strings.Contains(sql, "WHERE r.source = $1 AND r.market = $2") {
+		t.Errorf("SQL missing the value source:\n%s", sql)
+	}
+	if !strings.Contains(sql, "AND p.position = $3") {
 		t.Errorf("SQL missing position filter:\n%s", sql)
 	}
-	ownedIdx := strings.Index(sql, "AND NOT (p.sleeper_player_id = ANY($2))")
-	limitIdx := strings.Index(sql, "ORDER BY r.trade_value DESC NULLS LAST, p.sleeper_player_id LIMIT $3 OFFSET $4")
+	ownedIdx := strings.Index(sql, "AND NOT (p.sleeper_player_id = ANY($4))")
+	limitIdx := strings.Index(sql, "ORDER BY r.trade_value DESC NULLS LAST, p.sleeper_player_id LIMIT $5 OFFSET $6")
 	if ownedIdx < 0 || limitIdx < 0 || ownedIdx >= limitIdx {
 		t.Errorf("owned filter must appear before ORDER BY / LIMIT:\n%s", sql)
 	}
-	if len(params) != 4 {
-		t.Fatalf("len(params) = %d, want 4 (%#v)", len(params), params)
+	if len(params) != 6 {
+		t.Fatalf("len(params) = %d, want 6 (%#v)", len(params), params)
 	}
-	if params[0] != "RB" || params[2] != 15 || params[3] != 0 {
-		t.Errorf("params = %#v, want RB, the limit 15 and the offset 0", params)
+	if !slices.Equal(params[:3], []any{srcFantasyCalc, 2, "RB"}) || params[4] != 15 || params[5] != 0 {
+		t.Errorf("params = %#v, want FantasyCalc market 2, RB, the limit 15 and the offset 0", params)
 	}
-	gotOwned, ok := params[1].([]string)
+	gotOwned, ok := params[3].([]string)
 	if !ok || !slices.Equal(gotOwned, owned) {
-		t.Errorf("owned param = %#v, want %#v", params[1], owned)
+		t.Errorf("owned param = %#v, want %#v", params[3], owned)
 	}
 }
 
 func TestBuildFreeAgentsQueryEmptyOwnedAndSuperflex(t *testing.T) {
-	sql, params := buildFreeAgentsQuery(nil, nil, 0, 0, true)
+	sql, params := buildFreeAgentsQuery(valueSource{name: srcDynastyDaddy, market: 14, superflex: true}, nil, nil, 0, 0)
 	if strings.Contains(sql, "ANY(") {
 		t.Errorf("empty owned list should not add ANY filter:\n%s", sql)
 	}
-	if !strings.Contains(sql, "ORDER BY r.sf_trade_value DESC NULLS LAST, p.sleeper_player_id LIMIT $1 OFFSET $2") {
-		t.Errorf("superflex query must order by sf_trade_value and bind LIMIT $1:\n%s", sql)
+	if !strings.Contains(sql, "ORDER BY r.sf_trade_value DESC NULLS LAST, p.sleeper_player_id LIMIT $3 OFFSET $4") {
+		t.Errorf("superflex query must order by sf_trade_value and bind LIMIT $3:\n%s", sql)
 	}
-	if len(params) != 2 || params[0] != 15 || params[1] != 0 {
-		t.Errorf("params = %#v, want [15 0]", params)
+	if !slices.Equal(params, []any{srcDynastyDaddy, 14, 15, 0}) {
+		t.Errorf("params = %#v, want the source and [15 0]", params)
 	}
 }
 

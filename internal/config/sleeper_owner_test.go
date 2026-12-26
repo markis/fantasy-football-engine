@@ -110,7 +110,7 @@ func TestSleeperOwner_RejectsUnusableLeagues(t *testing.T) {
 		"same id twice":  "{id: \"7\", market: 1}\n    - {id: 7, market: 2}",
 		"unknown market": "{id: \"7\", market: 14}",
 		"unknown type":   "{id: \"7\", type: Redraft}",
-		// get_free_agents goes by numQbs, the other tools by the market.
+		// The market decides the format of the values, whatever numQbs says.
 		"1QB in superflex market": "{id: \"7\", numQbs: 1, market: 2}",
 		"superflex in 1QB market": "{id: \"7\", numQbs: 2, market: 1}",
 	} {

@@ -32,7 +32,7 @@ func TestSetDefaultUserID(t *testing.T) {
 	}))
 	defer sleeperAPI.Close()
 
-	s := New(":0", query.New(nil, nil, sleeper.New(sleeperAPI.URL)))
+	s := New(":0", query.New(newRowlessPool(t, func(string) {}), nil, sleeper.New(sleeperAPI.URL)))
 	if got := evaluateRosterDefaultUser(t, s); got != nil {
 		t.Fatalf("default user_id = %v, want nil before SetDefaultUserID", got)
 	}

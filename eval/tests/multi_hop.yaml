@@ -87,8 +87,8 @@
           - evaluate_trade
           - player_trade_value
         expected_args:
-          # An omitted superflex also counts when league_id is a league the run
-          # showed to be Superflex: the engine then uses that league's format.
+          # An omitted superflex also counts when the result says format=superflex:
+          # the engine then uses the format of the league in league_id.
           evaluate_trade:
             superflex: true
           player_trade_value:

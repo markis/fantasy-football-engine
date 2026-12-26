@@ -201,50 +201,36 @@ test('expected_args needs a matching call that got an answer', () => {
   assert.equal(run(ktc, call('get_rankings', { market: null, superflex: true })).pass, false);
 });
 
-test('expected_args takes an omitted superflex from the league that evaluate_trade is given', () => {
-  const run = (tool, expected, input, ...outputs) =>
+test('expected_args takes an omitted superflex from the format that the result names', () => {
+  const run = (tool, expected, input, result) =>
     assertMcpCase('Josh Allen for Drake Maye and a 2027 1st.', {
       config: { expected_args: { [tool]: { superflex: expected } } },
       providerResponse: {
-        metadata: {
-          toolCalls: [
-            ...outputs.map((output) => ({ name: 'lookup', input: {}, output: JSON.stringify(output), is_error: false })),
-            { name: tool, input, output: '[]', is_error: false },
-          ],
-        },
+        metadata: { toolCalls: [{ name: tool, input, output: JSON.stringify(result), is_error: false }] },
       },
-    })[detail];
-  let detail = 'pass';
-  const trade = { give: ['Josh Allen'], get: ['Drake Maye', '2027 1st'] };
-  const leagues = [
-    { league_id: '1', roster_positions: ['QB', 'RB', 'FLEX'] },
-    { league_id: '2', roster_positions: ['QB', 'RB', 'SUPER_FLEX'] },
-    { league_id: '3', roster_positions: ['QB', 'QB', 'RB'] },
-  ];
-  for (const [league_id, superflex] of [['1', false], ['2', true], ['3', true]]) {
+    });
+  const trade = { give: ['Josh Allen'], get: ['Drake Maye', '2027 1st'], league_id: '1' };
+  for (const [format, superflex] of [['1QB', false], ['superflex', true]]) {
     for (const omitted of [{}, { superflex: null }]) {
-      const input = { ...trade, league_id, ...omitted };
-      assert.equal(run('evaluate_trade', superflex, input, leagues), true, `league ${league_id}`);
-      assert.equal(run('evaluate_trade', !superflex, input, leagues), false, `league ${league_id}`);
+      for (const [tool, result] of [['evaluate_trade', { format }], ['get_free_agents', { items: [], format }], ['evaluate_league', [{ format }]]]) {
+        assert.equal(run(tool, superflex, { ...trade, ...omitted }, result).pass, true, `${tool} ${format}`);
+        assert.equal(run(tool, !superflex, { ...trade, ...omitted }, result).pass, false, `${tool} ${format}`);
+      }
     }
   }
-  // get_league_info returns one league, manager_profile a list with a flag.
-  assert.equal(run('evaluate_trade', true, { ...trade, league_id: '2' }, leagues[1]), true);
-  assert.equal(run('evaluate_trade', true, { ...trade, league_id: '2' }, { leagues: [{ league_id: '2', has_superflex: true }] }), true);
-  // No output shows the league, so nothing says which values the call returned.
-  assert.equal(run('evaluate_trade', true, { ...trade, league_id: '4' }, leagues), false);
-  assert.equal(run('evaluate_trade', false, { ...trade, league_id: '4' }, leagues), false);
-  detail = 'reason';
-  assert.match(run('evaluate_trade', true, { ...trade, league_id: '4' }, leagues), /league 4: superflex=not shown/);
-  assert.match(run('evaluate_trade', true, { ...trade, league_id: '1' }, leagues), /league 1: superflex=false/);
-  detail = 'pass';
-  // Without a league the omission is the 1QB default. get_rankings takes no league.
-  assert.equal(run('evaluate_trade', true, trade), false);
-  assert.equal(run('evaluate_trade', false, trade), true);
-  assert.equal(run('get_rankings', true, { league_id: '2' }, leagues), false);
-  assert.equal(run('get_rankings', false, { league_id: '2' }, leagues), true);
+  // The reason names the format, which the arguments do not show.
+  assert.match(run('evaluate_trade', true, trade, { format: '1QB' }).reason, /format of the result: 1QB/);
+  // An engine that does not name the format leaves open which values it returned.
+  for (const expected of [true, false]) {
+    const unnamed = run('evaluate_trade', expected, trade, { give: [] });
+    assert.equal(unnamed.pass, false);
+    assert.match(unnamed.reason, /format of the result: not named/);
+  }
+  // get_rankings takes no league: without the argument its values are 1QB.
+  assert.equal(run('get_rankings', true, { league_id: '2' }, []).pass, false);
+  assert.equal(run('get_rankings', false, { league_id: '2' }, []).pass, true);
   // An explicit value is still checked.
-  assert.equal(run('evaluate_trade', true, { ...trade, league_id: '2', superflex: false }, leagues), false);
+  assert.equal(run('evaluate_trade', true, { ...trade, superflex: false }, { format: 'superflex' }).pass, false);
 });
 
 test('checkOutputAnchors blocks TEAM_* rows and bare player IDs but allows calendar years', () => {
@@ -686,6 +672,33 @@ test('formatOutputForJudge gives a page envelope the budget of a list', () => {
   });
   assert.match(formatted, /"transaction_id":"t9"/);
   assert.match(formatted, /"total":111/);
+});
+
+test('formatOutputForJudge keeps every row of a compacted page, and where its values come from', () => {
+  const items = Array.from({ length: 40 }, (_, i) => ({
+    player_id: String(4000 + i),
+    full_name: `Free Agent${i}x`,
+    position: 'WR',
+    team: 'SF',
+    trade_value: 1500 - i,
+  }));
+  const page = { items, total: 120, offset: 0, limit: 40, has_more: true, next_offset: 40, sort: 'trade_value desc' };
+  const call = (position) => ({
+    name: 'get_free_agents',
+    input: { league_id: '1', position },
+    output: JSON.stringify({ ...page, source: 'FantasyCalc', format: 'superflex', as_of: '2026-12-26' }),
+    is_error: false,
+  });
+  process.env.PF_JUDGE_MAX_TOTAL_CHARS = '40000';
+  try {
+    const formatted = formatOutputForJudge('Answer.', { metadata: { toolCalls: [call('QB'), call('WR'), call('TE')] } });
+    assert.match(formatted, /\[compacted\]/);
+    assert.equal(formatted.match(/Free Agent39x/g)?.length, 3, 'the last free agent of each call');
+    assert.match(formatted, /"source":"FantasyCalc","format":"superflex","as_of":"2026-12-26"/);
+    assert.match(formatted, /"total":120/);
+  } finally {
+    delete process.env.PF_JUDGE_MAX_TOTAL_CHARS;
+  }
 });
 
 test('formatOutputForJudge keeps the usernames of compacted owners', () => {

@@ -28,6 +28,15 @@ type fakeResult struct {
 	fails bool       // break off after the rows, as on a statement timeout
 }
 
+// noValuesDate is the day of the values of a source without any. An aggregate has
+// a row even when nothing matches.
+var noValuesDate = fakeResult{types: []uint32{pgtype.DateOID}, rows: [][]string{{"NULL"}}}
+
+// asksValuesDate reports whether a statement is valuesDateSQL.
+func asksValuesDate(sql string) bool {
+	return strings.Contains(sql, "SELECT max(COALESCE(data_date")
+}
+
 // newFakePool returns a pool on an in-process server that speaks the Postgres
 // protocol. It answers a statement with reply, which gets the SQL text with the
 // arguments already in it.
@@ -121,6 +130,9 @@ func newFakeService(t *testing.T, reply func(sql string) fakeResult) *Service {
 		if strings.Contains(sql, "SELECT count(*)") {
 			return fakeResult{types: []uint32{pgtype.Int8OID}, rows: [][]string{{"0"}}}
 		}
+		if asksValuesDate(sql) {
+			return noValuesDate
+		}
 		return reply(sql)
 	}),
 		embed.New(newStubServer(t, `{"data":[{"embedding":[0.1,0.2]}]}`), "test"),
@@ -178,14 +190,18 @@ func TestPageQueriesCapTheLimit(t *testing.T) {
 // A page without matches reports an empty items list, not null.
 func TestPageQueriesWithoutRowsReturnEmptyItems(t *testing.T) {
 	svc := newFakeService(t, func(string) fakeResult { return fakeResult{} })
-	for name, call := range pageQueries(t.Context(), svc, 5) {
+	calls := pageQueries(t.Context(), svc, 5)
+	for name, want := range map[string]string{
+		"GetRankings": `{"has_more":false,"items":[],"limit":5,"offset":0,"sort":"trade_value desc","total":0}`,
+		"GetFreeAgents": `{"format":"1QB","has_more":false,"items":[],"limit":5,"offset":0,"sort":"trade_value desc",` +
+			`"source":"Dynasty Daddy","total":0}`,
+	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := call()
+			got, err := calls[name]()
 			if err != nil {
 				t.Fatal(err)
 			}
 			raw, err := json.Marshal(got)
-			want := `{"has_more":false,"items":[],"limit":5,"offset":0,"sort":"trade_value desc","total":0}`
 			if err != nil || string(raw) != want {
 				t.Errorf("got %s (%v), want %s", raw, err, want)
 			}
