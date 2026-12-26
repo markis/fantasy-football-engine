@@ -246,7 +246,10 @@ the quoted `7-21` and `26-2` records were present in the full `manager_profile` 
 judge only saw the first 7,500. `judge_transform.js` now compacts any call that is
 oversized for its budget, keeping each nested `leagues`/`most_held`/`owners`/roster
 record, the manager's `standings`, and the `wins`/`losses`/`record`/waiver fields,
-so those records reach the judge.
+so those records reach the judge. A league roster keeps its `owner_id` and names the
+players in each slot (`starters`, `bench`, `taxi`, `reserve`). When that is over the
+call's budget, or over its share of the total, the bench names go first; a slot without
+names still shows how many players it holds.
 
 Compaction still costs verdicts at the built-in budget: on 2026-12-26, with the judge
 on `glm-flash`, `multihop_sf_qb_depth_waiver_target` and
