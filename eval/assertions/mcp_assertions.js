@@ -262,12 +262,40 @@ function checkMustCallTools(trace, config) {
   };
 }
 
-function argMatchesExpected(toolName, actualInput, key, expectedVal) {
+// leagueSuperflex reads from the run's tool outputs whether a league can start two quarterbacks, by the rule the
+// engine uses (League.StartsTwoQuarterbacks). It returns undefined when no output shows the league's lineup.
+function leagueSuperflex(trace, leagueId) {
+  let flagged;
+  for (const call of trace.calls) {
+    let parsed;
+    try {
+      parsed = JSON.parse(call.output);
+    } catch {
+      continue;
+    }
+    for (const league of [parsed, parsed?.leagues].flat()) {
+      if (String(league?.league_id ?? '') !== leagueId) {
+        continue;
+      }
+      const lineup = league.roster_positions;
+      if (Array.isArray(lineup) && lineup.length > 0) {
+        return lineup.filter((slot) => /^(?:QB|SUPER_FLEX)$/i.test(slot)).length >= 2;
+      }
+      // manager_profile has only this flag. It is also false for a league with two QB slots.
+      flagged = league.has_superflex ?? flagged;
+    }
+  }
+  return flagged;
+}
+
+function argMatchesExpected(toolName, actualInput, key, expectedVal, trace) {
   const actualVal = actualInput?.[key];
 
-  // In evaluate_trade / get_rankings without league_id, omitting superflex defaults to false.
-  if (key === 'superflex' && expectedVal === false && actualVal === undefined) {
-    return !actualInput?.league_id;
+  // An omitted (or null) superflex is false, except that evaluate_trade takes the format of the league it is given.
+  // Its output does not name that format, so it has to show elsewhere in the run.
+  if (key === 'superflex' && (actualVal === undefined || actualVal === null)) {
+    const leagueId = toolName === 'evaluate_trade' ? String(actualInput?.league_id ?? '').trim() : '';
+    return (leagueId === '' ? false : leagueSuperflex(trace, leagueId)) === expectedVal;
   }
 
   if (Array.isArray(actualVal) && typeof expectedVal === 'string') {
@@ -285,23 +313,37 @@ function argMatchesExpected(toolName, actualInput, key, expectedVal) {
   return actualVal === expectedVal;
 }
 
-function callMatchesArgSpec(toolName, actualInput, specMap) {
+function callMatchesArgSpec(toolName, actualInput, specMap, trace) {
   const input = actualInput && typeof actualInput === 'object' ? actualInput : {};
   for (const [key, expectedVal] of Object.entries(specMap)) {
     if (key === 'any_of' && Array.isArray(expectedVal)) {
       const anyMatched = expectedVal.some((altMap) =>
-        callMatchesArgSpec(toolName, input, altMap),
+        callMatchesArgSpec(toolName, input, altMap, trace),
       );
       if (!anyMatched) {
         return false;
       }
       continue;
     }
-    if (!argMatchesExpected(toolName, input, key, expectedVal)) {
+    if (!argMatchesExpected(toolName, input, key, expectedVal, trace)) {
       return false;
     }
   }
   return true;
+}
+
+// leagueFormatNote names the format of each league that stood in for superflex, which the arguments do not show.
+function leagueFormatNote(trace, toolName, specMap, calls) {
+  if (toolName !== 'evaluate_trade' || !('superflex' in specMap)) {
+    return '';
+  }
+  const ids = calls
+    .filter((call) => (call.input?.superflex ?? null) === null)
+    .map((call) => String(call.input?.league_id ?? '').trim())
+    .filter(Boolean);
+  return [...new Set(ids)]
+    .map((id) => ` (league ${id}: superflex=${leagueSuperflex(trace, id) ?? 'not shown by any tool output'})`)
+    .join('');
 }
 
 function checkExpectedArgs(trace, config) {
@@ -325,11 +367,12 @@ function checkExpectedArgs(trace, config) {
       continue;
     }
     const ok = matchingCalls.some(
-      (call) => !call.is_error && callMatchesArgSpec(toolName, call.input, specMap),
+      (call) => !call.is_error && callMatchesArgSpec(toolName, call.input, specMap, trace),
     );
     if (!ok) {
       mismatches.push(
-        `${toolName} expected ${JSON.stringify(specMap)}, got ${JSON.stringify(matchingCalls.map((c) => c.input))}`,
+        `${toolName} expected ${JSON.stringify(specMap)}, got ${JSON.stringify(matchingCalls.map((c) => c.input))}` +
+          leagueFormatNote(trace, toolName, specMap, matchingCalls),
       );
     }
   }
