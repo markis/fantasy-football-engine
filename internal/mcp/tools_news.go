@@ -15,10 +15,10 @@ func (s *Server) registerNewsTools() {
 		Name: "get_player_news",
 		Description: "Get recent news for several players in one call, instead of one search_news per player. " +
 			"Returns one entry per requested player ID with the items that name the player, newest first, each " +
-			"with a short excerpt around the name. Two items per player by default; set include_story only when " +
-			"the full generated story is wanted, because it makes the response large. A player without news in " +
-			"the period comes back with an empty items list. shared_name means that another active player has the " +
-			"same name, so check whom an item is about. At most 20 IDs.",
+			"with a short excerpt around the name. One item per player by default (raise limit for more); set " +
+			"include_story only when the full generated story is wanted, because it makes the response large. " +
+			"A player without news in the period comes back with an empty items list. shared_name means that " +
+			"another active player has the same name, so check whom an item is about. At most 20 IDs.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{

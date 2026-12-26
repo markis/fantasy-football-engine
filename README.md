@@ -63,7 +63,7 @@ The tools that list rows from the database return at most 500 of them.
 - `get_stories` — top story clusters by time window
 - `search_facts` — semantic search over extracted facts, ranked by similarity blended with recency; `days` and `min_similarity` filter, and each fact reports `age_days`
 - `get_recent_news` — latest N news items
-- `get_player_news` — recent news for up to 20 players in one call, two items each with a short excerpt (`include_story` adds the generated story)
+- `get_player_news` — recent news for up to 20 players in one call, one item each with a short excerpt (`include_story` adds the generated story)
 
 ### Players & valuations
 

@@ -2,8 +2,11 @@ package query
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -189,6 +192,61 @@ func TestEvaluateLeagueOfCoManagerAndBlankUser(t *testing.T) {
 	}
 	if teams[1]["found"] != false {
 		t.Errorf("blank user = %v, want found=false", teams[1])
+	}
+}
+
+// A league-wide summary must fit in one small tool result: the agent loop pays
+// for it on every later turn.
+func TestEvaluateLeagueSummaryStaysUnderThePayloadBudget(t *testing.T) {
+	const teams, perTeam = 12, 30
+	var rosters strings.Builder
+	rosters.WriteString("[")
+	rows := make([][]string, 0, teams*perTeam)
+	for team := 1; team <= teams; team++ {
+		if team > 1 {
+			rosters.WriteString(",")
+		}
+		fmt.Fprintf(&rosters, `{"roster_id":%d,"owner_id":"u%d","players":[`, team, team)
+		for i := range perTeam {
+			id := team*100 + i
+			if i > 0 {
+				rosters.WriteString(",")
+			}
+			fmt.Fprintf(&rosters, "%q", strconv.Itoa(id))
+			rows = append(rows, []string{
+				strconv.Itoa(id), fmt.Sprintf("Player %d of Team %d", i, team), "WR", "SF",
+				"27", strconv.Itoa(9000 - i*10 - team),
+			})
+		}
+		rosters.WriteString("]}")
+	}
+	rosters.WriteString("]")
+
+	wire := newSvcWireDB(t, func(stmt svcWireStmt) svcWireReply {
+		if !strings.Contains(stmt.sql, "FROM player p") {
+			return svcWireReply{}
+		}
+		return svcWireReply{
+			types: []uint32{
+				pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
+				pgtype.Int4OID, pgtype.Int4OID,
+			},
+			rows: rows,
+		}
+	})
+	service := newSvcWireService(t, wire, rosters.String())
+	service.SetLeagueFormats(map[string]models.LeagueFormat{"L1": {Market: new(1), NumQbs: 1}})
+
+	got, err := service.EvaluateLeague(context.Background(), "L1", LeagueEvaluationOptions{Superflex: new(false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) >= 10*1024 {
+		t.Errorf("a %d-team summary is %d bytes, want under 10 KiB", teams, len(raw))
 	}
 }
 

@@ -19,7 +19,7 @@ const (
 	maxNewsPlayers = 20
 	maxPlayerNews  = 10
 
-	defaultPlayerNews     = 2
+	defaultPlayerNews     = 1
 	defaultPlayerNewsDays = 30
 	maxPlayerNewsExcerpt  = 240
 )

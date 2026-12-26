@@ -16,6 +16,40 @@ const svcRostersJSON = `[
   {"roster_id": 2, "owner_id": "u2", "players": ["9999"]}
 ]`
 
+// A single team's details fit in one small response.
+func TestGetLeagueRostersFiltersOneRoster(t *testing.T) {
+	wire := newSvcWireDB(t, func(s svcWireStmt) svcWireReply {
+		if !strings.Contains(s.sql, "FROM player p") {
+			return svcWireReply{}
+		}
+		return svcWireReply{
+			types: []uint32{
+				pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
+				pgtype.Int4OID, pgtype.Int4OID,
+			},
+			rows: [][]string{{"9999", "Drake Maye", "QB", "NE", "23", "800"}},
+		}
+	})
+	service := newSvcWireService(t, wire, svcRostersJSON)
+	service.SetLeagueFormats(map[string]models.LeagueFormat{"L1": {Market: new(1), NumQbs: 1}})
+
+	rosters, err := service.GetLeagueRostersWithPlayers(context.Background(), "L1", 2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rosters) != 1 || rosters[0]["roster_id"] != float64(2) {
+		t.Errorf("rosters = %v, want only roster 2", rosters)
+	}
+	if none, noneErr := service.GetLeagueRostersWithPlayers(context.Background(), "L1", 99, nil); noneErr != nil || len(none) != 0 {
+		t.Errorf("unknown roster: got %v, %v, want an empty list", none, noneErr)
+	}
+
+	raw, err := service.GetLeagueRostersFor(context.Background(), "L1", 1)
+	if err != nil || len(raw) != 1 || int(raw[0].RosterID) != 1 {
+		t.Errorf("raw rosters = %v, %v, want only roster 1", raw, err)
+	}
+}
+
 func TestGetLeagueRostersWithPlayersResolvesEachRoster(t *testing.T) {
 	wire := newSvcWireDB(t, func(s svcWireStmt) svcWireReply {
 		if !strings.Contains(s.sql, "FROM player p") {
