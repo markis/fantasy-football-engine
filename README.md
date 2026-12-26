@@ -98,6 +98,7 @@ leaguemates play in.
 ### Team & assessment
 
 - `evaluate_roster` — structured roster data with trade values
+- `evaluate_league` — every roster (or the named managers) priced in one call
 - `evaluate_trade` — trade proposal data (both sides' values, delta)
 - `get_study_material` — digest for agent self-study
 

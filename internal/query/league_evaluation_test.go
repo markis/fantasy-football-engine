@@ -1,0 +1,143 @@
+package query
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"ff-engine/internal/models"
+	"ff-engine/internal/sleeper"
+)
+
+const svcLeagueRostersJSON = `[
+  {"roster_id": 1, "owner_id": "u1", "players": ["4046", "8136"]},
+  {"roster_id": 2, "owner_id": "u2", "players": ["9999"]},
+  {"roster_id": 3, "owner_id": "u3", "players": []}
+]`
+
+// newLeagueEvaluationService serves the league above, with a value for every
+// player it rosters.
+func newLeagueEvaluationService(t *testing.T) (*Service, *svcWireDB) {
+	t.Helper()
+	wire := newSvcWireDB(t, func(s svcWireStmt) svcWireReply {
+		if !strings.Contains(s.sql, "FROM player p") {
+			return svcWireReply{}
+		}
+		return svcWireReply{
+			types: []uint32{
+				pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
+				pgtype.Int4OID, pgtype.Int4OID,
+			},
+			rows: [][]string{
+				{"4046", "Josh Allen", "QB", "BUF", "30", "9000"},
+				{"8136", "Bijan Robinson", "RB", "ATL", "24", "1500"},
+				{"9999", "Drake Maye", "QB", "NE", "23", "800"},
+			},
+		}
+	})
+	service := newSvcWireService(t, wire, svcLeagueRostersJSON)
+	service.SetLeagueFormats(map[string]models.LeagueFormat{"L1": {Market: new(1), NumQbs: 1}})
+	return service, wire
+}
+
+func TestEvaluateLeaguePricesEveryTeamInOneQuery(t *testing.T) {
+	service, wire := newLeagueEvaluationService(t)
+
+	teams, err := service.EvaluateLeague(context.Background(), "L1", nil, new(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(teams) != 3 {
+		t.Fatalf("got %d teams, want every roster in the league", len(teams))
+	}
+	if teams[0]["total_value"] != 10500 || teams[0]["player_count"] != 2 {
+		t.Errorf("team 1 = %v, want both players priced", teams[0])
+	}
+	if teams[1]["total_value"] != 800 || teams[1]["roster_id"] != sleeper.FlexInt(2) {
+		t.Errorf("team 2 = %v, want its id and value", teams[1])
+	}
+	if teams[2]["player_count"] != 0 || teams[2]["total_value"] != 0 {
+		t.Errorf("empty roster = %v, want zeros", teams[2])
+	}
+
+	statements := wire.statements("FROM player p")
+	if len(statements) != 1 {
+		t.Fatalf("issued %d value queries, want 1 for the league", len(statements))
+	}
+	if args := statements[0].args; !slices.Equal(args, []string{"FantasyCalc", "1", "{4046,8136,9999}"}) {
+		t.Errorf("player IDs = %q, want every rostered player in one ANY() lookup", args)
+	}
+}
+
+func TestEvaluateLeagueFollowsTheRequestedUsers(t *testing.T) {
+	service, _ := newLeagueEvaluationService(t)
+
+	teams, err := service.EvaluateLeague(context.Background(), "L1",
+		[]string{"u2", "ghost", "u1"}, new(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(teams) != 3 {
+		t.Fatalf("got %d teams, want one per requested user", len(teams))
+	}
+	if teams[0]["user_id"] != "u2" || teams[2]["user_id"] != "u1" {
+		t.Errorf("teams = %v, want the requested order", teams)
+	}
+	if teams[1]["user_id"] != "ghost" || teams[1]["found"] != false {
+		t.Errorf("unknown manager = %v, want found=false for the requested id", teams[1])
+	}
+}
+
+func TestEvaluateRosterKeepsItsShape(t *testing.T) {
+	service, _ := newLeagueEvaluationService(t)
+
+	roster, err := service.EvaluateRoster(context.Background(), "L1", "u1", new(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if roster["user_id"] != "u1" || roster["total_value"] != 10500 {
+		t.Errorf("roster = %v, want the single-roster shape", roster)
+	}
+	if _, ok := roster["roster_id"]; ok {
+		t.Errorf("roster = %v, want no roster_id: evaluate_roster never reported one", roster)
+	}
+}
+
+// A co-manager gets the team under the ID they asked for, and a blank ID must not
+// find the team that has no owner.
+func TestEvaluateLeagueOfCoManagerAndBlankUser(t *testing.T) {
+	const rosters = `[{"roster_id":1,"owner_id":null,"players":["1"]},
+		{"roster_id":2,"owner_id":"partner","co_owners":["me"],"players":["2"]}]`
+	db := newStagedDB(t, rosters, stagedReply{"player_ranking r", fakeResult{}})
+
+	teams, err := db.svc.EvaluateLeague(t.Context(), "lg", []string{"me", "", "partner"}, new(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(teams) != 3 {
+		t.Fatalf("got %d teams, want one per requested user", len(teams))
+	}
+	for i, want := range []string{"me", "", "partner"} {
+		if teams[i]["user_id"] != want {
+			t.Errorf("teams[%d] has user_id %v, want %q", i, teams[i]["user_id"], want)
+		}
+	}
+	if teams[1]["found"] != false {
+		t.Errorf("blank user = %v, want found=false", teams[1])
+	}
+}
+
+func TestEvaluateLeagueRejectsTooManyUsers(t *testing.T) {
+	service, wire := newLeagueEvaluationService(t)
+	_, err := service.EvaluateLeague(context.Background(), "L1", make([]string, maxLeagueUsers+1), new(false))
+	if !errors.Is(err, errTooManyUserIDs) {
+		t.Errorf("err = %v, want errTooManyUserIDs", err)
+	}
+	if n := len(wire.statements("FROM player p")); n != 0 {
+		t.Errorf("issued %d value queries, want none", n)
+	}
+}

@@ -29,6 +29,7 @@ const (
 	paramSuperflex    = "superflex"
 	paramLeagueID     = "league_id"
 	paramUserID       = "user_id"
+	paramUserIDs      = "user_ids"
 	paramWeek         = "week"
 	paramQuery        = "query"
 	paramPlayerID     = "player_id"
@@ -63,6 +64,10 @@ const (
 	defaultTxnRows    = 50
 	// maxTxnPlayers bounds each list of a transaction; no roster is this large.
 	maxTxnPlayers = 100
+
+	// maxLeagueUsers bounds the user_ids of evaluate_league: no fantasy league
+	// has more teams than this.
+	maxLeagueUsers = 32
 
 	descCurrentSeason  = "Defaults to the current season"
 	descCurrentWeek    = "Defaults to the current NFL week. Required with another season or season_type"
