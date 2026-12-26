@@ -14,10 +14,8 @@ import { normalizeGatewayChatUrl } from '../providers/mcp_agent_provider.mjs';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PF_DIR = path.resolve(SCRIPT_DIR, '..');
-// eval/scripts -> eval -> repo root. The script used to live two levels deeper
-// (evals/promptfoo/scripts), and the extra '..' then made REPO_ROOT /workspace,
-// which is not a git repository: every artifact lost its git SHA and the
-// repo-root .env was silently ignored.
+// eval/scripts -> eval -> repo root. The git SHA in the artifact names and the
+// repo-root .env are both resolved from here.
 const REPO_ROOT = path.resolve(PF_DIR, '..');
 const DEFAULT_REMOTE_MCP = 'https://ff-engine.markis.network/mcp';
 // Pinned to match eval/README.md; override with PF_PROMPTFOO_VERSION.
