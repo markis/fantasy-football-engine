@@ -198,26 +198,50 @@ test('expected_args needs a matching call that got an answer', () => {
   assert.equal(run(ktc, call('get_rankings', { market: null, superflex: true })).pass, false);
 });
 
-test('expected_args accepts an omitted superflex when the call carries a league_id', () => {
-  const run = (expected_args, input) =>
+test('expected_args takes an omitted superflex from the league that evaluate_trade is given', () => {
+  const run = (tool, expected, input, ...outputs) =>
     assertMcpCase('Josh Allen for Drake Maye and a 2027 1st.', {
-      config: { expected_args },
+      config: { expected_args: { [tool]: { superflex: expected } } },
       providerResponse: {
-        metadata: { toolCalls: [{ name: 'evaluate_trade', input, output: '[]', is_error: false }] },
+        metadata: {
+          toolCalls: [
+            ...outputs.map((output) => ({ name: 'lookup', input: {}, output: JSON.stringify(output), is_error: false })),
+            { name: tool, input, output: '[]', is_error: false },
+          ],
+        },
       },
-    });
+    })[detail];
+  let detail = 'pass';
   const trade = { give: ['Josh Allen'], get: ['Drake Maye', '2027 1st'] };
-  const superflex = { evaluate_trade: { superflex: true } };
-
-  // league_id present: the engine resolves the league's format, so the
-  // documented call without superflex is correct.
-  assert.equal(run(superflex, { ...trade, league_id: '1312178509908545536' }).pass, true);
-  assert.equal(run({ evaluate_trade: { superflex: false } }, { ...trade, league_id: '1' }).pass, true);
-  // No league_id: the omission is the 1QB default, so true is not satisfied.
-  assert.equal(run(superflex, trade).pass, false);
-  assert.equal(run({ evaluate_trade: { superflex: false } }, trade).pass, true);
+  const leagues = [
+    { league_id: '1', roster_positions: ['QB', 'RB', 'FLEX'] },
+    { league_id: '2', roster_positions: ['QB', 'RB', 'SUPER_FLEX'] },
+    { league_id: '3', roster_positions: ['QB', 'QB', 'RB'] },
+  ];
+  for (const [league_id, superflex] of [['1', false], ['2', true], ['3', true]]) {
+    for (const omitted of [{}, { superflex: null }]) {
+      const input = { ...trade, league_id, ...omitted };
+      assert.equal(run('evaluate_trade', superflex, input, leagues), true, `league ${league_id}`);
+      assert.equal(run('evaluate_trade', !superflex, input, leagues), false, `league ${league_id}`);
+    }
+  }
+  // get_league_info returns one league, manager_profile a list with a flag.
+  assert.equal(run('evaluate_trade', true, { ...trade, league_id: '2' }, leagues[1]), true);
+  assert.equal(run('evaluate_trade', true, { ...trade, league_id: '2' }, { leagues: [{ league_id: '2', has_superflex: true }] }), true);
+  // No output shows the league, so nothing says which values the call returned.
+  assert.equal(run('evaluate_trade', true, { ...trade, league_id: '4' }, leagues), false);
+  assert.equal(run('evaluate_trade', false, { ...trade, league_id: '4' }, leagues), false);
+  detail = 'reason';
+  assert.match(run('evaluate_trade', true, { ...trade, league_id: '4' }, leagues), /league 4: superflex=not shown/);
+  assert.match(run('evaluate_trade', true, { ...trade, league_id: '1' }, leagues), /league 1: superflex=false/);
+  detail = 'pass';
+  // Without a league the omission is the 1QB default. get_rankings takes no league.
+  assert.equal(run('evaluate_trade', true, trade), false);
+  assert.equal(run('evaluate_trade', false, trade), true);
+  assert.equal(run('get_rankings', true, { league_id: '2' }, leagues), false);
+  assert.equal(run('get_rankings', false, { league_id: '2' }, leagues), true);
   // An explicit value is still checked.
-  assert.equal(run(superflex, { ...trade, league_id: '1', superflex: false }).pass, false);
+  assert.equal(run('evaluate_trade', true, { ...trade, league_id: '2', superflex: false }, leagues), false);
 });
 
 test('checkOutputAnchors blocks TEAM_* rows and bare player IDs but allows calendar years', () => {
@@ -332,14 +356,14 @@ test('checkGrounding fails records and ids no tool returned', () => {
   assert.equal(invented.pass, false);
   assert.match(invented.reason, /26-2/);
 
-  const unknownId = checkGrounding('League 1312178509908545536 is a rebuild.', {}, trace, {});
+  const unknownId = checkGrounding('League 999999999999999998 is a rebuild.', {}, trace, {});
   assert.equal(unknownId.pass, false);
-  assert.match(unknownId.reason, /1312178509908545536/);
+  assert.match(unknownId.reason, /999999999999999998/);
 
   // An id from the question is not invented.
   assert.equal(
-    checkGrounding('League 1312178509908545536 has no roster.', {}, trace, {
-      vars: { query: 'Check league 1312178509908545536' },
+    checkGrounding('League 999999999999999998 has no roster.', {}, trace, {
+      vars: { query: 'Check league 999999999999999998' },
     }).pass,
     true,
   );
