@@ -131,7 +131,7 @@ Notes for gateway-only runs:
 | `PF_SINGLE_HOP_BUDGET_MS` | `15000` | Base latency budget for `single_tool` cases. Set it per alias from a measured p95 plus headroom instead of editing every test |
 | `PF_MULTI_HOP_BUDGET_MS` | `35000` | Base latency budget for `multi_hop` / `edge_case` cases; same overrides as above |
 | `PF_MAX_TURNS` | `10` | Turns the multi-turn agent loop may take before the case errors |
-| `PF_RUNS` | `1` | Run every case N times and report a per-case pass rate. A 2/3 flake then shows as a rate, not a coin flip |
+| `PF_RUNS` | `1` | Run every case N times, without promptfoo's cache, and report a pass rate per case and provider (`2/3` is a flake; only `0/N` or an incomplete run fails the suite) |
 | `PF_ARGS` | *(empty)* | Extra CLI flags forwarded to `promptfoo eval` (e.g. `PF_ARGS="--filter-pattern ktc --no-cache"`) |
 
 ## Case limits
@@ -160,11 +160,21 @@ asks for them. The final answer counts as a turn, so a profile needs 3.
 endpoint, multi-turn flag, turn cap, latency multiplier and the effective per-category
 budgets, so a result file can be read later without the shell that produced it.
 
-`PF_RUNS=3 make eval` runs the suite three times and writes a `*-rates.json`
-summary with `passes/runs` per case. The exit status is still non-zero if any run
-failed; the rates are there to tell a flake from a regression. `make eval-last`
-prints the newest artefact, and `make eval-view` prints it and opens the Promptfoo
-UI.
+`PF_RUNS=3 make eval` runs every case three times and writes a `*-rates.json`
+summary with a `passes/runs` rate per case and provider. The console summary marks
+each case that passes some but not all of its runs as `flaky` and each 0/N as
+`fails every run`. With repeats the exit status is non-zero only when a case passes
+**none** of its runs on a provider, or when a run is incomplete (it wrote no results,
+or fewer than the other runs): a 2/3 flake is reported as a rate instead of gating
+every PR on sampling noise. With `--output` in `PF_ARGS` there are no rates, so any
+failing run fails the suite.
+
+Temperature is already 0; what is left is tool-order nondeterminism, which
+Promptfoo does not seed, so two runs of the same build can still disagree on a
+case. Repeats make that visible rather than absorbing it into a single verdict —
+compare rates, not single green runs, when judging a PR. `make eval-last`
+prints the newest artefact, and `make eval-view` prints it and opens the
+Promptfoo UI.
 
 ## Latency budgets and evidence truncation
 

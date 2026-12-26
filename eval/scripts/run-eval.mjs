@@ -23,6 +23,8 @@ const PROMPTFOO_VERSION = process.env.PF_PROMPTFOO_VERSION || '0.128.0';
 const DEFAULT_SINGLE_HOP_BUDGET_MS = 15000;
 const DEFAULT_MULTI_HOP_BUDGET_MS = 35000;
 const RESULTS_DIR = path.join(PF_DIR, 'results');
+// promptfoo's ResultFailureReason: 1 is a failed assertion, which sets row.error too.
+const FAILURE_REASON_ERROR = 2;
 
 function gitShortSha() {
   try {
@@ -70,8 +72,8 @@ function buildRunContext(env, settings) {
   };
 }
 
-// annotateArtifact embeds the run context and returns the parsed result. The file
-// may be missing when promptfoo wrote its configured outputPath instead.
+// annotateArtifact embeds the run context and returns the parsed result. There is
+// no file when promptfoo crashed before it wrote its results.
 function annotateArtifact(file, context) {
   if (!fs.existsSync(file)) {
     return null;
@@ -82,8 +84,8 @@ function annotateArtifact(file, context) {
   return data;
 }
 
-// summarizeRuns turns N artifacts into a pass rate per case, so a 2/3 flake is
-// not reported as a coin flip.
+// summarizeRuns turns N artifacts into a pass rate per case and provider, so a 2/3
+// flake is not reported as a coin flip.
 export function summarizeRuns(artifacts) {
   const byCase = new Map();
   for (const data of artifacts) {
@@ -96,19 +98,37 @@ export function summarizeRuns(artifacts) {
         row?.testCase?.description ||
         row?.description ||
         `test ${row?.testIdx ?? '?'}`;
-      const entry = byCase.get(id) || { id, passes: 0, runs: 0, errors: 0 };
+      // Both agent-mode providers have the same id (their file), so the label has
+      // to tell them apart.
+      const provider = row?.provider?.label || row?.provider?.id;
+      const key = JSON.stringify([id, provider]);
+      const entry = byCase.get(key) || { id, ...(provider && { provider }), passes: 0, runs: 0, errors: 0 };
       entry.runs += 1;
       if (row?.success) {
         entry.passes += 1;
-      } else if (row?.error) {
+      } else if (row?.failureReason === FAILURE_REASON_ERROR) {
         entry.errors += 1;
       }
-      byCase.set(id, entry);
+      byCase.set(key, entry);
     }
   }
   return [...byCase.values()]
     .map((entry) => ({ ...entry, passRate: entry.runs ? entry.passes / entry.runs : 0 }))
-    .sort((a, b) => a.id.localeCompare(b.id));
+    .sort((a, b) => a.id.localeCompare(b.id) || (a.provider ?? '').localeCompare(b.provider ?? ''));
+}
+
+// failingCases is a case that passed none of its runs. A 2/3 has to be visible
+// as a flake, not absorbed into a verdict, so only 0/N counts as a failure.
+export function failingCases(cases) {
+  return cases.filter((entry) => entry.passes === 0);
+}
+
+// hasIncompleteRun reports a run with no results, or with fewer than the fullest
+// run: promptfoo crashed or stopped early, so the rates miss some of its cases.
+export function hasIncompleteRun(artifacts) {
+  const rows = artifacts.map((data) => data?.results?.results?.length ?? 0);
+  const fullest = Math.max(1, ...rows);
+  return rows.some((count) => count < fullest);
 }
 
 function runPromptfoo(pfArgs, env) {
@@ -490,7 +510,7 @@ async function main() {
   const slug = runSlug(env);
   const artifacts = [];
   const artifactPaths = [];
-  let anyFailure = false;
+  let anyRunFailed = false;
 
   for (let run = 1; run <= runs; run++) {
     const baseName = `${slug}-${gitShortSha()}-${stamp}${runs > 1 ? `-r${run}` : ''}`;
@@ -512,15 +532,14 @@ async function main() {
     if (!externalOutput) {
       args.push('--output', artifactRel);
     }
+    if (runs > 1) {
+      // A repeat that replays cached answers measures nothing.
+      args.push('--no-cache');
+    }
     const code = await runPromptfoo(args, env);
-    anyFailure = anyFailure || code !== 0;
+    anyRunFailed = anyRunFailed || code !== 0;
 
     if (!externalOutput) {
-      // promptfoo may still have written the config's outputPath; keep the
-      // per-run file either way.
-      if (!fs.existsSync(artifactPath) && fs.existsSync(path.join(RESULTS_DIR, 'latest.json'))) {
-        fs.copyFileSync(path.join(RESULTS_DIR, 'latest.json'), artifactPath);
-      }
       const data = annotateArtifact(artifactPath, context);
       artifacts.push(data);
       artifactPaths.push(artifactPath);
@@ -530,8 +549,9 @@ async function main() {
     }
   }
 
+  let cases = null;
   if (!externalOutput && runs > 1) {
-    const cases = summarizeRuns(artifacts);
+    cases = summarizeRuns(artifacts);
     const ratesPath = path.join(RESULTS_DIR, `${slug}-${gitShortSha()}-${stamp}-rates.json`);
     fs.writeFileSync(
       ratesPath,
@@ -547,11 +567,39 @@ async function main() {
     );
     console.log(`[eval] Pass rates over ${runs} runs (${path.relative(PF_DIR, ratesPath)}):`);
     for (const entry of cases) {
-      console.log(`  ${String(entry.passes).padStart(2)}/${entry.runs}  ${entry.id}${entry.errors ? ` (${entry.errors} errors)` : ''}`);
+      const rate = `${String(entry.passes).padStart(2)}/${entry.runs}`;
+      const pct = `${String(Math.round(entry.passRate * 100)).padStart(3)}%`;
+      let note = '';
+      if (entry.passes === 0) {
+        note = '  fails every run';
+      } else if (entry.passes < entry.runs) {
+        note = '  flaky';
+      }
+      if (entry.errors) {
+        note += ` (${entry.errors} run${entry.errors === 1 ? '' : 's'} errored)`;
+      }
+      console.log(`  ${rate} ${pct}  ${entry.id}${entry.provider ? ` [${entry.provider}]` : ''}${note}`);
     }
   }
 
-  process.exit(anyFailure ? 1 : 0);
+  // With repeats, a flake is a measurement, not a failure: only a case that
+  // passes none of its runs, or an incomplete run, fails the suite. Otherwise
+  // sampling noise gates every PR.
+  let failed = anyRunFailed;
+  if (cases) {
+    const incomplete = hasIncompleteRun(artifacts);
+    failed = incomplete || failingCases(cases).length > 0;
+    if (incomplete) {
+      console.error('[eval] At least one run wrote no results, or fewer than the others; treating the suite as failed.');
+    }
+    if (!failed && anyRunFailed) {
+      console.log(
+        '[eval] One or more runs exited non-zero, but every case passed at least one run: reported as a rate.',
+      );
+    }
+  }
+
+  process.exit(failed ? 1 : 0);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
