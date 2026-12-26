@@ -370,6 +370,83 @@ func TestEvaluateLeagueHonoursUserIDs(t *testing.T) {
 	}
 }
 
+// The list tools returned a bare array before pagination, so that stays the
+// default; the envelope with the totals is opt-in.
+func TestListToolsKeepBareArraysUnlessEnvelope(t *testing.T) {
+	body := `[{"player_id":"4046","count":9,"roster_id":1,"owner_id":"u1","players":["4046"]}]`
+	backends := newToolBackends(t, body)
+	for _, tc := range []struct{ tool, plain, envelope string }{
+		{"get_rankings", `{}`, `{"envelope":true}`},
+		{"get_trending_players", `{}`, `{"envelope":true}`},
+		{"get_free_agents", `{"league_id":"lg-fc"}`, `{"league_id":"lg-fc","envelope":true}`},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			text, failed := callToolOverHTTP(t, backends.server, tc.tool, tc.plain)
+			if failed {
+				t.Fatalf("%s failed: %s", tc.tool, text)
+			}
+			var list []map[string]any
+			if err := json.Unmarshal([]byte(text), &list); err != nil {
+				t.Fatalf("%s default is not a bare list (%v): %s", tc.tool, err, text)
+			}
+
+			text, failed = callToolOverHTTP(t, backends.server, tc.tool, tc.envelope)
+			if failed {
+				t.Fatalf("%s with envelope failed: %s", tc.tool, text)
+			}
+			var page map[string]any
+			if err := json.Unmarshal([]byte(text), &page); err != nil {
+				t.Fatalf("%s envelope is not an object (%v): %s", tc.tool, err, text)
+			}
+			if _, ok := page["items"]; !ok {
+				t.Errorf("%s envelope has no items: %s", tc.tool, text)
+			}
+			if _, ok := page["total"]; !ok {
+				t.Errorf("%s envelope has no total: %s", tc.tool, text)
+			}
+		})
+	}
+}
+
+// evaluate_league keeps the full-roster shape unless the caller asks for the
+// summary, so existing callers do not change.
+func TestEvaluateLeagueKeepsFullRostersUnlessSummarized(t *testing.T) {
+	rosters := `[{"roster_id":1,"owner_id":"u1","players":["4046"]},` +
+		`{"roster_id":2,"owner_id":"u2","players":["8136"]}]`
+	backends := newToolBackends(t, rosters)
+
+	text, failed := callToolOverHTTP(t, backends.server, "evaluate_league", `{"league_id":"lg-fc"}`)
+	if failed {
+		t.Fatalf("evaluate_league failed: %s", text)
+	}
+	var teams []map[string]any
+	if err := json.Unmarshal([]byte(text), &teams); err != nil || len(teams) != 2 {
+		t.Fatalf("decode %s: %v", text, err)
+	}
+	if _, ok := teams[0]["roster"]; !ok {
+		t.Errorf("default team = %v, want the full roster", teams[0])
+	}
+	if _, ok := teams[0]["top_players"]; ok {
+		t.Errorf("default team = %v, want no summary fields", teams[0])
+	}
+
+	text, failed = callToolOverHTTP(t, backends.server, "evaluate_league",
+		`{"league_id":"lg-fc","include_players":false}`)
+	if failed {
+		t.Fatalf("evaluate_league summary failed: %s", text)
+	}
+	teams = nil // Unmarshal reuses map elements, which would keep the old keys.
+	if err := json.Unmarshal([]byte(text), &teams); err != nil || len(teams) != 2 {
+		t.Fatalf("decode %s: %v", text, err)
+	}
+	if _, ok := teams[0]["roster"]; ok {
+		t.Errorf("summary team = %v, want no full roster", teams[0])
+	}
+	if _, ok := teams[0]["top_players"]; !ok {
+		t.Errorf("summary team = %v, want top_players", teams[0])
+	}
+}
+
 // One call covers a roster's worth of players, instead of one search_news each.
 func TestGetPlayerNewsResolvesTheListInOneCall(t *testing.T) {
 	backends := newToolBackends(t, "")

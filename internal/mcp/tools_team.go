@@ -71,10 +71,11 @@ func (s *Server) registerTeamTools() {
 	s.registerTool(Tool{
 		Name: "evaluate_league",
 		Description: "Evaluate several teams in a league with trade values in one call, instead of calling " +
-			"evaluate_roster once per team. By default each entry is a summary: roster_id, user_id, total_value, " +
-			"player_count and the top_players by trade value. Pass include_players for a team's full roster, or " +
-			"roster_id to price only that team. Pass user_ids to price only those managers; a manager without a " +
-			"roster reports found=false. roster_id and user_ids cannot be combined.",
+			"evaluate_roster once per team. Each entry is the shape evaluate_roster returns, plus roster_id " +
+			"(the full roster, as before). Set include_players=false for a summary with total_value, " +
+			"player_count and the top_players by trade value. Pass user_ids to price only those managers; a " +
+			"manager without a roster reports found=false. roster_id prices only that team; it cannot be " +
+			"combined with user_ids.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
@@ -91,13 +92,13 @@ func (s *Server) registerTeamTools() {
 				},
 				"include_players": map[string]any{
 					schemaType:        schemaTypeBoolean,
-					schemaDefault:     false,
-					schemaDescription: "Return each team's full roster instead of its top players",
+					schemaDefault:     true,
+					schemaDescription: "Return each team's full roster (the default); set false for a top-players summary",
 				},
 				"top_players": map[string]any{
 					schemaType:        schemaTypeInteger,
 					schemaDefault:     query.DefaultTopPlayers,
-					schemaDescription: "Players per summary, at most 10",
+					schemaDescription: "Players per summary when include_players is false, at most 10",
 				},
 				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDescription: descLeagueSuperflex},
 			},
@@ -108,7 +109,7 @@ func (s *Server) registerTeamTools() {
 			return s.query.EvaluateLeague(ctx, getStr(args, paramLeagueID), query.LeagueEvaluationOptions{
 				UserIDs:        toStrSlice(args[paramUserIDs]),
 				RosterID:       getInt(args, paramRosterID, 0),
-				IncludePlayers: getBool(args, "include_players"),
+				IncludePlayers: getBoolDefault(args, "include_players", true),
 				TopPlayers:     getInt(args, "top_players", query.DefaultTopPlayers),
 				Superflex:      optionalSuperflex(args),
 			})

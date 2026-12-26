@@ -410,7 +410,7 @@ func TestIntegration_GetPlayerNews(t *testing.T) {
 		{},
 		{"Bills win"},
 	}
-	entries := get(0, 2, ids...)
+	entries := get(0, 0, ids...)
 	for i, entry := range entries {
 		if got := titles(entry); entry[colPlayerID] != ids[i] || !slices.Equal(got, want[i]) {
 			t.Errorf("player %s: got %q for %v, want %q", ids[i], got, entry[colPlayerID], want[i])
@@ -426,7 +426,7 @@ func TestIntegration_GetPlayerNews(t *testing.T) {
 	if got := titles(get(0, 1, "1")[0]); !slices.Equal(got, []string{"A. J. Brown returns"}) {
 		t.Errorf("limit 1: got %q, want only the newest", got)
 	}
-	if got := titles(get(60, 2, "2")[0]); len(got) != 2 {
+	if got := titles(get(60, 0, "2")[0]); len(got) != 2 {
 		t.Errorf("60 days: got %q, want the old item too", got)
 	}
 }

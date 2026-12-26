@@ -208,6 +208,19 @@ func getBool(m map[string]any, key string) bool {
 	}
 }
 
+// getBoolDefault returns a boolean argument, or def when it is missing. It is for
+// a flag whose historical behavior has to stay the default.
+func getBoolDefault(m map[string]any, key string, def bool) bool {
+	if isMissingArg(m, key) {
+		return def
+	}
+	v, ok := m[key].(bool)
+	if !ok {
+		return def
+	}
+	return v
+}
+
 // optionalFloat returns a numeric argument, or nil when it is left out or is not
 // a number.
 func optionalFloat(m map[string]any, key string) *float64 {

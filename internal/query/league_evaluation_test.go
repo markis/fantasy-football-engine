@@ -50,7 +50,7 @@ func newLeagueEvaluationService(t *testing.T) (*Service, *svcWireDB) {
 func TestEvaluateLeaguePricesEveryTeamInOneQuery(t *testing.T) {
 	service, wire := newLeagueEvaluationService(t)
 
-	teams, err := service.EvaluateLeague(context.Background(), "L1", LeagueEvaluationOptions{Superflex: new(false)})
+	teams, err := service.EvaluateLeague(context.Background(), "L1", LeagueEvaluationOptions{IncludePlayers: false, Superflex: new(false)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestEvaluateLeagueSummaryStaysUnderThePayloadBudget(t *testing.T) {
 	service := newSvcWireService(t, wire, rosters.String())
 	service.SetLeagueFormats(map[string]models.LeagueFormat{"L1": {Market: new(1), NumQbs: 1}})
 
-	got, err := service.EvaluateLeague(context.Background(), "L1", LeagueEvaluationOptions{Superflex: new(false)})
+	got, err := service.EvaluateLeague(context.Background(), "L1", LeagueEvaluationOptions{IncludePlayers: false, Superflex: new(false)})
 	if err != nil {
 		t.Fatal(err)
 	}

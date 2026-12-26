@@ -19,9 +19,8 @@ const (
 	maxNewsPlayers = 20
 	maxPlayerNews  = 10
 
-	defaultPlayerNews     = 1
+	defaultPlayerNews     = 3
 	defaultPlayerNewsDays = 30
-	maxPlayerNewsExcerpt  = 200
 )
 
 // playerNewsSQL finds the newest articles that match each name pattern, anywhere
@@ -130,7 +129,7 @@ func (s *Service) newsMatching(ctx context.Context, patterns []string, days, lim
 			colURL:         util.StrOrEmpty(url),
 			colSource:      util.StrOrEmpty(sourceName),
 			"published_at": publishedAt.UTC().Format(time.RFC3339),
-			"excerpt":      util.TruncateRunes(strings.TrimSpace(util.StrOrEmpty(excerpt)), maxPlayerNewsExcerpt),
+			"excerpt":      strings.TrimSpace(util.StrOrEmpty(excerpt)),
 		}
 		if includeStory && story != nil && *story != "" {
 			item["story"] = *story

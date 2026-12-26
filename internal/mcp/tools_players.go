@@ -3,7 +3,22 @@ package mcp
 import (
 	"context"
 	"fmt"
+
+	"ff-engine/internal/query"
 )
+
+// descPageEnvelope describes the opt-in pagination envelope.
+const descPageEnvelope = "Return {items,total,offset,next_offset} instead of a bare list"
+
+// pageOrItems returns a page envelope only when the caller asked for it. The list
+// tools returned a bare array before pagination, so that stays the default for
+// existing clients.
+func pageOrItems(page map[string]any, envelope bool) any {
+	if envelope {
+		return page
+	}
+	return query.PageItems(page)
+}
 
 // registerPlayerTools registers the player and valuation tools.
 func (s *Server) registerPlayerTools() {
@@ -78,7 +93,8 @@ func (s *Server) registerPlayerTools() {
 			"superflex applies to Dynasty Daddy and KeepTradeCut only: for FantasyCalc choose market 2 or 3 " +
 			"instead, and FantasyPros ECR always returns its standard ranks. " +
 			"Rows sort by trade_value desc, or for FantasyPros by its rank (asc). " +
-			"The response reports total, offset and next_offset; limit is capped at 500.",
+			"Returns a bare list by default, as before; pass envelope=true for {items,total,offset,next_offset}. " +
+			"limit is capped at 500.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
@@ -88,6 +104,11 @@ func (s *Server) registerPlayerTools() {
 				"source":       map[string]any{schemaType: schemaTypeString},
 				"market":       map[string]any{schemaType: schemaTypeInteger},
 				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDefault: false},
+				paramEnvelope: map[string]any{
+					schemaType:        schemaTypeBoolean,
+					schemaDefault:     false,
+					schemaDescription: descPageEnvelope,
+				},
 			},
 		},
 		Annotations: map[string]any{readOnlyHint: true},
@@ -99,20 +120,30 @@ func (s *Server) registerPlayerTools() {
 			if !ok {
 				return nil, fmt.Errorf("%w: source=%v market=%v", errInvalidRankingsSourceMarket, args["source"], args["market"])
 			}
-			return s.query.GetRankings(ctx, positionArg(args), limit, offset, source, market, superflex)
+			page, err := s.query.GetRankings(ctx, positionArg(args), limit, offset, source, market, superflex)
+			if err != nil {
+				return nil, err
+			}
+			return pageOrItems(page, getBoolDefault(args, paramEnvelope, false)), nil
 		},
 	})
 
 	s.registerTool(Tool{
 		Name: "get_trending_players",
-		Description: "Get trending players (adds/drops) from Sleeper, one page at a time, sorted by trending count. " +
-			"The response reports total, offset and next_offset; Sleeper holds at most 200 per window.",
+		Description: "Get trending players (adds/drops) from Sleeper, sorted by trending count. " +
+			"Returns a bare list by default; pass envelope=true for {items,total,offset,next_offset}. " +
+			"Sleeper holds at most 200 per window.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
 				"trend_type": map[string]any{schemaType: schemaTypeString, schemaDefault: "add"},
 				paramLimit:   map[string]any{schemaType: schemaTypeInteger, schemaDefault: 25},
 				paramOffset:  map[string]any{schemaType: schemaTypeInteger, schemaDefault: 0},
+				paramEnvelope: map[string]any{
+					schemaType:        schemaTypeBoolean,
+					schemaDefault:     false,
+					schemaDescription: descPageEnvelope,
+				},
 			},
 		},
 		Annotations: map[string]any{readOnlyHint: true},
@@ -120,15 +151,19 @@ func (s *Server) registerPlayerTools() {
 			tt := getStr(args, "trend_type")
 			limit := getInt(args, "limit", 25)
 			offset := getInt(args, "offset", 0)
-			return s.query.GetTrendingPlayers(ctx, tt, limit, offset)
+			page, err := s.query.GetTrendingPlayers(ctx, tt, limit, offset)
+			if err != nil {
+				return nil, err
+			}
+			return pageOrItems(page, getBoolDefault(args, paramEnvelope, false)), nil
 		},
 	})
 
 	s.registerTool(Tool{
 		Name: "get_free_agents",
-		Description: "Get the best available players (unowned in the league), one page at a time, sorted by " +
-			"Dynasty Daddy trade value desc. The response reports total, offset and next_offset, so every free " +
-			"agent at a position can be enumerated; limit is capped at 500.",
+		Description: "Get the best available players (unowned in the league), sorted by Dynasty Daddy trade " +
+			"value desc. Returns a bare list by default, as before; pass envelope=true to also get total, offset " +
+			"and next_offset, so every free agent at a position can be enumerated. limit is capped at 500.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
@@ -137,6 +172,11 @@ func (s *Server) registerPlayerTools() {
 				paramLimit:     map[string]any{schemaType: schemaTypeInteger, schemaDefault: 15},
 				paramOffset:    map[string]any{schemaType: schemaTypeInteger, schemaDefault: 0},
 				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDescription: descLeagueSuperflex},
+				paramEnvelope: map[string]any{
+					schemaType:        schemaTypeBoolean,
+					schemaDefault:     false,
+					schemaDescription: descPageEnvelope,
+				},
 			},
 			schemaRequired: []string{paramLeagueID},
 		},
@@ -146,7 +186,11 @@ func (s *Server) registerPlayerTools() {
 			limit := getInt(args, "limit", 15)
 			offset := getInt(args, "offset", 0)
 			superflex := optionalSuperflex(args)
-			return s.query.GetFreeAgents(ctx, leagueID, positionArg(args), limit, offset, superflex)
+			page, err := s.query.GetFreeAgents(ctx, leagueID, positionArg(args), limit, offset, superflex)
+			if err != nil {
+				return nil, err
+			}
+			return pageOrItems(page, getBoolDefault(args, paramEnvelope, false)), nil
 		},
 	})
 }

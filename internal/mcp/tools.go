@@ -39,6 +39,7 @@ const (
 	paramPlayerIDs    = "player_ids"
 	paramLimit        = "limit"
 	paramOffset       = "offset"
+	paramEnvelope     = "envelope"
 	paramDays         = "days"
 	paramRelevantOnly = "relevant_only"
 

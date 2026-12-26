@@ -66,9 +66,13 @@ func TestGetPlayerNewsGroupsItemsPerPlayer(t *testing.T) {
 	}
 }
 
-// A roster's worth of one-item news must fit in a small tool result.
-func TestGetPlayerNewsOneItemPerPlayerFitsTheBudget(t *testing.T) {
-	const players = 20
+// The opt-in small response (one item, no generated story) stays under the
+// payload budget for a starting lineup.
+func TestGetPlayerNewsOptInFitsTheBudget(t *testing.T) {
+	const (
+		players    = 12
+		excerptLen = 240
+	)
 	ids := make([]string, 0, players)
 	playerRows := make([][]string, 0, players)
 	newsRows := make([][]string, 0, players)
@@ -79,7 +83,8 @@ func TestGetPlayerNewsOneItemPerPlayerFitsTheBudget(t *testing.T) {
 		newsRows = append(newsRows, []string{
 			strconv.Itoa(i + 1), "0b0e9c3c-7f3f-4c57-9d52-6f3f3a2f1a10",
 			fmt.Sprintf("Player Number %d has a knee issue", i), "https://news.test/" + id,
-			"2026-12-24 12:00:00+00", "Rotowire Fantasy News", svcWireNull, strings.Repeat("x", maxPlayerNewsExcerpt),
+			"2026-12-24 12:00:00+00", "Rotowire Fantasy News", strings.Repeat("s", 500),
+			strings.Repeat("x", excerptLen),
 		})
 	}
 
@@ -106,7 +111,8 @@ func TestGetPlayerNewsOneItemPerPlayerFitsTheBudget(t *testing.T) {
 			}
 		}
 	})
-	got, err := New(wire.pool, nil, nil).GetPlayerNews(t.Context(), ids, 0, 0, false)
+	// limit=1 and include_story=false are the opt-in small response.
+	got, err := New(wire.pool, nil, nil).GetPlayerNews(t.Context(), ids, 0, 1, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +122,13 @@ func TestGetPlayerNewsOneItemPerPlayerFitsTheBudget(t *testing.T) {
 	}
 	if len(raw) >= 10*1024 {
 		t.Errorf("%d players with one %d-char excerpt each is %d bytes, want under 10 KiB",
-			players, maxPlayerNewsExcerpt, len(raw))
+			players, excerptLen, len(raw))
+	}
+	if strings.Contains(string(raw), `"story"`) {
+		t.Error("include_story=false must leave the generated story out")
+	}
+	if !strings.Contains(string(raw), strings.Repeat("x", excerptLen)) {
+		t.Error("the excerpt must still be there")
 	}
 }
 

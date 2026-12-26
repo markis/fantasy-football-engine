@@ -63,16 +63,16 @@ The tools that list rows from the database return at most 500 of them.
 - `get_stories` — top story clusters by time window
 - `search_facts` — semantic search over extracted facts, ranked by similarity blended with recency; `days` and `min_similarity` filter, and each fact reports `age_days`
 - `get_recent_news` — latest N news items
-- `get_player_news` — recent news for up to 20 players in one call, one item each with a short excerpt (`include_story` adds the generated story)
+- `get_player_news` — recent news for up to 20 players in one call, three items each with an excerpt and the generated story by default (`limit` / `include_story=false` shrink it)
 
 ### Players & valuations
 
 - `search_players` — by name, with an optional position filter
 - `get_player` — full player profile
 - `get_players` — the same profiles for up to 100 IDs in one call
-- `get_rankings` — dynasty trade values (1QB / SF), one page at a time with `total`/`offset`/`next_offset`
-- `get_trending_players` — Sleeper trending (add/drop), same page envelope
-- `get_free_agents` — best ranked available players in a league, sorted by trade value, same page envelope
+- `get_rankings` — dynasty trade values (1QB / SF); a bare list as before, or `envelope=true` for `total`/`offset`/`next_offset`
+- `get_trending_players` — Sleeper trending (add/drop); same bare-list default and opt-in envelope
+- `get_free_agents` — best ranked available players in a league, sorted by trade value; same bare-list default and opt-in envelope
 
 ### Leagues
 
@@ -99,7 +99,7 @@ leaguemates play in.
 ### Team & assessment
 
 - `evaluate_roster` — structured roster data with trade values
-- `evaluate_league` — every team (or the named managers or one `roster_id`) priced in one call; summaries by default, `include_players` for a full roster
+- `evaluate_league` — every team (or the named managers or one `roster_id`) priced in one call; full rosters by default, `include_players=false` for a top-players summary
 - `evaluate_trade` — trade proposal data (both sides' values, delta)
 - `get_study_material` — digest for agent self-study
 

@@ -33,6 +33,12 @@ func page[T any](items []T, total, offset, limit int, sort string) map[string]an
 	return result
 }
 
+// PageItems returns the items of a page envelope, for callers that keep the
+// original bare-array response.
+func PageItems(page map[string]any) any {
+	return page[colItems]
+}
+
 // pageOffset clamps a caller's offset to a sane value.
 func pageOffset(offset int) int {
 	return max(offset, 0)

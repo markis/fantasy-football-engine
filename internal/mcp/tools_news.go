@@ -15,10 +15,10 @@ func (s *Server) registerNewsTools() {
 		Name: "get_player_news",
 		Description: "Get recent news for several players in one call, instead of one search_news per player. " +
 			"Returns one entry per requested player ID with the items that name the player, newest first, each " +
-			"with a short excerpt around the name. One item per player by default (raise limit for more); set " +
-			"include_story only when the full generated story is wanted, because it makes the response large. " +
-			"A player without news in the period comes back with an empty items list. shared_name means that " +
-			"another active player has the same name, so check whom an item is about. At most 20 IDs.",
+			"with an excerpt around the name. Three items and the generated story per player by default, as " +
+			"before; lower limit or set include_story=false for a smaller response. A player without news in " +
+			"the period comes back with an empty items list. shared_name means that another active player has the " +
+			"same name, so check whom an item is about. At most 20 IDs.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{
@@ -33,12 +33,12 @@ func (s *Server) registerNewsTools() {
 					schemaType: schemaTypeInteger, schemaDefault: 30, schemaDescription: "Only items from last N days",
 				},
 				paramLimit: map[string]any{
-					schemaType: schemaTypeInteger, schemaDefault: 2, schemaDescription: "Items per player, at most 10",
+					schemaType: schemaTypeInteger, schemaDefault: 3, schemaDescription: "Items per player, at most 10",
 				},
 				"include_story": map[string]any{
 					schemaType:        schemaTypeBoolean,
-					schemaDefault:     false,
-					schemaDescription: "Include each item's full generated story",
+					schemaDefault:     true,
+					schemaDescription: "Include each item's full generated story (default true); false keeps the excerpt only",
 				},
 			},
 			schemaRequired: []string{paramPlayerIDs},
@@ -47,7 +47,7 @@ func (s *Server) registerNewsTools() {
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			// The query applies the defaults: like limit, 0 days counts as omitted.
 			return s.query.GetPlayerNews(ctx, toStrSlice(args[paramPlayerIDs]), getInt(args, paramDays, 0),
-				getInt(args, paramLimit, 0), getBool(args, "include_story"))
+				getInt(args, paramLimit, 0), getBoolDefault(args, "include_story", true))
 		},
 	})
 
