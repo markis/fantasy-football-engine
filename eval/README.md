@@ -28,7 +28,8 @@ eval/
 │   └── mcp_assertions.test.mjs # Offline Node unit tests for all assertion helpers
 └── scripts/
     ├── run-eval.mjs            # Auto-discovers MCP context/leagues & launches promptfoo eval
-    └── run-eval.test.mjs       # Offline unit tests for artefact naming and pass-rate aggregation
+    ├── baseline.mjs            # Records pass rates as the baseline & tells a worse rate from chance
+    └── *.test.mjs              # Offline unit tests for both, with a stand-in for promptfoo
 ```
 
 ## Quick Start
@@ -135,7 +136,8 @@ runner instead. A `preflight` job fails fast when the configuration is missing
 or the endpoint is unreachable, so a misconfiguration cannot look like a pass.
 Runs use `repeat: 3` + `repeat-min-pass: 1` and `--no-cache`: a 2/3 flake is
 reported, only 0/3 fails, and a run against the deployed server never replays a
-cached completion.
+cached completion. The action does not compare with the [baseline](#baseline); only
+`make eval` does.
 
 Every run uploads a `promptfoo-<run id>` artifact: the eval database from
 `PROMPTFOO_CONFIG_DIR`. It holds the per-case JSON (tool calls, outputs,
@@ -181,7 +183,8 @@ test. Leave them unset for the shipped budgets.
 | `PF_SINGLE_HOP_BUDGET_MS` | `15000` | Base latency budget for `single_tool` cases. Set it per alias from a measured p95 plus headroom instead of editing every test |
 | `PF_MULTI_HOP_BUDGET_MS` | `35000` | Base latency budget for `multi_hop` / `edge_case` cases; same overrides as above |
 | `PF_MAX_TURNS` | `10` | Turns the multi-turn agent loop may take before the case errors |
-| `PF_RUNS` | `1` | Run every case N times, without promptfoo's cache, and report a pass rate per case and provider (`2/3` is a flake; only `0/N` or an incomplete run fails the suite) |
+| `PF_RUNS` | `1` | Run every case N times, without promptfoo's cache, and report a pass rate per case and provider. See [Baseline](#baseline) for what fails the suite then |
+| `PF_FLAKY_RUNS` | `10` | With `PF_RUNS` above 1, run a case whose rate is still unclear until it has this many runs; `0` leaves it at `PF_RUNS` |
 | `PF_ARGS` | *(empty)* | Extra CLI flags forwarded to `promptfoo eval` (e.g. `PF_ARGS="--filter-pattern ktc --no-cache"`) |
 
 ## Case limits
@@ -223,10 +226,10 @@ so a profile needs 2.
 `make eval` no longer writes a single shared `results/latest.json`. Each run writes
 `results/<alias>-<short-sha>-<UTC timestamp>.json` (plus a `-rN` suffix under
 `PF_RUNS=N`), and `latest.json` stays a copy of the newest one. Every artefact carries a
-`runContext` block with the model alias, judge model, promptfoo version, git SHA, engine
-build, MCP endpoint, multi-turn flag, turn cap, latency multiplier and the effective
-per-category budgets, so a result file can be read later without the shell that produced
-it.
+`runContext` block with the model alias, judge model and evidence limits, promptfoo
+version, git SHA, engine build, MCP endpoint, multi-turn flag, turn cap, latency
+multiplier and the effective per-category budgets, so a result file can be read later
+without the shell that produced it.
 
 The short SHA in the name and `gitSha` are the checkout that ran the suite. What it
 measured is the running engine: `engineVersion` is the version that it reports, and
@@ -241,13 +244,10 @@ not use the runner, so in its artifact this is the only record of the engine.
 summary with a `passes/runs` rate per case and provider, and the `turns` and
 `promptTokens` of each run. The console shows the range of both, so
 `PF_RUNS=10 make eval PF_ARGS="--filter-pattern single_player_lookup_cmc"` tells how
-often that case keeps to its ceilings. The console summary also marks
-each case that passes some but not all of its runs as `flaky` and each 0/N as
-`fails every run`. With repeats the exit status is non-zero only when a case passes
-**none** of its runs on a provider, or when a run is incomplete (it wrote no results,
-or fewer than the other runs): a 2/3 flake is reported as a rate instead of gating
-every PR on sampling noise. With `--output` in `PF_ARGS` there are no rates, so any
-failing run fails the suite.
+often that case keeps to its ceilings. Three runs say little about a case that passes
+some of them, so such a case runs again until it has `PF_FLAKY_RUNS` runs;
+`latest.json` stays at the last run of all cases. With `--output` in `PF_ARGS` there are
+no rates, so any failing run fails the suite.
 
 Temperature is already 0; what is left is tool-order nondeterminism, which
 Promptfoo does not seed, so two runs of the same build can still disagree on a
@@ -255,6 +255,38 @@ case. Repeats make that visible rather than absorbing it into a single verdict �
 compare rates, not single green runs, when judging a PR. `make eval-last`
 prints the newest artefact, and `make eval-view` prints it and opens the
 Promptfoo UI.
+
+## Baseline
+
+```bash
+PF_RUNS=3 make eval   # every case three times, unclear ones ten times
+make eval-baseline    # record these rates in eval/baseline-rates.json, then commit it
+```
+
+The baseline has the pass rate, turns and prompt tokens of each case, and names the
+engine build that it measured. `make eval-baseline RATES=eval/results/<name>-rates.json`
+takes other rates than the newest. It refuses those of an incomplete run, of a case that
+was never graded, and of an engine that names no commit.
+
+Every later run with `PF_RUNS` above 1 shows the baseline next to its own rates. It fails
+if a case is **worse than its baseline**, or if a run is incomplete (it wrote no results,
+or fewer than the others). A case that the baseline does not have only has to pass once.
+So does every case if there is no baseline, or if it was recorded with other settings
+(model, judge and its evidence limits, multi-turn flag, turn cap or latency budgets): the
+runner says so then. Record a new baseline after a change to one of these or to a case.
+
+A rate is worse if chance explains the drop in at most 5% of the comparisons (Fisher's
+exact test, one-sided). A fixed tolerance would fail on luck: two 3-run rates of a case
+that passes half of the time differ by more than 1/3 in 22% of the comparisons. This is
+how often a run with `PF_RUNS=3` fails, if the runs are independent:
+
+| | Without a baseline (0/3 fails) | Baseline of 3 runs | Baseline of 10 runs |
+| --- | --- | --- | --- |
+| Nothing changed, four cases pass half of the time | 41% | 12% | 9% |
+| A case that always passed now passes 1 in 10 | 73% | 95% | 100% |
+| A case that always passed now passes 1 in 3 | 30% | 43% | 95% |
+
+So `PF_RUNS=10` is worth its price for the baseline, more than for the runs after it.
 
 ## Latency budgets and evidence truncation
 
