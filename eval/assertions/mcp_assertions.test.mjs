@@ -13,6 +13,7 @@ const {
   checkOutputAnchors,
   checkToolCallCeiling,
   checkTurnCeiling,
+  recordCandidates,
 } = require('./mcp_assertions.js');
 const formatOutputForJudge = require('./judge_transform.js');
 
@@ -375,6 +376,93 @@ test('checkGrounding fails records and ids no tool returned', () => {
     checkGrounding('jeffmcdougal is 26-2 aggregate.', { grounding: false }, trace, {}).pass,
     true,
   );
+});
+
+test('checkGrounding accepts a game score from either side, but a record only as it is', () => {
+  const trace = {
+    exposed: true,
+    calls: [
+      { name: 'sleeper_scores', output: '[{"away_score":17,"away_team":"HOU","home_score":13,"home_team":"PHI"}]' },
+      { name: 'manager_profile', output: '{"leagues":[{"losses":21,"name":"Test League","wins":7}]}' },
+    ],
+  };
+  const passes = (answer) => checkGrounding(answer, {}, trace, {}).pass;
+
+  assert.equal(passes('C.J. Stroud (HOU): 14.06 pts (Win at PHI, 17-13)'), true);
+  assert.equal(passes('A.J. Brown (PHI): 9.10 pts (Loss vs. HOU, 13-17)'), true);
+  assert.equal(passes('C.J. Stroud (HOU): 14.06 pts (Win at PHI, 17-14)'), false);
+
+  assert.equal(passes('manager_one is 7-21 in Test League.'), true);
+  assert.equal(passes('manager_one is 21-7 in Test League.'), false);
+});
+
+test('recordCandidates reads a table cell by the header of its own column', () => {
+  const table = (...rows) => rows.join('\n');
+  for (const [name, text, records] of [
+    [
+      'age bands derived from per-player ages',
+      table(
+        '**Age curve** (value-weighted average age: **25.7**)',
+        '',
+        '| Age band | Value | Share |',
+        '|---|---|---|',
+        '| 22–23 | 3,873 | 6.9% |',
+        '| 24 | 8,474 | 15.1% |',
+        '| **25–26** | 31,074 | 55.5% |',
+      ),
+      [],
+    ],
+    ['a record column', table('| Team | Record |', '|---|---|', '| manager_one | 9–5 |', '| manager_two | **11–3** |'), ['9-5', '11-3']],
+    ['a W–L column', table('| Team | W–L |', '|:--|--:|', '| manager_one | 11–3 |'), ['11-3']],
+    ['a W/L column', table('| Team | W/L |', '|---|---|', '| manager_one | 11-3 |'), ['11-3']],
+    [
+      'a record column next to an age column',
+      table('| Team | Record | Age range |', '|---|---|---|', '| manager_one | 11-3 | 25-27 |'),
+      ['11-3'],
+    ],
+    ['an age column with a record word in its header', table('| Team | Overall age |', '|---|---|', '| manager_one | 25-27 |'), []],
+    ['age bands in the header row', table('| Age band | 22-23 | 25-26 |', '|---|---|---|', '| Value | 3,873 | 31,074 |'), []],
+    [
+      'a label column instead of a header',
+      table('| | manager_one |', '|---|---|', '| Record | 11-3 |', '| Age range | 25-27 |'),
+      ['11-3'],
+    ],
+    [
+      'a record inside a longer cell',
+      table('| Team | Notes |', '|---|---|', '| manager_one | contender, 11-3 overall |', '| manager_two | is 2-12 |'),
+      ['11-3', '2-12'],
+    ],
+  ]) {
+    assert.deepEqual(recordCandidates(text), records, name);
+  }
+});
+
+test('recordCandidates does not take an age range in prose for a record', () => {
+  for (const sentence of [
+    'Your win-now core is ages 25-26.',
+    'Sell win now pieces past 27-29.',
+    'Running backs peak at 24-26.',
+    'Overall the roster skews 25-27 years old.',
+    'Overall you have 24-26-year-old starters.',
+    'His wins come from players aged 27–29.',
+    'Overall value sits in the 25-26 age band.',
+    'Overall value by age: 22-23, 25-26 and 27-29.',
+  ]) {
+    assert.deepEqual(recordCandidates(sentence), [], sentence);
+  }
+  for (const [sentence, record] of [
+    ['manager_two is 26-2 aggregate.', '26-2'],
+    ['You sit at 11–3 with two weeks left.', '11-3'],
+    ['He currently stands at **9-5**.', '9-5'],
+    ['manager_one finished at 11-3.', '11-3'],
+    ['Your 9-5 record holds if you win weeks 15-17.', '9-5'],
+    ['His record is 9-5 and he owns picks 25-27.', '9-5'],
+    ['Record: 7-21 across two leagues.', '7-21'],
+    ['His core is ages 25-26, and he is 11-3.', '11-3'],
+    ['With an average age of 25, he owns an 11-3 record.', '11-3'],
+  ]) {
+    assert.deepEqual(recordCandidates(sentence), [record], sentence);
+  }
 });
 
 test('checkDomainRegression catches silent 0-value draft pick verdict', () => {

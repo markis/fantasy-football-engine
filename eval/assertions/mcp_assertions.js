@@ -635,43 +635,92 @@ function checkDomainRegression(outputText, config) {
 // The judge sees truncated evidence, so this check reads the full tool output.
 const SLEEPER_ID_RE = /\b\d{12,20}\b/g;
 const RECORD_PAIR_RE = /\b\d{1,2}-\d{1,2}\b/g;
-// Only a pair in a record context is a win-loss record. "Weeks 15-17",
-// "picks 25-27", "28-32 players" and "Dec 24-25" are not records.
-const RECORD_HINT_RE = /\b(?:records?|wins?|losses?|win-?loss|w-l|overall|head[- ]to[- ]head|h2h|aggregate)\b/i;
-const RECORD_PREFIX_RE = /\b(?:is|was|has|had|owns|holds|sits at|at|record(?:ed)?(?: of)?|record:)\s*(?:\*\*|__)?$/i;
+// Only a pair in a record context is a win-loss record. "28-32 players" and
+// "Dec 24-25" are not records, and a "win-now" team says nothing about its wins.
+const RECORD_HINT_RE =
+  /\b(?:records?|wins?(?!\W?now\b)|losses?|win-?loss|w[-/]l|overall|standings?|head[- ]to[- ]head|h2h|aggregate)\b/i;
+const RECORD_PREFIX_RE =
+  /\b(?:is|was|has|had|owns|holds|(?:sits?|sat|sitting|stands?|stood|standing|remains?|finish(?:ed|es)?|ended|is|are|was|were|now|still|currently) at|record(?:ed)?(?: of)?|record:)\s*(?:\*\*|__)?$/i;
+// A range next to its unit is never a record, also when the sentence mentions
+// one: "weeks 15-17", "picks 25-27", "ages 25-26", "age bands: 22-23, 25-26",
+// "25-27 years old".
+const AGE_RE = /\bage[sd]?\b/i;
+const RANGE_BEFORE_RE =
+  /\b(?:(?:weeks?|picks?)\s+|age[sd]?\b(?:[\s:,(*_~]|\d{1,2}-\d{1,2}|\b(?:and|or|to|of|from|between|is|are|was|were|ranges?|bands?|brackets?|groups?|windows?|curve)\b)*)$/i;
+const RANGE_AFTER_RE = /^[\s)*_-]*(?:years?|yrs?|age[sd]?)\b/i;
+const TABLE_RULE_RE = /^\s*\|?(?:\s*:?-+:?\s*\|)*\s*:?-+:?\s*\|?\s*$/;
 
 function normalizedDashes(text) {
   return String(text || '').replace(/[–—]/g, '-');
 }
 
-// recordCandidates returns only the pairs that read as a win-loss record: a
-// table cell, a pair next to record words, or one after "is / has / record:".
-function recordCandidates(text) {
-  const normalized = normalizedDashes(text);
-  const pairs = [];
-  for (const match of normalized.matchAll(RECORD_PAIR_RE)) {
-    const pair = match[0];
-    const start = match.index ?? 0;
-    const before = normalized.slice(Math.max(0, start - 70), start);
-    const after = normalized.slice(start + pair.length, start + pair.length + 70);
-    const lineStart = normalized.lastIndexOf('\n', start) + 1;
-    const lineEnd = normalized.indexOf('\n', start + pair.length);
-    const line = normalized.slice(lineStart, lineEnd === -1 ? normalized.length : lineEnd);
-    const cellRe = new RegExp(`\\|\\s*(?:\\*\\*|__)?${pair}(?:\\*\\*|__)?\\s*\\|`);
-    if (cellRe.test(line) || RECORD_HINT_RE.test(`${before} ${after}`) || RECORD_PREFIX_RE.test(before)) {
-      pairs.push(pair);
+// readsAsRecord tells whether the words around a pair make it a win-loss
+// record: record words near it, or "is / has / sits at / record:" before it.
+function readsAsRecord(before, after) {
+  if (RANGE_BEFORE_RE.test(before) || RANGE_AFTER_RE.test(after)) {
+    return false;
+  }
+  return RECORD_HINT_RE.test(`${before} ${after}`) || RECORD_PREFIX_RE.test(before);
+}
+
+const isTableRow = (line) => line.trimStart().startsWith('|');
+const splitRow = (line) => line.trimStart().slice(1).split('|');
+
+// columnHeader returns the header of a table column, or '' for a table without
+// one. rowsAbove are the lines above the cell's row, nearest last.
+function columnHeader(rowsAbove, column) {
+  for (let i = rowsAbove.length - 1; i > 0 && isTableRow(rowsAbove[i]); i--) {
+    if (TABLE_RULE_RE.test(rowsAbove[i])) {
+      return splitRow(rowsAbove[i - 1])[column] ?? '';
     }
   }
+  return '';
+}
+
+// recordCandidates returns only the pairs that read as a win-loss record. In a
+// table the column's header decides, then the row's label, then the words in the
+// same cell: another column of the row can hold a record next to an age range.
+function recordCandidates(text) {
+  const normalized = normalizedDashes(text);
+  const lines = normalized.split('\n');
+  const pairs = [];
+  let offset = 0;
+  lines.forEach((line, lineIndex) => {
+    for (const { 0: pair, index } of line.matchAll(RECORD_PAIR_RE)) {
+      const start = offset + index;
+      const end = start + pair.length;
+      if (!isTableRow(line)) {
+        if (readsAsRecord(normalized.slice(Math.max(0, start - 70), start), normalized.slice(end, end + 70))) {
+          pairs.push(pair);
+        }
+        continue;
+      }
+      const cells = splitRow(line);
+      const left = splitRow(line.slice(0, index));
+      const column = left.length - 1;
+      const titles = [columnHeader(lines.slice(0, lineIndex), column), column > 0 ? cells[0] : ''];
+      const title = titles.find((t) => AGE_RE.test(t) || RECORD_HINT_RE.test(t));
+      const isRecord = title
+        ? !AGE_RE.test(title)
+        : readsAsRecord(left[column], line.slice(index + pair.length).split('|')[0]);
+      if (isRecord) {
+        pairs.push(pair);
+      }
+    }
+    offset += line.length + 1;
+  });
   return pairs;
 }
 
 // recordFromScores accepts a "7-21" the tools returned as a wins/losses or a
 // home/away pair in one record, which is how manager_profile and scores report
-// them. Numbers from different records are not a record.
+// them. A score has no fixed order: an away win is told as 17-13 too. Numbers from
+// different records are not a record.
 function recordFromScores(toolText, a, b) {
   const fields = [
     ['wins', 'losses'],
     ['home_score', 'away_score'],
+    ['away_score', 'home_score'],
   ];
   return fields.some(([left, right]) => {
     const forward = new RegExp(`"${left}"\\s*:\\s*${a}\\b[^}]*?"${right}"\\s*:\\s*${b}\\b`);
