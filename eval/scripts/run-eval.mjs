@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Launcher for Promptfoo MCP evaluations:
 // 1. Loads .env files (repo root + eval/.env) without overwriting exported env vars.
-// 2. Auto-resolves MCP_ENDPOINT (local dev :3102/:3100 -> https://ff-engine.markis.network/mcp).
+// 2. Resolves MCP_ENDPOINT from the env, else from a local engine on :3102/:3100.
 // 3. Auto-discovers SLEEPER_USER_ID, active dynasty/Superflex league IDs, and a leaguemate username
 //    from the live MCP server when omitted so private IDs never need to be committed.
 // 4. Selects active providers (--filter-providers) and judge defaults from configured credentials.
@@ -17,7 +17,6 @@ const PF_DIR = path.resolve(SCRIPT_DIR, '..');
 // eval/scripts -> eval -> repo root. The git SHA in the artifact names and the
 // repo-root .env are both resolved from here.
 const REPO_ROOT = path.resolve(PF_DIR, '..');
-const DEFAULT_REMOTE_MCP = 'https://ff-engine.markis.network/mcp';
 // Pinned to match eval/README.md; override with PF_PROMPTFOO_VERSION.
 const PROMPTFOO_VERSION = process.env.PF_PROMPTFOO_VERSION || '0.128.0';
 const DEFAULT_SINGLE_HOP_BUDGET_MS = 15000;
@@ -206,7 +205,18 @@ async function resolveMcpEndpoint(env) {
       return `${origin}/mcp`;
     }
   }
-  return DEFAULT_REMOTE_MCP;
+  console.error(
+    [
+      '[eval] MCP_ENDPOINT is not set and no engine answered on :3102 or :3100.',
+      '',
+      'Start the engine, or point at one explicitly:',
+      '  kubectl -n fantasy-football port-forward svc/fantasy-football-engine 3100:3100 &',
+      '  export MCP_ENDPOINT=http://127.0.0.1:3100/mcp',
+      '',
+      'If the server enables mcpAuthToken, also set MCP_AUTH_TOKEN (or FF_MCP_AUTH_TOKEN).',
+    ].join('\n'),
+  );
+  process.exit(1);
 }
 
 async function mcpRpc(endpoint, authToken, id, method, params = {}) {
@@ -233,8 +243,8 @@ async function mcpRpc(endpoint, authToken, id, method, params = {}) {
   return payload.result;
 }
 
-// Fails fast with something actionable: the old behaviour silently fell back to
-// the public endpoint, which then failed later as a wall of provider errors.
+// Fails fast with something actionable instead of letting every provider call
+// error out one by one.
 async function assertMcpReachable(endpoint, authToken) {
   try {
     await mcpRpc(endpoint, authToken, 1, 'initialize', {
@@ -255,12 +265,10 @@ async function assertMcpReachable(endpoint, authToken) {
         `[eval] MCP endpoint is not reachable: ${endpoint}`,
         `          ${detail}`,
         '',
-        'Nothing was run. Pick one:',
-        '  1. In-cluster engine (no ingress required) — forward the service, then point at localhost:',
-        '       kubectl -n fantasy-football port-forward svc/fantasy-football-engine 3100:3100 &',
-        '       export MCP_ENDPOINT=http://127.0.0.1:3100/mcp',
-        '  2. Public endpoint, if this host can actually reach it:',
-        `       export MCP_ENDPOINT=${DEFAULT_REMOTE_MCP}`,
+        'Nothing was run. The engine is not reachable at that endpoint.',
+        'Start it (or set MCP_ENDPOINT to where it runs), for example:',
+        '  kubectl -n fantasy-football port-forward svc/fantasy-football-engine 3100:3100 &',
+        '  export MCP_ENDPOINT=http://127.0.0.1:3100/mcp',
         '',
         'If the server enables mcpAuthToken, also set MCP_AUTH_TOKEN (or FF_MCP_AUTH_TOKEN).',
       ].join('\n'),

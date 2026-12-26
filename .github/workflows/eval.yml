@@ -1,0 +1,107 @@
+---
+name: "eval"
+
+# The suite drives the deployed MCP server from a Gemini model. Configure the
+# variables and secret in eval/README.md ("GitHub Actions") first. Manual
+# dispatch only; the preflight fails fast on a missing configuration or an
+# unreachable endpoint so a misconfiguration cannot look green.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+# Passed through to promptfoo: the action forwards every workflow env var to
+# the CLI, and the configs read these through Nunjucks/env lookups.
+env:
+  MCP_ENDPOINT: ${{ vars.MCP_ENDPOINT }}
+  MCP_AUTH_TOKEN: ${{ secrets.EVAL_MCP_AUTH_TOKEN }}
+  # No AGENT_GATEWAY_* here on purpose: promptfooconfig.ci.yaml selects the
+  # Gemini provider, and the judge uses the same OpenAI-compatible endpoint.
+  GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+  GEMINI_MODEL: ${{ vars.EVAL_GEMINI_MODEL || 'gemini-3.8-flash' }}
+  # Fixed, like eval/.env.example pins its judge: keep the grader constant when
+  # you compare candidate models. A thinking model can spend the whole budget on
+  # message.reasoning and grade nothing.
+  JUDGE_MODEL: "gemini-3.5-flash-lite"
+  JUDGE_API_BASE_URL: "https://generativelanguage.googleapis.com/v1beta/openai"
+  JUDGE_API_KEY_ENVAR: "GEMINI_API_KEY"
+  JUDGE_MAX_TOKENS: "2048"
+  # The evidence window eval/.env.example pins; the built-in defaults compact a
+  # large roster payload to a sliver and the judge then rules it ungrounded.
+  PF_JUDGE_MAX_PER_CALL_CHARS: "6000"
+  PF_JUDGE_MAX_TOTAL_CHARS: "40000"
+  PF_MAX_TURNS: "10"
+  # promptfoo/promptfoo-action runs promptfoo directly, so run-eval.mjs cannot
+  # discover these from the live server: they must be set explicitly.
+  SLEEPER_USER_ID: ${{ vars.EVAL_SLEEPER_USER_ID }}
+  EVAL_LEAGUE_ID: ${{ vars.EVAL_LEAGUE_ID }}
+  EVAL_SUPERFLEX_LEAGUE_ID: ${{ vars.EVAL_SUPERFLEX_LEAGUE_ID }}
+  EVAL_LEAGUEMATE_USERNAME: ${{ vars.EVAL_LEAGUEMATE_USERNAME }}
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: preflight
+    runs-on: ${{ vars.EVAL_RUNNER || 'ubuntu-latest' }}
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - name: Check eval configuration and reachability
+        id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          missing=()
+          [[ -n "${MCP_ENDPOINT:-}" ]] || missing+=("vars.MCP_ENDPOINT")
+          [[ -n "${GEMINI_API_KEY:-}" ]] || missing+=("secrets.GEMINI_API_KEY")
+
+          if (( ${#missing[@]} )); then
+            echo "::error::Eval is not configured: missing ${missing[*]}."
+            exit 1
+          fi
+
+          # Probe the endpoint before spending model tokens. Its /health is
+          # unauthenticated (it backs the container HEALTHCHECK), so a 200 proves
+          # this runner can reach the server before promptfoo tries to.
+          code="$(curl -sS -o /dev/null -w '%{http_code}' -m 10 "${MCP_ENDPOINT%/mcp}/health" || true)"
+          if [[ "$code" != "200" ]]; then
+            echo "::error::Eval cannot run from this runner: MCP ${MCP_ENDPOINT} -> ${code:-no response}."
+            exit 1
+          fi
+
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+  evaluate:
+    name: evaluate
+    needs: preflight
+    if: needs.preflight.outputs.ready == 'true'
+    runs-on: ${{ vars.EVAL_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run Promptfoo evaluation
+        # Same promptfoo release as Makefile PROMPTFOO_VERSION: the configs
+        # target that schema, and `latest` drifts.
+        uses: promptfoo/promptfoo-action@f995424d723495ad12bea6d34d30be3070ff0d48 # v1.3.5
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          config: eval/promptfooconfig.ci.yaml
+          promptfoo-version: "0.128.0"
+          # The suite measures the deployed server, not this checkout: a cached
+          # completion would replay an old server's answers and hide a regression.
+          no-cache: "true"
+          # 3 runs per case, 1 required. This is the rule PF_RUNS=3 make eval
+          # applies: a 2/3 flake is reported, only a case that passes none of its
+          # runs fails the job.
+          repeat: "3"
+          repeat-min-pass: "1"
+          no-progress-bar: "true"

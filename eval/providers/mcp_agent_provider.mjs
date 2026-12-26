@@ -250,10 +250,10 @@ export default class McpAgentProvider {
     this.timeoutMs = Number(this.config.timeoutMs || DEFAULT_TIMEOUT_MS);
     this.noTemperature = false;
 
-    const mcpEndpoint =
-      this.config.mcpEndpoint ||
-      process.env.MCP_ENDPOINT ||
-      'https://ff-engine.markis.network/mcp';
+    const mcpEndpoint = this.config.mcpEndpoint || process.env.MCP_ENDPOINT;
+    if (!mcpEndpoint) {
+      throw new Error('MCP_ENDPOINT is required: set it to the engine /mcp URL');
+    }
     const mcpAuth =
       this.config.mcpAuthToken ||
       process.env.MCP_AUTH_TOKEN ||
