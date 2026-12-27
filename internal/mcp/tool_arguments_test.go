@@ -436,6 +436,28 @@ func TestEvaluateLeagueHonoursUserIDs(t *testing.T) {
 	}
 }
 
+func TestEvaluateLeagueLimitsUserIDs(t *testing.T) {
+	backends := newToolBackends(t, `[{"roster_id":1,"owner_id":"u1","players":["4046"]}]`)
+	ids := strings.Repeat(`"u1",`, maxLeagueUsers)
+	if text, failed := callToolOverHTTP(t, backends.server, "evaluate_league",
+		`{"league_id":"lg-fc","user_ids":[`+strings.TrimSuffix(ids, ",")+`]}`); failed {
+		t.Errorf("%d user_ids: %s", maxLeagueUsers, text)
+	}
+	text, failed := callToolOverHTTP(t, backends.server, "evaluate_league", `{"league_id":"lg-fc","user_ids":[`+ids+`"u1"]}`)
+	if !failed || !strings.HasPrefix(text, "invalid argument(s): user_ids ") {
+		t.Errorf("%d user_ids: got %q, want an error that names user_ids", maxLeagueUsers+1, text)
+	}
+}
+
+func TestEvaluateTradeDescribesBothSides(t *testing.T) {
+	sides, _ := listedSchema(t, New(":0", nil, &Config{}), "evaluate_trade")[schemaProperties].(map[string]any)
+	give, _ := sides["give"].(map[string]any)
+	get, _ := sides["get"].(map[string]any)
+	if give[schemaDescription] == nil || give[schemaDescription] != get[schemaDescription] {
+		t.Errorf("give = %v, get = %v, want the same description", give, get)
+	}
+}
+
 // The list tools returned a bare array before pagination, so that stays the
 // default; the envelope with the totals is opt-in.
 func TestListToolsKeepBareArraysUnlessEnvelope(t *testing.T) {
