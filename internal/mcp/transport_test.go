@@ -41,7 +41,7 @@ func newBlockingServer(t *testing.T) (*Server, <-chan struct{}, <-chan bool) {
 }
 
 // newRawRequest returns a request without a protocol version, as clients send it that
-// know no protocol from 2026-07-28 on. The SDK does not cancel the tools of those.
+// know no protocol from 2026-07-28 on.
 func newRawRequest(ctx context.Context, t *testing.T, url, body string) *http.Request {
 	t.Helper()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(body))

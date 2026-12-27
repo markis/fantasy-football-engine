@@ -19,10 +19,10 @@ Checks are defined in `.config/hk.pkl` and run by [hk](https://hk.jdx.dev); the 
 ## Lint conventions that will bite you
 
 - Errors from outside `ff-engine/internal/*` must be wrapped (`wrapcheck`); internal errors may pass through.
-- JSON/YAML struct tags must be camelCase (`tagliatelle`), **except** `internal/sleeper/` (mirrors Sleeper's snake_case API).
+- JSON/YAML struct tags must be camelCase (`tagliatelle`), **except** `internal/sleeper/` (mirrors Sleeper's snake_case API) and `internal/mcp/` (tool arguments are snake_case).
 - `//nolint` directives require a specific linter name and an explanation.
 - Formatter is gofumpt + goimports with local prefix `ff-engine` (own imports grouped last).
-- Line limit 140; cyclomatic complexity max 15.
+- Line limit 140, except for the `jsonschema` tags that describe tool arguments; cyclomatic complexity max 15.
 
 ## Integration tests
 
@@ -39,7 +39,7 @@ Migrations are embedded in **`internal/db/migrations/`** (via `go:embed`, run by
 - `internal/pipeline` — RSS fetch → enrich → embed → dedup (simhash) → cluster → facts → stories.
 - `internal/sync` — players/rankings/leaguemates/FantasyPros syncs.
 - `internal/fantasypros` — the FantasyPros API call shared by the news pipeline and the syncs.
-- `internal/mcp` — MCP tool server on `:3100` (compose maps host `3102`). `transport.go` guards the HTTP requests, `protocol.go` connects the tools to the MCP Go SDK, `args.go` reads tool arguments, and each `tools_*.go` registers the tools of one domain.
+- `internal/mcp` — MCP tool server on `:3100` (compose maps host `3102`). `transport.go` guards the HTTP requests, `protocol.go` connects the tools to the MCP Go SDK, `arguments.go` checks the arguments of a call and gives them to the tool as a struct (`args.go` still reads them for tools that take a map), and each `tools_*.go` registers the tools of one domain.
 - `internal/llm`, `internal/embed` — AgentGateway + llama-server clients.
 - `internal/db` — pgx pool (max 20 conns, pgvector types registered, otel tracing).
 

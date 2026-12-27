@@ -27,7 +27,7 @@ func TestReadinessFollowsDatabase(t *testing.T) {
 
 	s := New(":0", nil, &Config{HealthChecker: health.New(newRowlessPool(t, func(string) {}))})
 	code, body := probe(s)
-	if code != http.StatusOK || body["status"] != "ok" || body["tools"] != float64(len(s.tools)) {
+	if code != http.StatusOK || body["status"] != "ok" || body["tools"] != float64(s.toolCount) {
 		t.Errorf("reachable database: got %d %v", code, body)
 	}
 

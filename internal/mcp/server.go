@@ -62,7 +62,7 @@ type Server struct {
 	cfg        Config // with the token and the origins in the form that requests have them
 	query      *query.Service
 	addr       string
-	tools      map[string]Tool
+	toolCount  int
 	protocol   *sdk.Server
 	srvMu      sync.Mutex
 	httpServer *http.Server
@@ -86,13 +86,6 @@ type Tool struct {
 	Handler     func(ctx context.Context, args map[string]any) (any, error)
 }
 
-// readOnly reports whether the tool is annotated as read-only. One that does not
-// say is taken to change something.
-func (t *Tool) readOnly() bool {
-	readOnly, ok := t.Annotations[readOnlyHint].(bool)
-	return ok && readOnly
-}
-
 // New creates an MCP server with the tools that cfg allows, which stay the same from
 // then on. It panics if the SDK refuses one of them, such as for its schema.
 func New(addr string, queryService *query.Service, cfg *Config) *Server {
@@ -101,7 +94,6 @@ func New(addr string, queryService *query.Service, cfg *Config) *Server {
 		cfg:            *cfg,
 		query:          queryService,
 		addr:           addr,
-		tools:          make(map[string]Tool),
 		protocol:       newProtocolServer(cfg.version()),
 		baseContext:    func(net.Listener) context.Context { return baseCtx },
 		cancelRequests: cancelRequests,
@@ -124,14 +116,13 @@ func (s *Server) registerTools() {
 	s.registerSleeperGraphQLTools()
 }
 
-// registerTool adds a tool, unless the config leaves it out. Clients can then neither
-// see nor call it.
+// registerTool adds a tool that reads its arguments from a map, unless the config leaves
+// it out. New tools use addTool.
 func (s *Server) registerTool(tool Tool) {
-	if s.cfg.ReadOnly && !tool.readOnly() || tool.NeedsToken && !s.cfg.HasSleeperToken {
+	if tool.NeedsToken && !s.cfg.HasSleeperToken {
 		return
 	}
-	s.tools[tool.Name] = tool
-	s.protocol.AddTool(&sdk.Tool{
+	s.add(&sdk.Tool{
 		Name:        tool.Name,
 		Description: tool.Description,
 		InputSchema: tool.InputSchema,
@@ -246,7 +237,7 @@ func (s *Server) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewEncoder(w).Encode(map[string]any{
 			toolStatus:  statusOK,
 			toolService: serverName,
-			toolsKey:    len(s.tools),
+			toolsKey:    s.toolCount,
 		}); err != nil {
 			slog.Warn("encode health response", "err", err)
 		}
@@ -264,5 +255,5 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 		s.handleHTTP(w, r)
 		return
 	}
-	s.cfg.HealthChecker.Handler(func() int { return len(s.tools) }).ServeHTTP(w, r)
+	s.cfg.HealthChecker.Handler(func() int { return s.toolCount }).ServeHTTP(w, r)
 }

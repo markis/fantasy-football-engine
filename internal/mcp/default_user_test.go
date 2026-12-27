@@ -16,7 +16,7 @@ const oneQBLeague = `{"roster_positions":["QB","RB","WR","FLEX"]}`
 
 func evaluateRosterDefaultUser(t *testing.T, s *Server) any {
 	t.Helper()
-	props, _ := s.tools["evaluate_roster"].InputSchema[schemaProperties].(map[string]any)
+	props, _ := listedSchema(t, s, "evaluate_roster")[schemaProperties].(map[string]any)
 	prop, _ := props[paramUserID].(map[string]any)
 	return prop[schemaDefault]
 }
@@ -37,8 +37,8 @@ func TestDefaultUserID(t *testing.T) {
 	if got := evaluateRosterDefaultUser(t, s); got != nil {
 		t.Fatalf("default user_id = %v, want nil without a default user", got)
 	}
-	req, _ := s.tools["evaluate_roster"].InputSchema[schemaRequired].([]string)
-	if !slices.Contains(req, paramUserID) {
+	req, _ := listedSchema(t, s, "evaluate_roster")[schemaRequired].([]any)
+	if !slices.Contains(req, any(paramUserID)) {
 		t.Fatalf("required = %v, want %s required when no default user is configured", req, paramUserID)
 	}
 
@@ -46,11 +46,11 @@ func TestDefaultUserID(t *testing.T) {
 	if got := evaluateRosterDefaultUser(t, s); got != "42" {
 		t.Errorf("schema default user_id = %v, want 42", got)
 	}
-	req, _ = s.tools["evaluate_roster"].InputSchema[schemaRequired].([]string)
-	if slices.Contains(req, paramUserID) {
+	req, _ = listedSchema(t, s, "evaluate_roster")[schemaRequired].([]any)
+	if slices.Contains(req, any(paramUserID)) {
 		t.Errorf("required = %v, want %s optional once a default user is configured", req, paramUserID)
 	}
-	study, _ := s.tools["get_study_material"].InputSchema[schemaProperties].(map[string]any)
+	study, _ := listedSchema(t, s, "get_study_material")[schemaProperties].(map[string]any)
 	user, _ := study[paramUserID].(map[string]any)
 	rosters, _ := study["include_roster_context"].(map[string]any)
 	if user[schemaDefault] != "42" || rosters[schemaDefault] != true {

@@ -202,6 +202,15 @@ linters:
       - path: internal/sleeper/.*\.go
         linters:
           - tagliatelle
+      # The arguments of the MCP tools are snake_case as well, and the description of
+      # one is a struct tag, which cannot be broken into lines.
+      - path: internal/mcp/.*\.go
+        linters:
+          - tagliatelle
+      - path: internal/mcp/.*\.go
+        source: 'jsonschema:"'
+        linters:
+          - lll
 
     paths:
       - vendor

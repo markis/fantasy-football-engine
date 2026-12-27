@@ -424,7 +424,7 @@ func TestHandleHTTPHealth(t *testing.T) {
 		if body["status"] != "ok" || body["service"] != "fantasy-football-engine" {
 			t.Fatalf("%s: body wrong: %v", path, body)
 		}
-		if n := len(s.tools); body[toolsKey] != any(float64(n)) {
+		if n := s.toolCount; body[toolsKey] != any(float64(n)) {
 			t.Fatalf("%s: tool count wrong: %v", path, body[toolsKey])
 		}
 	}
@@ -565,8 +565,9 @@ func TestToolsCallRejectsWronglyTypedArguments(t *testing.T) {
 // would skip the check.
 func TestAllRegisteredToolsDeclareCheckedTypes(t *testing.T) {
 	checked := []string{schemaTypeString, schemaTypeInteger, schemaTypeNumber, schemaTypeBoolean, schemaTypeArray}
-	for name, tl := range New(":0", nil, &Config{HasSleeperToken: true}).tools {
-		props, _ := tl.InputSchema[schemaProperties].(map[string]any)
+	for name, tl := range listTools(t, connectClient(t, New(":0", nil, &Config{HasSleeperToken: true}))) {
+		schema, _ := tl.InputSchema.(map[string]any)
+		props, _ := schema[schemaProperties].(map[string]any)
 		for arg, raw := range props {
 			prop, _ := raw.(map[string]any)
 			typ, _ := prop[schemaType].(string)
@@ -723,6 +724,7 @@ func TestAllRegisteredToolsRequiredValidation(t *testing.T) {
 		if len(required) == 0 {
 			continue
 		}
+		properties, _ := schema[schemaProperties].(map[string]any)
 		checked++
 		args := make([]string, 0, len(required))
 		null, blank := map[string]any{}, map[string]any{}
@@ -730,6 +732,9 @@ func TestAllRegisteredToolsRequiredValidation(t *testing.T) {
 			arg, _ := item.(string)
 			args = append(args, arg)
 			null[arg], blank[arg] = nil, "   "
+			if property, _ := properties[arg].(map[string]any); property[schemaType] == schemaTypeArray {
+				blank[arg] = nil // a blank string is refused too, but because it is no list
+			}
 		}
 		want := "missing required argument(s): " + strings.Join(args, ", ")
 		for _, sent := range []map[string]any{{}, null, blank} {
