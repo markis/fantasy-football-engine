@@ -298,3 +298,28 @@ func TestIntegration_UpgradeRebuildsStories(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+func TestIntegration_UpgradeRedoesSummariesWithoutContent(t *testing.T) {
+	pool := dbtest.Empty(t)
+	pool.RunFirstMigrations(t, slices.Index(db.MigrationVersions(t), "018_empty_summaries"))
+	dbtest.Exec(t, pool, `
+		INSERT INTO news_item (source_id, title, news_story, news_story_generated_at, news_story_model)
+		SELECT source.id, a.title, a.text, now(), 'm' FROM (SELECT id FROM source LIMIT 1) AS source, (VALUES
+			('tracker', 'No blurb can be written from the inputs provided.'),
+			('ratings', 'The article body and Atomic Facts are both empty.'),
+			('news', 'Josh Allen was limited in practice.'),
+			('skipped', NULL)
+		) AS a (title, text)`)
+	if err := pool.RunMigrations(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	queued := dbtest.Rows[string](t, pool, `
+		SELECT title FROM news_item
+		WHERE news_story IS NULL AND news_story_generated_at IS NULL AND news_story_model IS NULL ORDER BY title`)
+	if want := []string{"ratings", "tracker"}; !slices.Equal(queued, want) {
+		t.Errorf("%q get a new summary, want %q", queued, want)
+	}
+	if kept := dbtest.Rows[int](t, pool, "SELECT count(*)::int FROM news_item WHERE news_story_generated_at IS NOT NULL"); kept[0] != 2 {
+		t.Errorf("%d articles are unchanged, want 2", kept[0])
+	}
+}

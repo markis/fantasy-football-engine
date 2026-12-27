@@ -164,8 +164,7 @@ func TestGetStudyMaterialDigest(t *testing.T) {
 		stagedReply{"make_interval(hours => '48' ) AS recent", storyRows(
 			[]string{newsTestID1, "Allen returns", "0.9", newsTestTime, newsTestTime, "4"},
 		)},
-		// The digest is for fantasy managers: irrelevant news stays out.
-		stagedReply{"make_interval(hours => '48' ) AND ni.is_relevant = true ORDER BY", recentNewsRows(
+		stagedReply{"make_interval(hours => '48' ) ORDER BY", recentNewsRows(
 			[]string{newsTestID1, "Allen practices", "https://example.com/1", newsTestTime, "Full session.", "ESPN", "t"},
 			[]string{newsTestID2, "Kelce rests", "https://example.com/2", newsTestTime, "NULL", "NFL", "t"},
 		)},
@@ -194,7 +193,8 @@ _Generated for the last 48 hours._
 	}
 	stories, _ := got["stories"].([]map[string]any)
 	news, _ := got["recent_news"].([]map[string]any)
-	if len(stories) != 1 || stories[0]["title"] != "Allen returns" || len(news) != 2 || news[1]["title"] != "Kelce rests" {
+	if len(stories) != 1 || stories[0]["title"] != "Allen returns" || len(news) != 2 || news[1]["title"] != "Kelce rests" ||
+		news[0]["story"] != nil { // the digest has it
 		t.Errorf("structured data: got stories %v and news %v", stories, news)
 	}
 }

@@ -50,6 +50,10 @@ func TestStoryBatch_RecordsOutcome(t *testing.T) {
 		"nothing to write about": {
 			item: scriptedTexts("Title", " ", nil), skipped: "'skipped:empty'", want: StoryResult{Processed: 1},
 		},
+		"model finds nothing": {
+			item: article, facts: storyFacts(), answer: "NONE",
+			skipped: "'skipped:nothing'", prompt: []string{}, want: StoryResult{Processed: 1},
+		},
 		"unusable answer": {
 			item: article, facts: storyFacts(), answer: "No story.",
 			skipped: "'skipped:invalid'", prompt: []string{}, want: StoryResult{Errors: 1},
@@ -105,6 +109,24 @@ func TestStoryBatch_RecordsOutcome(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestFoundNothing(t *testing.T) {
+	for answer, want := range map[string]bool{
+		"NONE":                 true,
+		" None.\n":             true,
+		"```\nNONE\n```":       true,
+		"NONE - betting picks": true,
+		"No verifiable facts were provided, so no blurb can be written.":                     true,
+		"The article body and atomic facts are both empty, leaving no details to summarize.": true,
+		"None of the Bills receivers practiced, so managers should look elsewhere.":          false,
+		usableStory: false,
+		"":          false,
+	} {
+		if got := foundNothing(answer); got != want {
+			t.Errorf("foundNothing(%q) = %v, want %v", answer, got, want)
+		}
 	}
 }
 

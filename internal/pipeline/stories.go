@@ -54,6 +54,11 @@ Rules:
 - Plain, direct fantasy voice — not clickbait, not chatty. No hashtags, emojis,
   or call-to-action language.
 - If the facts and summary disagree, prefer the facts (they're verified).
+- The list of facts can be empty. Then use the headline, summary and body. If
+  they hold only one piece of news, one sentence is enough.
+- If there is no news and no advice about any player or team, not even in the
+  headline, output only the word NONE, for example when an article only
+  describes a tool. Never write about the inputs or about this task.
 - Do NOT include the source URL or "according to <source>".
 - Output ONLY the blurb — no JSON, no markdown fences, no preamble.
 - TEMPORAL ACCURACY: Only describe an injury, transaction, or depth-chart move
@@ -133,7 +138,8 @@ func (g *StoryGenerator) GenerateBatch(ctx context.Context, limit int) (*StoryRe
 			result.StoriesGenerated++
 		}
 	}
-	slog.Info("story generation complete", "generated", result.StoriesGenerated, "errors", result.Errors)
+	slog.Info("story generation complete", "generated", result.StoriesGenerated,
+		"nothing_to_write", result.Processed-result.StoriesGenerated, "errors", result.Errors)
 	return result, outcomes.Err(ctx, "generate stories")
 }
 
@@ -171,6 +177,10 @@ func (g *StoryGenerator) generateOne(ctx context.Context, itemID uuid.UUID) (boo
 		return false, fmt.Errorf("llm: %w", err)
 	}
 
+	if foundNothing(raw) {
+		g.markStorySkipped(ctx, itemID, "nothing")
+		return false, nil
+	}
 	story := validateStory(raw)
 	if story == "" {
 		g.markStorySkipped(ctx, itemID, "invalid")
@@ -292,6 +302,15 @@ var (
 	codeFenceEndRe   = regexp.MustCompile("\\s*```$")
 	listLineRe       = regexp.MustCompile(`^\s*[-*]\s|^\s*\d+\.\s`)
 )
+
+// nothingRe matches the answer NONE, with or without an explanation, and texts
+// about the task instead of the article.
+var nothingRe = regexp.MustCompile(`^\W*(NONE\b|(?i:none)\W*$)|(?i:\b(blurb|atomic facts?)\b)`)
+
+// foundNothing reports whether the model had nothing to write about.
+func foundNothing(answer string) bool {
+	return nothingRe.MatchString(answer)
+}
 
 func validateStory(text string) string {
 	text = strings.TrimSpace(text)

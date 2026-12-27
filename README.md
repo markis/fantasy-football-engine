@@ -115,7 +115,7 @@ leaguemates play in.
 - `evaluate_roster` — a team's players with trade values, its value by position and by age, and its [zone](#team-zones) in the league
 - `evaluate_league` — the totals, zone and most valuable players of every team (or the named managers or one `roster_id`) in one call; `include_players` returns what `evaluate_roster` does for each
 - `evaluate_trade` — trade proposal data (both sides' values, delta); players and draft picks, such as `2027 1st` or `2027 early 1st`
-- `get_study_material` — digest for agent self-study
+- `get_study_material` — digest for agent self-study: top stories and relevant news of the last hours, without betting and without articles that hold nothing for fantasy managers
 
 ### Team zones
 

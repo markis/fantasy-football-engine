@@ -70,7 +70,7 @@ func TestServiceStoriesAndRecentNewsResults(t *testing.T) {
 		},
 		{"id": ids[3], "title": "Practice notes", "url": "", "source": "", "is_relevant": false},
 	})
-	query := wire.statements("FROM news_item ni")[0]
+	query := wire.statements("FROM news_item ni JOIN source")[0]
 	if !slices.Equal(query.args, []string{"10"}) || strings.Contains(query.sql, "ni.is_relevant = true") {
 		t.Errorf("news arguments = %q, want the default of 10 items, relevant or not:\n%s", query.args, query.sql)
 	}
@@ -106,7 +106,7 @@ _Generated for the last 48 hours._
 	if hours := wire.statements("AS importance")[0].args[0]; hours != "48" {
 		t.Errorf("stories of the last %s hours, want 48", hours)
 	}
-	if sql := wire.statements("FROM news_item ni")[0].sql; !strings.Contains(sql, "ni.is_relevant = true") {
+	if sql := wire.statements("FROM news_item ni JOIN source")[0].sql; !strings.Contains(sql, "ni.is_relevant = true") {
 		t.Errorf("the digest holds irrelevant news:\n%s", sql)
 	}
 }
