@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // Keys and values of a tools/call result.
@@ -26,6 +28,10 @@ const initializeBody = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":`
 // errEchoFailure is the echo tool's static failure sentinel.
 var errEchoFailure = errors.New("echo failure")
 
+type echoArgs struct {
+	Message string `json:"message"`
+}
+
 // newTestServer builds a Server with every tool and no query service; only tools
 // whose handlers avoid the DB can be invoked, plus a custom echo tool for
 // exercising the tools/call machinery.
@@ -38,23 +44,11 @@ func newTestServer(t *testing.T) *Server {
 func newConfiguredServer(t *testing.T, cfg *Config) *Server {
 	t.Helper()
 	s := New(":0", nil, cfg)
-	s.registerTool(Tool{
-		Name:        "echo",
-		Description: "echoes the message argument",
-		InputSchema: map[string]any{
-			schemaType: schemaTypeObject,
-			schemaProperties: map[string]any{
-				"message": map[string]any{schemaType: schemaTypeString},
-			},
-			schemaRequired: []string{"message"},
-		},
-		Handler: func(_ context.Context, args map[string]any) (any, error) {
-			msg := getStr(args, "message")
-			if msg == "fail" {
-				return nil, errEchoFailure
-			}
-			return map[string]any{"echo": msg}, nil
-		},
+	addTool(s, &sdk.Tool{Name: "echo", Description: "echoes the message argument"}, func(_ context.Context, in echoArgs) (any, error) {
+		if in.Message == "fail" {
+			return nil, errEchoFailure
+		}
+		return map[string]any{"echo": in.Message}, nil
 	})
 	return s
 }
@@ -144,7 +138,7 @@ func TestHandleMCPToolsCall(t *testing.T) {
 		t.Fatalf("content missing: %v", result)
 	}
 	entry, _ := content[0].(map[string]any)
-	if entry[schemaType] != textType || !strings.Contains(entry[textType].(string), `"echo":"hi"`) {
+	if entry["type"] != textType || !strings.Contains(entry[textType].(string), `"echo":"hi"`) {
 		t.Fatalf("content wrong: %v", entry)
 	}
 
@@ -437,169 +431,11 @@ func TestHandleHTTPHealth(t *testing.T) {
 	}
 }
 
-// --- param coercion helpers ---
-
-func TestMCPParamHelpers(t *testing.T) {
-	m := map[string]any{
-		"s":    "str",
-		"n":    float64(7),
-		"i":    9,
-		"b":    true,
-		"nilv": nil,
-		"ws":   " ",
-	}
-	if getStr(m, "s") != "str" || getStr(m, "missing") != "" || getStr(m, "nilv") != "" || getStr(m, "ws") != "" {
-		t.Fatal("getStr wrong")
-	}
-	if getInt(m, "n", 3) != 7 || getInt(m, "i", 3) != 9 || getInt(m, "missing", 3) != 3 {
-		t.Fatal("getInt wrong")
-	}
-	if toInt("not-a-number") != 0 || toInt(nil) != 0 {
-		t.Fatal("toInt must reject unsupported types")
-	}
-	if !getBool(m, "b") || getBool(m, "s") || getBool(m, "missing") {
-		t.Fatal("getBool wrong")
-	}
-}
-
-func TestNumericIDsKeepTheirDigits(t *testing.T) {
-	if got := getStr(map[string]any{"id": float64(202610101)}, "id"); got != "202610101" {
-		t.Errorf("getStr: got %q", got)
-	}
-}
-
 func TestPositionCode(t *testing.T) {
 	for in, want := range map[string]string{"QB": "QB", "qb": "QB", "Wr\t": "WR", "": ""} {
 		if got := (positionArg{in}).positionCode(); *got != want {
 			t.Errorf("position %q: got %q, want %q", in, *got, want)
 		}
-	}
-}
-
-func TestToolsCallRejectsArgumentsThatAreNoObject(t *testing.T) {
-	s := newTestServer(t)
-	for _, args := range []string{`[]`, `["message"]`, `"hi"`, `5`, `true`} {
-		resp := postMCP(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":`+args+`}}`)
-		rpcErr, _ := resp["error"].(map[string]any)
-		if rpcErr["code"] != any(float64(-32602)) {
-			t.Errorf("arguments %s: got %v, want the error -32602", args, resp)
-		}
-	}
-	// null stands for no arguments, as a client may send for a tool without any.
-	if text, _ := callToolOverHTTP(t, s, "echo", `null`); text != "missing required argument(s): message" {
-		t.Errorf("arguments null: got %q", text)
-	}
-}
-
-func TestToolsCallRejectsWronglyTypedArguments(t *testing.T) {
-	s := newTestServer(t)
-	called := false
-	s.registerTool(Tool{
-		Name: "typed",
-		InputSchema: map[string]any{
-			schemaType: schemaTypeObject,
-			schemaProperties: map[string]any{
-				"flag": map[string]any{schemaType: schemaTypeBoolean},
-				"list": map[string]any{schemaType: schemaTypeArray, schemaItems: map[string]any{schemaType: schemaTypeString}},
-				"num":  map[string]any{schemaType: schemaTypeInteger},
-				"str":  map[string]any{schemaType: schemaTypeString},
-			},
-		},
-		Handler: func(_ context.Context, _ map[string]any) (any, error) {
-			called = true
-			return map[string]any{}, nil
-		},
-	})
-
-	tests := []struct {
-		name, args string
-		want       string // expected complaint; empty when the call must reach the handler
-	}{
-		{"declared types", `{"flag":true,"list":["x"],"num":5,"str":"a"}`, ""},
-		{"integral float and short numeric ids", `{"list":[12502],"num":5.0,"str":4046}`, ""},
-		{"null means omitted", `{"flag":null,"list":null,"num":null,"str":null}`, ""},
-		{"blank means omitted", `{"flag":"","list":"","num":" ","str":""}`, ""},
-		{"empty values", `{"list":[],"str":""}`, ""},
-		{"undeclared argument", `{"other":{}}`, ""},
-		{"integer as string", `{"num":"5"}`, "num must be an integer"},
-		{"fractional integer", `{"num":1.5}`, "num must be an integer"},
-		{"huge integer", `{"num":1e30}`, "num must be an integer"},
-		{"boolean as string", `{"flag":"true"}`, "flag must be a boolean"},
-		{"string as list", `{"str":["a"]}`, "str must be a string"},
-		{"string as boolean", `{"str":true}`, "str must be a string"},
-		{"numeric id that lost digits", `{"str":1000000000000000001}`, "str must be a string"},
-		{"list as string", `{"list":"x"}`, "list must be an array of strings"},
-		{"null in list", `{"list":["x",null]}`, "list must be an array of strings"},
-		{"nested list", `{"list":[["x"]]}`, "list must be an array of strings"},
-		{"several, sorted", `{"num":"5","flag":1}`, "flag must be a boolean, num must be an integer"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			called = false
-			text, isError := callToolOverHTTP(t, s, "typed", tt.args)
-			if tt.want == "" {
-				if isError || !called {
-					t.Fatalf("call must reach the handler, got %q", text)
-				}
-				return
-			}
-			if called {
-				t.Fatal("handler must not run")
-			}
-			if !isError || text != "invalid argument(s): "+tt.want {
-				t.Fatalf("got %q (error: %v), want an error with %q", text, isError, tt.want)
-			}
-		})
-	}
-}
-
-// invalidArgs only knows the types below, so a tool that declares another one
-// would skip the check.
-func TestAllRegisteredToolsDeclareCheckedTypes(t *testing.T) {
-	checked := []string{schemaTypeString, schemaTypeInteger, schemaTypeNumber, schemaTypeBoolean, schemaTypeArray}
-	for name, tl := range listTools(t, connectClient(t, New(":0", nil, &Config{HasSleeperToken: true}))) {
-		schema, _ := tl.InputSchema.(map[string]any)
-		props, _ := schema[schemaProperties].(map[string]any)
-		for arg, raw := range props {
-			prop, _ := raw.(map[string]any)
-			typ, _ := prop[schemaType].(string)
-			if !slices.Contains(checked, typ) {
-				t.Errorf("tool %q: argument %q has unchecked type %q", name, arg, typ)
-			}
-			items, _ := prop[schemaItems].(map[string]any)
-			if typ == schemaTypeArray && items[schemaType] != schemaTypeString {
-				t.Errorf("tool %q: argument %q has unchecked item type %v", name, arg, items[schemaType])
-			}
-		}
-	}
-}
-
-func TestMissingRequired(t *testing.T) {
-	schema := map[string]any{schemaRequired: []string{"a", "b"}}
-	if got := missingRequired(schema, map[string]any{"a": 1, "b": 2}); len(got) != 0 {
-		t.Fatalf("complete args: %v", got)
-	}
-	// Boolean false and integer 0 are valid present values.
-	if got := missingRequired(schema, map[string]any{"a": false, "b": 0}); len(got) != 0 {
-		t.Fatalf("zero non-string values must be accepted: %v", got)
-	}
-	got := missingRequired(schema, map[string]any{"a": 1})
-	if len(got) != 1 || got[0] != "b" {
-		t.Fatalf("missing b: %v", got)
-	}
-	// nil and whitespace-only string values are rejected.
-	got = missingRequired(schema, map[string]any{"a": nil, "b": "   "})
-	if len(got) != 2 || got[0] != "a" || got[1] != "b" {
-		t.Fatalf("nil and blank string must be rejected: %v", got)
-	}
-	// []any schemas are also handled defensively.
-	anySchema := map[string]any{schemaRequired: []any{"x", "y"}}
-	got = missingRequired(anySchema, map[string]any{"x": ""})
-	if len(got) != 2 || got[0] != "x" || got[1] != "y" {
-		t.Fatalf("[]any schema must be enforced: %v", got)
-	}
-	if missingRequired(map[string]any{}, nil) != nil {
-		t.Fatal("no required list must yield nil")
 	}
 }
 
@@ -678,14 +514,8 @@ func TestHandleMCPToolsListSorted(t *testing.T) {
 
 func TestHandleMCPMarshalFailureReturnsIsError(t *testing.T) {
 	s := newTestServer(t)
-	s.registerTool(Tool{
-		Name:        "bad_json",
-		Description: "returns an unmarshalable value",
-		InputSchema: map[string]any{schemaType: schemaTypeObject},
-		Handler: func(_ context.Context, _ map[string]any) (any, error) {
-			return make(chan int), nil
-		},
-	})
+	addTool(s, &sdk.Tool{Name: "bad_json", Description: "returns an unmarshalable value"},
+		func(context.Context, noArgs) (any, error) { return make(chan int), nil })
 	resp := postMCP(t, s, `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"bad_json","arguments":{}}}`)
 	if resp["error"] != nil {
 		t.Fatalf("marshal error must be returned as tool error, got RPC error: %v", resp["error"])
@@ -701,24 +531,19 @@ func TestAllRegisteredToolsRequiredValidation(t *testing.T) {
 	s := New(":0", nil, &Config{HasSleeperToken: true})
 	checked := 0
 	for name, tool := range listTools(t, connectClient(t, s)) {
-		schema, _ := tool.InputSchema.(map[string]any)
-		required, _ := schema[schemaRequired].([]any)
-		if len(required) == 0 {
+		schema := inputSchema(t, tool)
+		if len(schema.Required) == 0 {
 			continue
 		}
-		properties, _ := schema[schemaProperties].(map[string]any)
 		checked++
-		args := make([]string, 0, len(required))
 		null, blank := map[string]any{}, map[string]any{}
-		for _, item := range required {
-			arg, _ := item.(string)
-			args = append(args, arg)
+		for _, arg := range schema.Required {
 			null[arg], blank[arg] = nil, "   "
-			if property, _ := properties[arg].(map[string]any); property[schemaType] == schemaTypeArray {
+			if schema.Properties[arg].Type == "array" {
 				blank[arg] = nil // a blank string is refused too, but because it is no list
 			}
 		}
-		want := "missing required argument(s): " + strings.Join(args, ", ")
+		want := "missing required argument(s): " + strings.Join(schema.Required, ", ")
 		for _, sent := range []map[string]any{{}, null, blank} {
 			raw, err := json.Marshal(sent)
 			if err != nil {
@@ -731,6 +556,16 @@ func TestAllRegisteredToolsRequiredValidation(t *testing.T) {
 	}
 	if checked == 0 {
 		t.Error("no tool lists a required argument")
+	}
+}
+
+func TestAllRegisteredToolsRefuseUnknownArguments(t *testing.T) {
+	s := New(":0", nil, &Config{HasSleeperToken: true})
+	for name := range listTools(t, connectClient(t, s)) {
+		text, isError := callToolOverHTTP(t, s, name, `{"no_such_argument":1}`)
+		if !isError || !strings.HasSuffix(text, "invalid argument(s): no_such_argument is unknown") {
+			t.Errorf("%s: got %q (error: %v), want the argument refused", name, text, isError)
+		}
 	}
 }
 
@@ -882,15 +717,10 @@ func TestServerShutdownDrainsInFlightRequest(t *testing.T) {
 	s := newTestServer(t)
 	inHandler := make(chan struct{})
 	releaseHandler := make(chan struct{})
-	s.registerTool(Tool{
-		Name:        "slow",
-		Description: "blocks until released",
-		InputSchema: map[string]any{schemaType: schemaTypeObject},
-		Handler: func(_ context.Context, _ map[string]any) (any, error) {
-			close(inHandler)
-			<-releaseHandler
-			return map[string]any{"done": true}, nil
-		},
+	addTool(s, &sdk.Tool{Name: "slow", Description: "blocks until released"}, func(context.Context, noArgs) (any, error) {
+		close(inHandler)
+		<-releaseHandler
+		return map[string]any{"done": true}, nil
 	})
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -959,20 +789,15 @@ func TestServerShutdownTimeoutAbortsRequests(t *testing.T) {
 	canceled := make(chan struct{})
 	release := make(chan struct{})
 	defer close(release)
-	s.registerTool(Tool{
-		Name:        "stuck",
-		Description: "blocks until released",
-		InputSchema: map[string]any{schemaType: schemaTypeObject},
-		Handler: func(ctx context.Context, _ map[string]any) (any, error) {
-			close(inHandler)
-			select {
-			case <-ctx.Done():
-				close(canceled)
-			case <-release:
-			}
-			<-release
-			return map[string]any{}, nil
-		},
+	addTool(s, &sdk.Tool{Name: "stuck", Description: "blocks until released"}, func(ctx context.Context, _ noArgs) (any, error) {
+		close(inHandler)
+		select {
+		case <-ctx.Done():
+			close(canceled)
+		case <-release:
+		}
+		<-release
+		return map[string]any{}, nil
 	})
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

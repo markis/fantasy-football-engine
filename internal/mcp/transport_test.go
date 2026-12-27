@@ -23,19 +23,15 @@ func newBlockingServer(t *testing.T) (*Server, <-chan struct{}, <-chan bool) {
 	t.Helper()
 	started, canceled := make(chan struct{}, 1), make(chan bool, 1)
 	s := New(":0", nil, &Config{})
-	s.registerTool(Tool{
-		Name:        "blocks",
-		InputSchema: map[string]any{schemaType: schemaTypeObject},
-		Handler: func(ctx context.Context, _ map[string]any) (any, error) {
-			started <- struct{}{}
-			select {
-			case <-ctx.Done():
-				canceled <- true
-			case <-time.After(2 * time.Second):
-				canceled <- false
-			}
-			return statusOK, nil
-		},
+	addTool(s, &sdk.Tool{Name: "blocks"}, func(ctx context.Context, _ noArgs) (any, error) {
+		started <- struct{}{}
+		select {
+		case <-ctx.Done():
+			canceled <- true
+		case <-time.After(2 * time.Second):
+			canceled <- false
+		}
+		return statusOK, nil
 	})
 	return s, started, canceled
 }

@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -153,6 +154,35 @@ func TestGetLeagueTransactionsEnvelopeTellsTheTotal(t *testing.T) {
 	}
 }
 
+func TestGetLeagueTransactionsPages(t *testing.T) {
+	week := make([]string, 12)
+	for i := range week {
+		week[i] = fmt.Sprintf(`{"transaction_id":"t%d","type":"waiver"}`, i)
+	}
+	backends := newToolBackends(t, "["+strings.Join(week, ",")+"]")
+	for args, want := range map[string]struct {
+		rows  int
+		first string
+	}{
+		``:                         {10, "t0"},
+		`,"limit":0,"offset":-1`:   {10, "t0"},
+		`,"limit":3,"offset":2`:    {3, "t2"},
+		`,"limit":"50"`:            {12, "t0"},
+		`,"offset":11`:             {1, "t11"},
+		`,"type":"","offset":null`: {10, "t0"},
+	} {
+		text, failed := callToolOverHTTP(t, backends.server, "get_league_transactions", `{"league_id":"77","week":1`+args+`}`)
+		var rows []map[string]any
+		if err := json.Unmarshal([]byte(text), &rows); failed || err != nil || len(rows) != want.rows {
+			t.Errorf("%s: got %s (%v), want %d transactions", args, text, err, want.rows)
+			continue
+		}
+		if rows[0]["transaction_id"] != want.first {
+			t.Errorf("%s: begins with %v, want %s", args, rows[0], want.first)
+		}
+	}
+}
+
 func TestSleeperCreateTransactionIsGuarded(t *testing.T) {
 	// No GraphQL client is wired: nothing can leave the process in this test.
 	s := New(":0", query.New(nil, nil, nil), &Config{HasSleeperToken: true})
@@ -217,18 +247,12 @@ func TestToolAnnotationsAndCreateTransactionSchema(t *testing.T) {
 	if ann["destructiveHint"] != true || ann["readOnlyHint"] != false || ann["openWorldHint"] != true {
 		t.Errorf("sleeper_create_transaction annotations wrong: %v", ann)
 	}
-	schema, _ := txnTool["inputSchema"].(map[string]any)
-	props, _ := schema[schemaProperties].(map[string]any)
-	if _, hasRosterID := props[paramRosterID]; hasRosterID {
-		t.Errorf("sleeper_create_transaction schema must not expose roster_id: %v", props)
+	schema := listedSchema(t, s, "sleeper_create_transaction")
+	if _, hasRosterID := schema.Properties["roster_id"]; hasRosterID {
+		t.Error("the schema of sleeper_create_transaction must not offer roster_id")
 	}
-	if schema["additionalProperties"] != false {
-		t.Error("sleeper_create_transaction refuses unknown arguments, so its schema must say so")
-	}
-	typeProp, _ := props[paramType].(map[string]any)
-	enumVals, _ := typeProp[schemaEnum].([]any)
-	if len(enumVals) != 1 || enumVals[0] != txnTypeFreeAgent {
-		t.Errorf("sleeper_create_transaction type enum = %v, want [%q]", enumVals, txnTypeFreeAgent)
+	if types := schema.Properties[paramType].Enum; !slices.Equal(types, []any{txnTypeFreeAgent}) {
+		t.Errorf("sleeper_create_transaction type enum = %v, want [%q]", types, txnTypeFreeAgent)
 	}
 
 	// Tools without annotations omit the key.

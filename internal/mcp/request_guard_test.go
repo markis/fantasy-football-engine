@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"ff-engine/internal/health"
 )
 
@@ -17,13 +19,9 @@ func newGuardServer(t *testing.T) (*Server, *int) {
 	t.Helper()
 	s := New(":0", nil, &Config{AuthToken: "s3cret", HealthChecker: health.New(nil)}) // no pool: the database check fails
 	calls := new(int)
-	s.registerTool(Tool{
-		Name:        "effect",
-		InputSchema: map[string]any{schemaType: schemaTypeObject},
-		Handler: func(context.Context, map[string]any) (any, error) {
-			*calls++
-			return statusOK, nil
-		},
+	addTool(s, &sdk.Tool{Name: "effect"}, func(context.Context, noArgs) (any, error) {
+		*calls++
+		return statusOK, nil
 	})
 	return s, calls
 }

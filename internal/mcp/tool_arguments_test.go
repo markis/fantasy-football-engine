@@ -215,6 +215,7 @@ func TestSemanticSearchToolsEmbedTheQuery(t *testing.T) {
 func TestSleeperRESTToolArguments(t *testing.T) {
 	list := []toolCallCase{
 		{tool: "get_user_leagues", args: `{"user_id":"u1","season":"2025"}`, want: []string{"GET /user/u1/leagues/nfl/2025"}},
+		{tool: "get_user_leagues", args: `{"user_id":"u1","season":"2024","full":true}`, want: []string{"GET /user/u1/leagues/nfl/2024"}},
 		{tool: "get_league_rosters", args: `{"league_id":"1"}`, want: []string{"GET /league/1/rosters"}},
 		{tool: "get_league_users", args: `{"league_id":"1"}`, want: []string{"GET /league/1/users"}},
 		{tool: "get_league_matchups", args: `{"league_id":"1","week":5}`, want: []string{"GET /league/1/matchups/5"}},
@@ -358,6 +359,25 @@ func TestGetPlayersResolvesTheWholeListInOneStatement(t *testing.T) {
 	}
 }
 
+func TestGetLeagueRostersReturnsOneByID(t *testing.T) {
+	backends := newToolBackends(t, `[{"roster_id":1,"owner_id":"u1","players":["4046"]},{"roster_id":2,"owner_id":"u2","players":["8136"]}]`)
+	for args, want := range map[string]int{
+		`{"league_id":"lg-fc"}`:                                      2,
+		`{"league_id":"lg-fc","roster_id":2}`:                        1,
+		`{"league_id":"lg-fc","roster_id":2,"include_players":true}`: 1,
+	} {
+		text, failed := callToolOverHTTP(t, backends.server, "get_league_rosters", args)
+		var rosters []map[string]any
+		if err := json.Unmarshal([]byte(text), &rosters); failed || err != nil || len(rosters) != want {
+			t.Errorf("%s: got %s (%v), want %d rosters", args, text, err, want)
+			continue
+		}
+		if last := rosters[want-1]; last["roster_id"] != 2.0 {
+			t.Errorf("%s: got %v, want roster 2", args, last)
+		}
+	}
+}
+
 // One call resolves a whole league's rosters, instead of one get_players per team.
 func TestGetLeagueRostersIncludePlayersResolvesTheLeagueInOneQuery(t *testing.T) {
 	rosters := `[{"roster_id": 1, "owner_id": "u1", "players": ["4046", "8136"]},` +
@@ -486,11 +506,9 @@ func TestEvaluateLeagueLimitsUserIDs(t *testing.T) {
 }
 
 func TestEvaluateTradeDescribesBothSides(t *testing.T) {
-	sides, _ := listedSchema(t, New(":0", nil, &Config{}), "evaluate_trade")[schemaProperties].(map[string]any)
-	give, _ := sides["give"].(map[string]any)
-	get, _ := sides["get"].(map[string]any)
-	if give[schemaDescription] == nil || give[schemaDescription] != get[schemaDescription] {
-		t.Errorf("give = %v, get = %v, want the same description", give, get)
+	sides := listedSchema(t, New(":0", nil, &Config{}), "evaluate_trade").Properties
+	if give, get := sides["give"].Description, sides["get"].Description; give == "" || give != get {
+		t.Errorf("give = %q, get = %q, want the same description", give, get)
 	}
 }
 
