@@ -89,7 +89,7 @@ const (
 	descPlayerRef   = "Name or Sleeper player ID, e.g. \"Josh Allen\" or \"4984\""
 	descUnclearName = "A name that fits several active players returns them as candidates, the most valuable first."
 
-	descPosition        = "Sleeper position code, e.g. QB, RB, WR, TE, K or DEF"
+	descPageEnvelope    = "Return {items,total,offset,next_offset} instead of a bare list"
 	descLeagueSuperflex = "Whether the league can start two quarterbacks. Omit it to use the league's own format; " +
 		"without a league it is false. Ignored for a league with a configured FantasyCalc market, which decides the format"
 	// descValueSource goes with every tool that prices the players of a league.

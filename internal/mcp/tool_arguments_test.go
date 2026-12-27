@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -89,13 +90,21 @@ func TestDatabaseToolArguments(t *testing.T) {
 			},
 			{
 				tool: "get_rankings", args: `{}`,
-				want: []string{"r.source = 'Dynasty Daddy' AND r.market = '14'", "LIMIT '15'"}, unwanted: []string{superflexColumn, "p.position ="},
+				want:     []string{"r.source = 'Dynasty Daddy' AND r.market = '14'", "LIMIT '15' OFFSET '0'"},
+				unwanted: []string{superflexColumn, "p.position ="},
 			},
+			{tool: "get_rankings", args: `{"market":3,"offset":30}`, want: []string{"r.source = 'FantasyCalc' AND r.market = '3'", "OFFSET '30'"}},
+			// Market 0 is a market, not one that is left out.
+			{tool: "get_rankings", args: `{"market":0}`, want: []string{"r.source = 'KeepTradeCut' AND r.market = '0'"}},
 			{
 				tool: "get_free_agents", args: `{"league_id":"1","position":"te","limit":4,"superflex":true}`,
 				want: []string{"'{11,22}'", "p.position = 'TE'", "LIMIT '4'", superflexColumn},
 			},
-			{tool: "get_free_agents", args: `{"league_id":"1"}`, want: []string{"LIMIT '15'"}, unwanted: []string{superflexColumn, "p.position ="}},
+			{
+				tool: "get_free_agents", args: `{"league_id":"1"}`,
+				want: []string{"LIMIT '15' OFFSET '0'"}, unwanted: []string{superflexColumn, "p.position ="},
+			},
+			{tool: "get_free_agents", args: `{"league_id":"1","offset":30}`, want: []string{"OFFSET '30'"}},
 			{
 				tool: "evaluate_roster", args: `{"league_id":"1","user_id":"u1","superflex":true}`,
 				want: []string{"'{11,22}'", superflexColumn},
@@ -298,9 +307,15 @@ func TestStatToolsPassLimit(t *testing.T) {
 // A pair that does not exist is refused: any other table would answer for it.
 func TestRankingsToolRefusesUnknownPair(t *testing.T) {
 	backends := newToolBackends(t, "")
-	text, isError := callToolOverHTTP(t, backends.server, "get_rankings", `{"source":"KeepTradeCut","market":2}`)
-	if !isError || !strings.Contains(text, "invalid source/market combination: source=KeepTradeCut market=2") {
-		t.Errorf("got %q (error: %v), want the pair refused by name", text, isError)
+	for args, want := range map[string]string{
+		`{"source":"KeepTradeCut","market":2}`: "source=KeepTradeCut market=2",
+		`{"source":"ktc"}`:                     "source=ktc",
+		`{"market":99}`:                        "market=99",
+	} {
+		text, isError := callToolOverHTTP(t, backends.server, "get_rankings", args)
+		if !isError || text != "Error: invalid source/market combination: "+want {
+			t.Errorf("%s: got %q (error: %v), want the pair refused by name", args, text, isError)
+		}
 	}
 	if sent := backends.take(); len(sent) != 0 {
 		t.Errorf("got requests %q, want none", sent)
@@ -473,6 +488,8 @@ func TestToolsLimitTheirArguments(t *testing.T) {
 	for _, tt := range []struct{ tool, args, arg string }{
 		{"get_player_news", `{"player_ids":[]}`, "player_ids"},
 		{"get_player_news", `{"player_ids":[` + strings.Repeat(`"1",`, 20) + `"1"]}`, "player_ids"},
+		{"get_players", `{"ids":[]}`, "ids"},
+		{"get_players", `{"ids":[` + strings.Repeat(`"1",`, 100) + `"1"]}`, "ids"},
 		{"search_facts", `{"query":"allen","min_similarity":1.5}`, "min_similarity"},
 		{"search_facts", `{"query":"allen","min_similarity":-0.1}`, "min_similarity"},
 	} {
@@ -519,8 +536,35 @@ func TestListToolsKeepBareArraysUnlessEnvelope(t *testing.T) {
 	}
 }
 
+func TestTrendingPlayersPages(t *testing.T) {
+	body := make([]string, 30)
+	for i := range body {
+		body[i] = fmt.Sprintf(`{"player_id":"%d","count":%d}`, i, 100-i)
+	}
+	backends := newToolBackends(t, "["+strings.Join(body, ",")+"]")
+	for args, want := range map[string]struct {
+		players int
+		first   string
+	}{
+		`{}`:                      {25, "0"},
+		`{"limit":0,"offset":-1}`: {25, "0"},
+		`{"limit":2,"offset":3}`:  {2, "3"},
+		`{"offset":29}`:           {1, "29"},
+	} {
+		text, failed := callToolOverHTTP(t, backends.server, "get_trending_players", args)
+		var players []map[string]any
+		if err := json.Unmarshal([]byte(text), &players); failed || err != nil || len(players) != want.players {
+			t.Errorf("%s: %.200s (%v), want %d players", args, text, err, want.players)
+			continue
+		}
+		if players[0]["player_id"] != want.first {
+			t.Errorf("%s: begins with %v, want player %s", args, players[0], want.first)
+		}
+	}
+}
+
 // A bare list could not say which source its values come from, so the free agents
-// always come in the envelope. It once was opt-in, and asking for it still works.
+// always come in the envelope.
 func TestFreeAgentsNameTheirValueSource(t *testing.T) {
 	backends := newToolBackends(t, `[{"roster_id":1,"owner_id":"u1","players":["4046"]}]`)
 	for _, tc := range []struct{ args, want string }{
@@ -529,7 +573,6 @@ func TestFreeAgentsNameTheirValueSource(t *testing.T) {
 		{`{"league_id":"lg-fc","superflex":false}`, `"format":"superflex"`}, // the market decides
 		{`{"league_id":"1"}`, `"source":"Dynasty Daddy"`},
 		{`{"league_id":"1"}`, `"format":"1QB"`},
-		{`{"league_id":"1","envelope":true}`, `"source":"Dynasty Daddy"`},
 	} {
 		text, failed := callToolOverHTTP(t, backends.server, "get_free_agents", tc.args)
 		if failed || !strings.HasPrefix(text, "{") || !strings.Contains(text, `"items":[]`) || !strings.Contains(text, tc.want) {

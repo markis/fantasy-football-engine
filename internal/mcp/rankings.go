@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -45,61 +46,25 @@ var rankingsMarketSource = map[int]string{
 //   - Only market: derive source from rankingsMarketSource.
 //   - Neither: default to Dynasty Daddy, market 14.
 //
-// Returns (source, market, true) on success, or ("", 0, false) if an
-// explicitly-passed source or market is unknown, non-numeric, or incompatible.
-func resolveRankingsSourceMarket(args map[string]any) (string, int, bool) {
-	source, ok := parseOptionalSource(args)
-	if !ok {
-		return "", 0, false
-	}
-	market, hasMkt, ok := parseOptionalMarket(args)
-	if !ok {
-		return "", 0, false
-	}
-
+// It refuses an unknown source or market, and a market of another source.
+func resolveRankingsSourceMarket(source string, market *int) (string, int, error) {
+	source = strings.TrimSpace(source)
+	allowed, known := rankingsSourceMarkets[source]
 	switch {
-	case source != "" && hasMkt:
-		allowed, validSrc := rankingsSourceMarkets[source]
-		if !validSrc || !slices.Contains(allowed, market) {
-			return "", 0, false
+	case source == "" && market == nil:
+		return rankingsSrcDynastyDaddy, rankingsDefaultMarket, nil
+	case source == "":
+		if source, known = rankingsMarketSource[*market]; known {
+			return source, *market, nil
 		}
-		return source, market, true
-	case source != "":
-		allowed, validSrc := rankingsSourceMarkets[source]
-		if !validSrc || len(allowed) == 0 {
-			return "", 0, false
+		return "", 0, fmt.Errorf("%w: market=%d", errInvalidRankingsSourceMarket, *market)
+	case market == nil:
+		if known {
+			return source, allowed[0], nil
 		}
-		return source, allowed[0], true
-	case hasMkt:
-		src, validMkt := rankingsMarketSource[market]
-		if !validMkt {
-			return "", 0, false
-		}
-		return src, market, true
-	default:
-		return rankingsSrcDynastyDaddy, rankingsDefaultMarket, true
+		return "", 0, fmt.Errorf("%w: source=%s", errInvalidRankingsSourceMarket, source)
+	case slices.Contains(allowed, *market):
+		return source, *market, nil
 	}
-}
-
-func parseOptionalSource(args map[string]any) (string, bool) {
-	srcArg, hasSrc := args["source"]
-	if !hasSrc || srcArg == nil {
-		return "", true
-	}
-	s, ok := srcArg.(string)
-	if !ok {
-		return "", false
-	}
-	return strings.TrimSpace(s), true
-}
-
-func parseOptionalMarket(args map[string]any) (int, bool, bool) {
-	if isMissingArg(args, "market") {
-		return 0, false, true
-	}
-	m, ok := parseInt(args["market"])
-	if !ok {
-		return 0, false, false
-	}
-	return m, true, true
+	return "", 0, fmt.Errorf("%w: source=%s market=%d", errInvalidRankingsSourceMarket, source, *market)
 }

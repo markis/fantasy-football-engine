@@ -91,7 +91,7 @@ func expectedType(prop map[string]any, val any) string {
 			return "a string"
 		}
 	case schemaTypeInteger:
-		if _, ok := parseInt(val); !ok {
+		if !isInt(val) {
 			return "an integer"
 		}
 	case schemaTypeNumber:
@@ -117,8 +117,7 @@ func isStringArg(val any) bool {
 	if _, ok := val.(string); ok {
 		return true
 	}
-	_, ok := parseInt(val)
-	return ok
+	return isInt(val)
 }
 
 // isStringListArg reports whether val is an array of string arguments. A null
@@ -128,17 +127,14 @@ func isStringListArg(val any) bool {
 	return ok && !slices.ContainsFunc(items, func(item any) bool { return !isStringArg(item) })
 }
 
-func parseInt(v any) (int, bool) {
+func isInt(v any) bool {
 	switch val := v.(type) {
 	case int:
-		return val, true
+		return true
 	case float64:
-		if math.Trunc(val) != val || math.Abs(val) >= maxExactInt {
-			return 0, false
-		}
-		return int(val), true
+		return math.Trunc(val) == val && math.Abs(val) < maxExactInt
 	default:
-		return 0, false
+		return false
 	}
 }
 
@@ -155,17 +151,6 @@ func parseFloat(v any) (float64, bool) {
 	default:
 		return 0, false
 	}
-}
-
-// positionArg returns the position filter, or nil without one. The player table
-// stores Sleeper's upper-case codes and queries match them exactly, so "qb"
-// would find nobody.
-func positionArg(args map[string]any) *string {
-	pos := strings.ToUpper(strings.TrimSpace(getStr(args, paramPosition)))
-	if pos == "" {
-		return nil
-	}
-	return &pos
 }
 
 func getStr(m map[string]any, key string) string {
