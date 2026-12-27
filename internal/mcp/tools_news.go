@@ -124,23 +124,6 @@ func (s *Server) registerNewsTools() {
 			return s.query.GetRecentNews(ctx, limit, relevant)
 		},
 	})
-	// Self-study
-	s.registerTool(Tool{
-		Name: "get_study_material",
-		Description: "Get a digest of the last hours for agent self-study: the top stories, and the relevant news with summaries, " +
-			"without betting articles. Returns the digest as markdown, and its stories and articles with links and dates.",
-		InputSchema: map[string]any{
-			schemaType: schemaTypeObject,
-			schemaProperties: map[string]any{
-				"hours": map[string]any{"type": "integer", "default": 24},
-			},
-		},
-		Annotations: map[string]any{readOnlyHint: true},
-		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			hours := getInt(args, "hours", 24)
-			return s.query.GetStudyMaterial(ctx, hours)
-		},
-	})
 }
 
 func (s *Server) registerNewsSearchTool(name, description string, search newsSearchFunc) {

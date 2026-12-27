@@ -6,6 +6,14 @@ import (
 	"ff-engine/internal/query"
 )
 
+// teamUser returns the user whose team a call is about.
+func (s *Server) teamUser(args map[string]any) string {
+	if userID := getStr(args, paramUserID); userID != "" {
+		return userID
+	}
+	return s.defaultUserID
+}
+
 // registerTeamTools registers the lineup, roster and trade assessment tools.
 func (s *Server) registerTeamTools() {
 	userIDProp := map[string]any{schemaType: schemaTypeString}
@@ -14,13 +22,6 @@ func (s *Server) registerTeamTools() {
 		userIDProp[schemaDefault] = s.defaultUserID
 	} else {
 		required = append(required, paramUserID)
-	}
-	// teamUser returns the user whose team a call is about.
-	teamUser := func(args map[string]any) string {
-		if userID := getStr(args, paramUserID); userID != "" {
-			return userID
-		}
-		return s.defaultUserID
 	}
 	s.registerTool(Tool{
 		Name: "get_lineup",
@@ -45,7 +46,7 @@ func (s *Server) registerTeamTools() {
 		},
 		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			return s.query.GetLineup(ctx, getStr(args, paramLeagueID), teamUser(args), getInt(args, paramWeek, 0))
+			return s.query.GetLineup(ctx, getStr(args, paramLeagueID), s.teamUser(args), getInt(args, paramWeek, 0))
 		},
 	})
 	s.registerTool(Tool{
@@ -66,7 +67,7 @@ func (s *Server) registerTeamTools() {
 		},
 		Annotations: map[string]any{readOnlyHint: true},
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			return s.query.EvaluateRoster(ctx, getStr(args, paramLeagueID), teamUser(args), optionalSuperflex(args))
+			return s.query.EvaluateRoster(ctx, getStr(args, paramLeagueID), s.teamUser(args), optionalSuperflex(args))
 		},
 	})
 

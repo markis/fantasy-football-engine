@@ -115,7 +115,7 @@ leaguemates play in.
 - `evaluate_roster` — a team's players with trade values, its value by position and by age, and its [zone](#team-zones) in the league
 - `evaluate_league` — the totals, zone and most valuable players of every team (or the named managers or one `roster_id`) in one call; `include_players` returns what `evaluate_roster` does for each
 - `evaluate_trade` — trade proposal data (both sides' values, delta); players and draft picks, such as `2027 1st` or `2027 early 1st`
-- `get_study_material` — digest for agent self-study: top stories and relevant news of the last hours, without betting and without articles that hold nothing for fantasy managers
+- `get_study_material` — digest for agent self-study: the news of the last hours, [sorted by your teams and the market](#study-material), without betting and without articles that hold nothing for fantasy managers
 
 ### Team zones
 
@@ -134,6 +134,33 @@ two give the zone:
 
 A league with the type `redraft` in `sleeper.leagues` has no zones, and neither has one
 without values. The `assess_teams` job logs the same for your own teams.
+
+### Study material
+
+`get_study_material` sorts the news of the last `hours` (24) by what it means for the teams of
+`user_id`, by default your own account:
+
+| `tier` | Heading | Has |
+|--------|---------|-----|
+| `my_players` | My Rostered Players | everything that names a player on one of the teams, with the leagues |
+| `market_watchlist` | Market Watchlist | other players with any signal but `performance`, and the leagues in which they are free agents |
+| `other` | Other Headlines | the rest, in the digest only as headlines |
+
+Every story, article and player has `signals`: `injury`, `role_change`, `transaction`,
+`waiver`, `trade_target`, `breakout` or `performance`. They come from the words around a
+player's name, so take them as a hint and read the text before you act on one.
+
+`roster_context` names the leagues, and those it skips: the season is over, your team is
+eliminated (guillotine), or it has no players. Between two seasons, dynasty and keeper
+leagues still count. If Sleeper does not answer, the news comes without tiers and
+`roster_context` has the `error`.
+
+- `include_roster_context: false` returns the news without tiers, as does a call without any user
+- `max_stories` (10) and `max_news` (100) bound the result. Your players come first, but up to a third of the places is for the market
+- `format: markdown` returns only the `digest` and is the shortest. `json` returns only the lists, each article with its `summary` and `facts`. `both`, the default, has these texts in the digest and not again in the lists
+
+An article that waits for its summary has the text of its feed instead (`From the feed:` in
+the digest, `summary_source: feed` in `json`).
 
 ### Sleeper GraphQL
 

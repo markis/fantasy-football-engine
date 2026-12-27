@@ -129,6 +129,49 @@ func TestStudyMaterialToolPassesHours(t *testing.T) {
 	}
 }
 
+// The teams are those of the configured user, unless the call names another one or
+// wants none.
+func TestStudyMaterialToolAsksForTeams(t *testing.T) {
+	backends := newToolBackends(t, "[]")
+	const tool = "get_study_material"
+	leaguesOf := func(args string) string {
+		t.Helper()
+		if text, isError := callToolOverHTTP(t, backends.server, tool, args); isError {
+			t.Fatalf("%s: %s", args, text)
+		}
+		for _, request := range backends.take() {
+			if user, found := strings.CutPrefix(request, "GET /user/"); found {
+				return strings.Split(user, "/")[0]
+			}
+		}
+		return ""
+	}
+	for args, want := range map[string]string{
+		`{}`:               "u2",
+		`{"user_id":"u9"}`: "u9",
+		`{"user_id":"u8","include_roster_context":true}`:  "u8",
+		`{"user_id":"u7","include_roster_context":false}`: "",
+		`{"include_roster_context":false}`:                "",
+	} {
+		if got := leaguesOf(args); got != want {
+			t.Errorf("%s: asked for the teams of %q, want %q", args, got, want)
+		}
+	}
+
+	// Without a configured user there are no teams by default.
+	backends.server.SetDefaultUserID("")
+	if got := leaguesOf(`{}`) + leaguesOf(`{"include_roster_context":false}`); got != "" {
+		t.Errorf("asked for the teams of %q without a user", got)
+	}
+	if got := leaguesOf(`{"user_id":"u6"}`); got != "u6" {
+		t.Errorf("asked for the teams of %q, want u6", got)
+	}
+	text, isError := callToolOverHTTP(t, backends.server, tool, `{"include_roster_context":true}`)
+	if !isError || !strings.Contains(text, "user_id") {
+		t.Errorf("got %q, want an error that asks for a user_id", text)
+	}
+}
+
 // The tools embed the query and search for it. News may repeat the search
 // without the index when the index came back short; facts search once, because
 // their recency blend cannot use the vector index at all.

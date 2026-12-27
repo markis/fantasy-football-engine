@@ -67,6 +67,18 @@ func (l *League) StartsTwoQuarterbacks() bool {
 	return slots >= 2
 }
 
+// Types of a league whose teams keep players for the next season. The others are 0, a
+// redraft league, and 3, a guillotine league, which eliminates a team every week.
+const (
+	leagueTypeKeeper  = 1
+	leagueTypeDynasty = 2
+)
+
+// KeepsPlayers reports whether the teams of the league go on after the season.
+func (l *League) KeepsPlayers() bool {
+	return l.Settings != nil && (l.Settings.Type == leagueTypeKeeper || l.Settings.Type == leagueTypeDynasty)
+}
+
 // Roster models one entry from /league/<id>/rosters. It is decoded directly
 // via encoding/json.
 //
@@ -157,6 +169,15 @@ func (r *Roster) Record() string {
 		record += fmt.Sprintf("-%.0f", ties)
 	}
 	return record
+}
+
+// EliminatedWeek returns the week in which the team dropped out of a guillotine
+// league, or 0 if it still plays.
+func (r *Roster) EliminatedWeek() int {
+	if week, ok := r.Settings["eliminated"].(float64); ok {
+		return int(week)
+	}
+	return 0
 }
 
 // --- Matchup ---

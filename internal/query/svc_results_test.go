@@ -21,6 +21,21 @@ const (
 func newSvcDigestDB(t *testing.T, ids []string) *svcWireDB {
 	t.Helper()
 	return newSvcWireDB(t, func(s svcWireStmt) svcWireReply {
+		if strings.Contains(s.sql, "FROM player p") || strings.Contains(s.sql, "FROM fact") {
+			return svcWireReply{}
+		}
+		if strings.Contains(s.sql, "ni.summary_short") { // only the study material needs the text of the feed
+			return svcWireReply{
+				types: []uint32{
+					pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TimestamptzOID,
+					pgtype.TextOID, pgtype.TextOID,
+				},
+				rows: [][]string{
+					{ids[2], "", "Mahomes out", "https://x.test/1", "ESPN", "2026-09-10 14:00:00+02", "He is out.", ""},
+					{ids[3], "", "Practice notes", "", "NFL", "2026-09-10 14:00:00+02", "", ""},
+				},
+			}
+		}
 		if strings.Contains(s.sql, "AS importance") {
 			return svcWireReply{
 				types: []uint32{pgtype.UUIDOID, pgtype.TextOID, pgtype.Float8OID, pgtype.TimestamptzOID, pgtype.TimestamptzOID, pgtype.Int8OID},
@@ -78,7 +93,7 @@ func TestServiceStoriesAndRecentNewsResults(t *testing.T) {
 
 func TestServiceStudyMaterialDigest(t *testing.T) {
 	wire := newSvcDigestDB(t, newSvcIDs(4))
-	got, err := newSvcWireService(t, wire, "").GetStudyMaterial(context.Background(), 48)
+	got, err := newSvcWireService(t, wire, "").GetStudyMaterial(context.Background(), &StudyOptions{Hours: 48, MaxStories: -1, MaxNews: -1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +113,7 @@ _Generated for the last 48 hours._
 
 - **Mahomes out** (ESPN)
   > He is out.
-- **Practice notes** ()
+- **Practice notes** (NFL)
 `
 	if got["digest"] != want {
 		t.Errorf("digest:\n%s\nwant:\n%s", got["digest"], want)
@@ -114,7 +129,7 @@ _Generated for the last 48 hours._
 func TestServiceStudyMaterialReportsLostDatabase(t *testing.T) {
 	wire := newSvcDigestDB(t, newSvcIDs(4))
 	wire.pool.Close()
-	if got, err := newSvcWireService(t, wire, "").GetStudyMaterial(context.Background(), 0); err == nil {
+	if got, err := newSvcWireService(t, wire, "").GetStudyMaterial(context.Background(), &StudyOptions{}); err == nil {
 		t.Errorf("got %v without an error although the database is gone", got)
 	}
 }

@@ -43,6 +43,7 @@ const (
 	colURL            = "url"
 	colSimilarity     = "similarity"
 	colSource         = "source"
+	colPublishedAt    = "published_at"
 	colStatus         = "status"
 	colType           = "type"
 	colRelevantFilter = " AND ni.is_relevant = true"
@@ -254,10 +255,6 @@ func (s *Service) queryNews(ctx context.Context, sql string, params []any) ([]ma
 const (
 	newsArticle     = `ni.is_news = true`
 	relevantArticle = newsArticle + ` AND ni.is_relevant = true`
-	// studyArticle is an article for the digest: not for bettors, and the model
-	// found something in it. An article that still waits for its summary counts.
-	studyArticle = relevantArticle + ` AND ni.title !~* '\m(odds|bets?|betting|parlays?|promo codes?)\M'
-		AND ni.news_story_model IS DISTINCT FROM 'skipped:nothing'`
 )
 
 // GetStories returns the most important stories of the last hours. A story
@@ -267,8 +264,9 @@ func (s *Service) GetStories(ctx context.Context, hours, limit int) ([]map[strin
 	return s.stories(ctx, hours, limit, relevantArticle)
 }
 
-// stories is GetStories for the articles that meet an SQL condition.
-func (s *Service) stories(ctx context.Context, hours, limit int, articles string) ([]map[string]any, error) {
+// stories is GetStories for the articles that meet an SQL condition, whose arguments
+// begin with $3.
+func (s *Service) stories(ctx context.Context, hours, limit int, articles string, args ...any) ([]map[string]any, error) {
 	limit = rowLimit(limit, 5)
 	if hours <= 0 {
 		hours = 24
@@ -297,7 +295,7 @@ func (s *Service) stories(ctx context.Context, hours, limit int, articles string
 		FROM story
 		ORDER BY importance DESC, last_seen_at DESC
 		LIMIT $2
-	`, hours, limit)
+	`, append([]any{hours, limit}, args...)...)
 	if err != nil {
 		return nil, fmt.Errorf("query stories: %w", err)
 	}
@@ -417,19 +415,13 @@ func (s *Service) GetRecentNews(ctx context.Context, limit int, relevantOnly boo
 	if relevantOnly {
 		articles = relevantArticle
 	}
-	return s.recentNews(ctx, rowLimit(limit, 10), articles)
-}
-
-// recentNews returns the newest articles that meet an SQL condition, whose
-// arguments begin with $2.
-func (s *Service) recentNews(ctx context.Context, limit int, articles string, args ...any) ([]map[string]any, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT ni.id, ni.title, ni.url, COALESCE(ni.published_at, ni.fetched_at) AS published_at, ni.news_story,
 		       s.name AS source_name, COALESCE(ni.is_relevant, false)
 		FROM news_item ni JOIN source s ON s.id = ni.source_id
 		WHERE COALESCE(ni.quality_score, 0) >= 0 AND `+articles+`
 		ORDER BY COALESCE(ni.published_at, ni.fetched_at) DESC NULLS LAST LIMIT $1
-	`, append([]any{limit}, args...)...)
+	`, rowLimit(limit, 10))
 	if err != nil {
 		return nil, fmt.Errorf("query recent news: %w", err)
 	}
@@ -793,57 +785,6 @@ func (s *Service) GetRankings(
 // GetNFLState returns the current NFL state.
 func (s *Service) GetNFLState(ctx context.Context) (*models.NFLState, error) {
 	return s.sleeper.GetNFLState(ctx)
-}
-
-// studyNewsLimit bounds the articles of a digest. A normal day has about 40, a
-// busy Sunday can have 90.
-const studyNewsLimit = 100
-
-// GetStudyMaterial returns a digest for agent self-study.
-func (s *Service) GetStudyMaterial(ctx context.Context, hours int) (map[string]any, error) {
-	if hours <= 0 {
-		hours = 24
-	}
-	stories, err := s.stories(ctx, hours, 10, studyArticle)
-	if err != nil {
-		return nil, err
-	}
-	// One more than the digest shows tells whether it is complete.
-	recentNews, err := s.recentNews(ctx, studyNewsLimit+1,
-		studyArticle+" AND COALESCE(ni.published_at, ni.fetched_at) >= now() - make_interval(hours => $2)", hours)
-	if err != nil {
-		return nil, err
-	}
-
-	var md strings.Builder
-	md.WriteString("# Self-Study Material\n\n")
-	fmt.Fprintf(&md, "_Generated for the last %d hours._\n\n", hours)
-
-	md.WriteString("## Top Stories\n\n")
-	for _, story := range stories {
-		fmt.Fprintf(&md, "### %s\n", story["title"])
-		fmt.Fprintf(&md, "- Items: %v | Importance: %v\n\n",
-			story["item_count"], story["importance_score"])
-	}
-
-	md.WriteString("## Recent News\n\n")
-	if len(recentNews) > studyNewsLimit {
-		recentNews = recentNews[:studyNewsLimit]
-		fmt.Fprintf(&md, "_Only the newest %d articles, back to %v._\n\n", studyNewsLimit, recentNews[studyNewsLimit-1]["published_at"])
-	}
-	for _, news := range recentNews {
-		fmt.Fprintf(&md, "- **%s** (%s)\n", news["title"], news["source"])
-		if story, ok := news["story"].(string); ok && story != "" {
-			fmt.Fprintf(&md, "  > %s\n", story)
-			delete(news, "story") // once is enough
-		}
-	}
-
-	return map[string]any{
-		"digest":      md.String(),
-		"stories":     stories,
-		"recent_news": recentNews,
-	}, nil
 }
 
 // trendingFetchLimit is how many trending players one Sleeper request asks for,
