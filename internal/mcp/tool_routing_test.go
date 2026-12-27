@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"ff-engine/internal/health"
 )
 
 // TestToolDispatch_SleeperREST checks which Sleeper endpoint each tool reads,
@@ -205,7 +203,6 @@ func TestReadyEndpointFollowsDatabase(t *testing.T) {
 		backends.server.newHTTPServer().Handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, http.NoBody))
 		return recorder.Code, recorder.Body.String()
 	}
-	backends.server.SetHealthChecker(health.New(backends.pool))
 	code, body := get("/readyz")
 	if code != http.StatusOK || !strings.Contains(body, `"postgres":"ok"`) || strings.Contains(body, `"tools":0`) {
 		t.Errorf("with a database: %d %s", code, body)
@@ -226,7 +223,7 @@ func TestReadyEndpointFollowsDatabase(t *testing.T) {
 // A listener handed over after Shutdown has to be closed, not left accepting
 // connections that nobody serves.
 func TestServeAfterShutdownClosesListener(t *testing.T) {
-	s := New(":0", nil)
+	s := New(":0", nil, &Config{})
 	if err := s.Shutdown(t.Context()); err != nil {
 		t.Fatalf("Shutdown: %v", err)
 	}
@@ -252,7 +249,7 @@ func TestServeReportsListenerFailure(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 	listener.Close()
-	if err := New(":0", nil).Serve(listener); !errors.Is(err, net.ErrClosed) {
+	if err := New(":0", nil, &Config{}).Serve(listener); !errors.Is(err, net.ErrClosed) {
 		t.Errorf("Serve = %v, want the listener's error", err)
 	}
 }

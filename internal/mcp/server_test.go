@@ -26,12 +26,18 @@ const initializeBody = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":`
 // errEchoFailure is the echo tool's static failure sentinel.
 var errEchoFailure = errors.New("echo failure")
 
-// newTestServer builds a Server with no query service; only tools whose
-// handlers avoid the DB can be invoked, plus a custom echo tool for
+// newTestServer builds a Server with every tool and no query service; only tools
+// whose handlers avoid the DB can be invoked, plus a custom echo tool for
 // exercising the tools/call machinery.
 func newTestServer(t *testing.T) *Server {
 	t.Helper()
-	s := New(":0", nil)
+	return newConfiguredServer(t, &Config{HasSleeperToken: true})
+}
+
+// newConfiguredServer is newTestServer with a config.
+func newConfiguredServer(t *testing.T, cfg *Config) *Server {
+	t.Helper()
+	s := New(":0", nil, cfg)
 	s.registerTool(Tool{
 		Name:        "echo",
 		Description: "echoes the message argument",
@@ -92,14 +98,13 @@ func TestHandleMCPInitialize(t *testing.T) {
 
 // Without the arguments of the image build, a build must not look like a release.
 func TestInitializeNamesTheBuild(t *testing.T) {
-	s := newTestServer(t)
 	for _, tt := range []struct{ release, commit, want string }{
 		{"", "", "dev"},
 		{"v1.10.0", "0123abc", "v1.10.0+0123abc"},
 		{"", "0123abc", "0123abc"},
 		{"v1.10.0", "", "v1.10.0"},
 	} {
-		s.SetVersion(tt.release, tt.commit)
+		s := New(":0", nil, &Config{Release: tt.release, Commit: tt.commit})
 		result, _ := postMCP(t, s, initializeBody)["result"].(map[string]any)
 		if info, _ := result["serverInfo"].(map[string]any); info["version"] != tt.want {
 			t.Errorf("release %q, commit %q: version = %v, want %s", tt.release, tt.commit, info["version"], tt.want)
@@ -297,7 +302,7 @@ func TestHandleMCPOriginValidation(t *testing.T) {
 
 	// Explicitly allowed non-loopback origin is permitted while other external
 	// origins remain forbidden.
-	s.SetAllowedOrigins([]string{"https://webui.homelab.local"})
+	s = newConfiguredServer(t, &Config{AllowedOrigins: []string{"https://webui.homelab.local"}})
 	for _, tc := range []struct {
 		origin   string
 		wantCode int
@@ -319,8 +324,7 @@ func TestHandleMCPOriginValidation(t *testing.T) {
 func TestHandleMCPRefusesPreflightFromAllowedOrigins(t *testing.T) {
 	// The refused preflight is what keeps a page on another local port from
 	// calling the tools, so it must hold for origins that may POST.
-	s := newTestServer(t)
-	s.SetAllowedOrigins([]string{"https://webui.homelab.local"})
+	s := newConfiguredServer(t, &Config{AllowedOrigins: []string{"https://webui.homelab.local"}})
 	for _, origin := range []string{"http://localhost:3000", "https://webui.homelab.local"} {
 		req := httptest.NewRequest(http.MethodOptions, "/mcp", http.NoBody)
 		req.Header.Set("Origin", origin)
@@ -334,7 +338,7 @@ func TestHandleMCPRefusesPreflightFromAllowedOrigins(t *testing.T) {
 	}
 }
 
-func TestSetAllowedOriginsAcceptsCommonSpellings(t *testing.T) {
+func TestAllowedOriginsAcceptCommonSpellings(t *testing.T) {
 	cases := []struct {
 		entry    string
 		origin   string // as a browser sends it
@@ -358,8 +362,7 @@ func TestSetAllowedOriginsAcceptsCommonSpellings(t *testing.T) {
 		{"*", "https://evil.example", http.StatusForbidden},
 	}
 	for _, tc := range cases {
-		s := newTestServer(t)
-		s.SetAllowedOrigins([]string{tc.entry})
+		s := newConfiguredServer(t, &Config{AllowedOrigins: []string{tc.entry}})
 		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(initializeBody))
 		req.Header.Set("Content-Type", contentTypeJSON)
 		req.Header.Set("Origin", tc.origin)
@@ -372,8 +375,7 @@ func TestSetAllowedOriginsAcceptsCommonSpellings(t *testing.T) {
 }
 
 func TestHandleMCPAuthToken(t *testing.T) {
-	s := newTestServer(t)
-	s.SetAuthToken("super-secret-token")
+	s := newConfiguredServer(t, &Config{AuthToken: " super-secret-token\n"}) // as a file with a line break has it
 	const body = initializeBody
 
 	cases := []struct {
@@ -550,7 +552,7 @@ func TestToolsCallRejectsWronglyTypedArguments(t *testing.T) {
 // would skip the check.
 func TestAllRegisteredToolsDeclareCheckedTypes(t *testing.T) {
 	checked := []string{schemaTypeString, schemaTypeInteger, schemaTypeNumber, schemaTypeBoolean, schemaTypeArray}
-	for name, tl := range New(":0", nil).tools {
+	for name, tl := range New(":0", nil, &Config{HasSleeperToken: true}).tools {
 		props, _ := tl.InputSchema[schemaProperties].(map[string]any)
 		for arg, raw := range props {
 			prop, _ := raw.(map[string]any)
@@ -699,15 +701,8 @@ func TestHandleMCPMarshalFailureReturnsIsError(t *testing.T) {
 }
 
 func TestAllRegisteredToolsRequiredValidation(t *testing.T) {
-	s := New(":0", nil)
-	s.mu.RLock()
-	tools := make([]Tool, 0, len(s.tools))
+	s := New(":0", nil, &Config{HasSleeperToken: true})
 	for _, tl := range s.tools {
-		tools = append(tools, tl)
-	}
-	s.mu.RUnlock()
-
-	for _, tl := range tools {
 		rawReq, hasReq := tl.InputSchema[schemaRequired]
 		if !hasReq {
 			continue
@@ -770,7 +765,7 @@ func TestAllRegisteredToolsRequiredValidation(t *testing.T) {
 }
 
 func TestSearchNewsDays(t *testing.T) {
-	s := New(":0", nil)
+	s := New(":0", nil, &Config{})
 	var gotDays int
 	called := false
 	s.registerNewsSearchTool("test_search_news", "test",
@@ -866,7 +861,7 @@ func TestServerStartAndShutdown(t *testing.T) {
 	addr := ln.Addr().String()
 	ln.Close()
 
-	s := New(addr, nil)
+	s := New(addr, nil, &Config{})
 	startErr := make(chan error, 1)
 	go func() {
 		startErr <- s.Start()
@@ -890,7 +885,7 @@ func TestServerStartAndShutdown(t *testing.T) {
 }
 
 func TestServerShutdownStopsEveryListener(t *testing.T) {
-	s := New("127.0.0.1:0", nil)
+	s := New("127.0.0.1:0", nil, &Config{})
 	serveErr := make(chan error, 2)
 	for range 2 {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -923,14 +918,14 @@ func TestServerStartBindFailure(t *testing.T) {
 	}
 	defer ln.Close()
 
-	s := New(ln.Addr().String(), nil)
+	s := New(ln.Addr().String(), nil, &Config{})
 	if err := s.Start(); err == nil {
 		t.Fatal("expected bind error when address is already in use, got nil")
 	}
 }
 
 func TestServerShutdownBeforeStart(t *testing.T) {
-	s := New("127.0.0.1:0", nil)
+	s := New("127.0.0.1:0", nil, &Config{})
 
 	if err := s.Shutdown(context.Background()); err != nil {
 		t.Fatalf("Shutdown before Start: %v", err)

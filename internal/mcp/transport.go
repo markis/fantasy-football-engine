@@ -26,9 +26,9 @@ const maxRequestBodyBytes = 1 << 20 // 1 MiB
 // newProtocolHandler returns the handler that speaks MCP over Streamable HTTP, for
 // requests that handleMCP has accepted. It keeps no sessions and answers with plain
 // JSON, except for subscriptions/listen, whose event stream ends at once.
-func (s *Server) newProtocolHandler() http.Handler {
+func newProtocolHandler(server *sdk.Server) http.Handler {
 	return sdk.NewStreamableHTTPHandler(
-		func(*http.Request) *sdk.Server { return s.protocolServer() },
+		func(*http.Request) *sdk.Server { return server },
 		&sdk.StreamableHTTPOptions{
 			Stateless:    true,
 			JSONResponse: true,
@@ -84,16 +84,11 @@ func (s *Server) validateMCPRequest(w http.ResponseWriter, r *http.Request) bool
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return false
 	}
-	s.mu.RLock()
-	authToken := s.authToken
-	allowedOrigins := s.allowedOrigins
-	s.mu.RUnlock()
-
-	if origin := r.Header.Get("Origin"); origin != "" && !isAllowedOrigin(origin, allowedOrigins) {
+	if origin := r.Header.Get("Origin"); origin != "" && !isAllowedOrigin(origin, s.cfg.AllowedOrigins) {
 		http.Error(w, "forbidden origin", http.StatusForbidden)
 		return false
 	}
-	if authToken != "" && !hasValidBearerToken(r.Header.Get("Authorization"), authToken) {
+	if s.cfg.AuthToken != "" && !hasValidBearerToken(r.Header.Get("Authorization"), s.cfg.AuthToken) {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="mcp"`)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return false
@@ -110,6 +105,21 @@ func (s *Server) validateMCPRequest(w http.ResponseWriter, r *http.Request) bool
 func isJSONContentType(header string) bool {
 	mediaType, _, err := mime.ParseMediaType(header)
 	return err == nil && mediaType == contentTypeJSON
+}
+
+// canonicalOrigins returns the configured origins the way browsers send them, without
+// the entries that are not origins.
+func canonicalOrigins(entries []string) []string {
+	origins := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		origin, ok := canonicalOrigin(entry)
+		if !ok {
+			slog.Warn("ignoring MCP allowed origin, want scheme://host[:port]", "origin", entry)
+			continue
+		}
+		origins = append(origins, origin)
+	}
+	return origins
 }
 
 // canonicalOrigin rewrites a configured origin the way browsers send it in the

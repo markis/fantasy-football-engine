@@ -15,8 +15,7 @@ import (
 // Liveness and readiness differ: a lost database takes the server out of
 // rotation, but does not restart it.
 func TestReadinessFollowsDatabase(t *testing.T) {
-	s := newTestServer(t)
-	probe := func() (int, map[string]any) {
+	probe := func(s *Server) (int, map[string]any) {
 		rec := httptest.NewRecorder()
 		s.handleReady(rec, httptest.NewRequest(http.MethodGet, "/readyz", http.NoBody))
 		var body map[string]any
@@ -26,14 +25,14 @@ func TestReadinessFollowsDatabase(t *testing.T) {
 		return rec.Code, body
 	}
 
-	s.SetHealthChecker(health.New(newRowlessPool(t, func(string) {})))
-	code, body := probe()
+	s := New(":0", nil, &Config{HealthChecker: health.New(newRowlessPool(t, func(string) {}))})
+	code, body := probe(s)
 	if code != http.StatusOK || body["status"] != "ok" || body["tools"] != float64(len(s.tools)) {
 		t.Errorf("reachable database: got %d %v", code, body)
 	}
 
-	s.SetHealthChecker(health.New(nil))
-	if code, body = probe(); code != http.StatusServiceUnavailable || body["status"] != "degraded" {
+	s = New(":0", nil, &Config{HealthChecker: health.New(nil)})
+	if code, body = probe(s); code != http.StatusServiceUnavailable || body["status"] != "degraded" {
 		t.Errorf("no database: got %d %v", code, body)
 	}
 }
@@ -44,7 +43,7 @@ func TestStartReportsAddressInUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	if err := New(listener.Addr().String(), nil).Start(); !errors.Is(err, syscall.EADDRINUSE) {
+	if err := New(listener.Addr().String(), nil, &Config{}).Start(); !errors.Is(err, syscall.EADDRINUSE) {
 		t.Errorf("got %v, want the address reported as in use", err)
 	}
 }

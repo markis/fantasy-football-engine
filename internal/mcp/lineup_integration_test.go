@@ -64,8 +64,7 @@ func TestIntegration_LineupTakesOneCall(t *testing.T) {
 		INSERT INTO player (sleeper_player_id, full_name, position, team_abbr, injury_status, active)
 		SELECT (4000 + n)::text, 'Christopher Longlastname-' || n, 'WR', 'SEA', CASE WHEN n % 3 = 0 THEN 'Questionable' END, true
 		FROM generate_series(0, $1) AS n`, bigTeam-1)
-	server := New(":0", query.New(pool, nil, sleeper.New(serveBigTeam(t))))
-	server.SetDefaultUserID("me")
+	server := New(":0", query.New(pool, nil, sleeper.New(serveBigTeam(t))), &Config{DefaultUserID: "me"})
 
 	text, failed := callToolOverHTTP(t, server, "get_lineup", `{"league_id":"lg"}`)
 	if failed {

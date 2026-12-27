@@ -25,8 +25,8 @@ func (s *Server) registerStudyTool() {
 	rosterContextProp := map[string]any{
 		schemaType: schemaTypeBoolean, schemaDescription: "Sort the news by the teams of the user. Without a user the default is false",
 	}
-	if s.defaultUserID != "" {
-		userIDProp[schemaDefault] = s.defaultUserID
+	if s.cfg.DefaultUserID != "" {
+		userIDProp[schemaDefault] = s.cfg.DefaultUserID
 		rosterContextProp[schemaDefault] = true
 	}
 	s.registerTool(Tool{

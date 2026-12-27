@@ -10,7 +10,7 @@ import (
 
 // A client can only send an argument that the schema describes.
 func TestToolSchemas_DeclareRequiredArguments(t *testing.T) {
-	for name, tool := range New(":0", nil).tools {
+	for name, tool := range New(":0", nil, &Config{HasSleeperToken: true}).tools {
 		if tool.Description == "" || tool.InputSchema["type"] != "object" {
 			t.Errorf("tool %s needs a description and an object schema", name)
 		}
@@ -34,7 +34,7 @@ func TestReadme_ListsEveryTool(t *testing.T) {
 	for _, m := range entries {
 		documented = append(documented, string(m[1]))
 	}
-	tools := New(":0", nil).tools
+	tools := New(":0", nil, &Config{HasSleeperToken: true}).tools
 	for name := range tools {
 		if !slices.Contains(documented, name) {
 			t.Errorf("README.md doesn't describe the tool %s", name)
