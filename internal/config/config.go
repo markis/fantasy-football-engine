@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,6 +25,8 @@ var (
 	errInvalidUserID   = errors.New("invalid user id")
 	errInvalidLeague   = errors.New("invalid league")
 	errBlankAuthToken  = errors.New("server.mcpAuthToken or FF_MCP_AUTH_TOKEN is set but resolves to a blank token")
+	errGoogleAuth      = errors.New("invalid Google sign-in: server.publicUrl (https://host[:port]), server.googleAuth.clientId and " +
+		"server.googleAuth.allowedDomain are needed together")
 )
 
 // defaultSecretsDir is where Docker (and most runtimes) mount secrets.
@@ -60,6 +63,20 @@ type ServerConfig struct {
 	// MCPReadOnly hides the tools that change something:
 	// sleeper_create_transaction.
 	MCPReadOnly bool `yaml:"mcpReadOnly"`
+	// PublicURL is the origin at which clients reach the server. Google sign-in needs it.
+	PublicURL  string           `yaml:"publicUrl"`
+	GoogleAuth GoogleAuthConfig `yaml:"googleAuth"`
+}
+
+// GoogleAuthConfig says which Google accounts may use /mcp, and with which OAuth client.
+type GoogleAuthConfig struct {
+	ClientID      string `yaml:"clientId"`
+	AllowedDomain string `yaml:"allowedDomain"`
+}
+
+// Enabled reports whether /mcp accepts Google accounts.
+func (c GoogleAuthConfig) Enabled() bool {
+	return c.ClientID != ""
 }
 
 type DatabaseConfig struct {
@@ -261,6 +278,9 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	cfg.resolveSecrets()
+	if err := cfg.resolveGoogleAuth(); err != nil {
+		return nil, err
+	}
 	if err := cfg.resolveMCPAuthToken(); err != nil {
 		return nil, err
 	}
@@ -304,6 +324,29 @@ func (c *Config) resolveSecrets() {
 	}
 }
 
+// resolveGoogleAuth normalizes the settings of the Google sign-in. Without any of them it
+// is off, so having only some of them is an error.
+func (c *Config) resolveGoogleAuth() error {
+	server := &c.Server
+	if server.PublicURL == "" && server.GoogleAuth == (GoogleAuthConfig{}) {
+		return nil
+	}
+	origin := strings.TrimSuffix(strings.TrimSpace(server.PublicURL), "/")
+	id := strings.TrimSpace(server.GoogleAuth.ClientID)
+	domain := strings.ToLower(strings.TrimSpace(server.GoogleAuth.AllowedDomain))
+	if !isHTTPSOrigin(origin) || id == "" || domain == "" || strings.Contains(domain, "@") {
+		return errGoogleAuth
+	}
+	server.PublicURL = origin
+	server.GoogleAuth = GoogleAuthConfig{ClientID: id, AllowedDomain: domain}
+	return nil
+}
+
+func isHTTPSOrigin(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && u.Hostname() != "" && s == "https://"+u.Host
+}
+
 // resolveMCPAuthToken resolves the optional Bearer token for /mcp: the config
 // value, or env FF_MCP_AUTH_TOKEN when that is blank. An empty token turns
 // authentication off, so one that is set but resolves to blank (say, a
@@ -322,7 +365,9 @@ func (c *Config) resolveMCPAuthToken() error {
 		if configured != "" || fromEnv != "" {
 			return errBlankAuthToken
 		}
-		slog.Info("MCP auth token not configured; /mcp accepts requests without one")
+		if !c.Server.GoogleAuth.Enabled() {
+			slog.Info("MCP auth token not configured; /mcp accepts requests without one")
+		}
 	}
 	c.Server.MCPAuthToken = token
 	return nil
