@@ -87,7 +87,7 @@ func TestDisconnectCancelsTool(t *testing.T) {
 // A tool that runs on would keep the database connection that pool.Close waits for.
 func TestForcedShutdownCancelsTool(t *testing.T) {
 	tools, started, canceled := newBlockingServer(t)
-	s := httpserver.New("", tools, tools.ToolCount(), nil)
+	s := httpserver.New("", tools, nil, tools.ToolCount(), nil)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

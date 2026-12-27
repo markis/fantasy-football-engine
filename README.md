@@ -189,6 +189,17 @@ LLM key file. The chat client speaks the OpenAI-compatible
 `/v1/chat/completions` protocol to `llm.url`: `llm.provider` is `agentgateway`
 by default, and `llm.model` is the alias the gateway serves.
 
+With `server.publicUrl`, `server.googleAuth.clientId` and
+`server.googleAuth.allowedDomain`, `/mcp` also accepts Google access tokens. A
+token has to be issued to that OAuth client, for an account with a verified
+address in that domain. The engine asks Google about each new token and
+remembers an accepted one for up to 5 minutes, so a revoked token can still work
+for that long. If Google cannot be reached, the answer is 503; the static token
+keeps working. MCP clients find the sign-in through
+`/.well-known/oauth-protected-resource`, but Google registers no clients on its
+own: give them the client ID and secret by hand. The engine does not need the
+secret.
+
 Only the `${VAR}` form is replaced in `database.dsn`; a bare `$` is part of the
 value.
 

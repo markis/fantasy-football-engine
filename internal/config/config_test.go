@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -255,6 +256,59 @@ func TestDatabaseConfig_DSNExpandsBracedReferencesOnly(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := loadYAML(t, "database:\n  dsn: '"+tc.dsn+"'\n").Database.DSN; got != tc.want {
 				t.Errorf("DSN = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestServerConfig_GoogleAuth(t *testing.T) {
+	const url, id, domain = "https://ff.example", "id", "rkis.cc"
+	for _, tt := range []struct {
+		name, url, id, domain string
+		wantEnabled, wantErr  bool
+	}{
+		{name: "absent"},
+		{name: "complete", url: url, id: id, domain: domain, wantEnabled: true},
+		{name: "normalized", url: " https://ff.example/ ", id: " id ", domain: " RKIS.cc ", wantEnabled: true},
+		// Partly set must not start the server with /mcp open.
+		{name: "no URL", id: id, domain: domain, wantErr: true},
+		{name: "no client", url: url, domain: domain, wantErr: true},
+		{name: "no domain", url: url, id: id, wantErr: true},
+		{name: "blank client", url: url, id: "  ", domain: domain, wantErr: true},
+		{name: "blank domain", url: url, id: id, domain: "  ", wantErr: true},
+		{name: "all blank", url: "  ", id: "  ", domain: "  ", wantErr: true},
+		{name: "http", url: "http://ff.example", id: id, domain: domain, wantErr: true},
+		{name: "path", url: "https://ff.example/mcp", id: id, domain: domain, wantErr: true},
+		{name: "no scheme", url: "ff.example", id: id, domain: domain, wantErr: true},
+		{name: "no host", url: "https://:443", id: id, domain: domain, wantErr: true},
+		{name: "address for a domain", url: url, id: id, domain: "@rkis.cc", wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("SLEEPER_USER_ID", "42")
+			raw := "server:\n  mcpAddr: \":3100\"\n"
+			if tt.name != "absent" {
+				raw += fmt.Sprintf("  publicUrl: %q\n  googleAuth:\n    clientId: %q\n    allowedDomain: %q\n", tt.url, tt.id, tt.domain)
+			}
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if tt.wantErr {
+				if !errors.Is(err, errGoogleAuth) {
+					t.Fatalf("got %v, want errGoogleAuth", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Server.GoogleAuth.Enabled(); got != tt.wantEnabled {
+				t.Errorf("Enabled() = %v, want %v", got, tt.wantEnabled)
+			}
+			want := GoogleAuthConfig{ClientID: id, AllowedDomain: domain}
+			if tt.wantEnabled && (cfg.Server.PublicURL != url || cfg.Server.GoogleAuth != want) {
+				t.Errorf("got %q and %+v, want %q and %+v", cfg.Server.PublicURL, cfg.Server.GoogleAuth, url, want)
 			}
 		})
 	}

@@ -23,14 +23,15 @@ type Server struct {
 }
 
 // New returns a server for addr. mcp answers /mcp and has toolCount tools, which the
-// health endpoints report. checker answers /readyz. Without one, /readyz answers like the
-// liveness endpoints, which look at no dependency.
-func New(addr string, mcp http.Handler, toolCount int, checker *health.Checker) *Server {
+// health endpoints report. discovery tells clients where to sign in; it may be nil.
+// checker answers /readyz. Without one, /readyz answers like the liveness endpoints,
+// which look at no dependency.
+func New(addr string, mcp, discovery http.Handler, toolCount int, checker *health.Checker) *Server {
 	requests, cancelRequests := context.WithCancel(context.Background())
 	return &Server{
 		http: &http.Server{
 			Addr:              addr,
-			Handler:           newHandler(mcp, toolCount, checker),
+			Handler:           newHandler(mcp, discovery, toolCount, checker),
 			ReadTimeout:       10 * time.Second,
 			WriteTimeout:      120 * time.Second,
 			IdleTimeout:       30 * time.Second,
@@ -45,7 +46,7 @@ func New(addr string, mcp http.Handler, toolCount int, checker *health.Checker) 
 	}
 }
 
-func newHandler(mcp http.Handler, toolCount int, checker *health.Checker) http.Handler {
+func newHandler(mcp, discovery http.Handler, toolCount int, checker *health.Checker) http.Handler {
 	// The liveness endpoints prove that the process is up and serving.
 	live := func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -68,6 +69,11 @@ func newHandler(mcp http.Handler, toolCount int, checker *health.Checker) http.H
 	mux.HandleFunc("/healthz", live)
 	mux.HandleFunc("/readyz", ready)
 	mux.Handle("/mcp", mcp)
+	if discovery != nil {
+		// Clients try the path with that of the endpoint first, then the bare one.
+		mux.Handle("GET /.well-known/oauth-protected-resource/mcp", discovery)
+		mux.Handle("GET /.well-known/oauth-protected-resource", discovery)
+	}
 
 	return otelhttp.NewHandler(mux, "mcp",
 		otelhttp.WithFilter(func(r *http.Request) bool {

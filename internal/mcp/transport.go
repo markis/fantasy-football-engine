@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime"
@@ -16,6 +17,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"ff-engine/internal/googleauth"
 )
 
 // maxRequestBodyBytes caps the size of an accepted MCP JSON-RPC request so
@@ -28,7 +31,7 @@ const maxRequestBodyBytes = 1 << 20 // 1 MiB
 func newEndpoint(server *sdk.Server, cfg *Config) http.Handler {
 	return requirePost(
 		checkOrigin(canonicalOrigins(cfg.AllowedOrigins),
-			requireToken(strings.TrimSpace(cfg.AuthToken),
+			requireToken(cfg,
 				requireJSON(
 					requireSingleMessage(
 						newProtocolHandler(server))))))
@@ -61,18 +64,46 @@ func checkOrigin(allowed []string, next http.Handler) http.Handler {
 	})
 }
 
-// requireToken refuses requests without the Bearer token, if there is one to require.
-func requireToken(token string, next http.Handler) http.Handler {
-	if token == "" {
+// TokenVerifier tells whether a Google access token is accepted. Any error but
+// googleauth.ErrInvalidToken and googleauth.ErrForbidden means that it could not tell.
+type TokenVerifier interface {
+	Verify(ctx context.Context, token string) error
+}
+
+// requireToken refuses requests without the static token or an accepted Google token, if
+// there is one of them to require.
+func requireToken(cfg *Config, next http.Handler) http.Handler {
+	static, google := strings.TrimSpace(cfg.AuthToken), cfg.Google
+	if static == "" && google == nil {
 		return next
 	}
+	challenge := `Bearer realm="mcp"`
+	if google != nil {
+		challenge = fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource/mcp", scope=%q`,
+			cfg.PublicURL, strings.Join(googleScopes, " "))
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !hasValidBearerToken(r.Header.Get("Authorization"), token) {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="mcp"`)
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
+		err := googleauth.ErrInvalidToken
+		if token, ok := bearerToken(r.Header.Get("Authorization")); ok {
+			switch {
+			case static != "" && subtle.ConstantTimeCompare([]byte(token), []byte(static)) == 1:
+				err = nil
+			case google != nil:
+				err = google.Verify(r.Context(), token)
+			}
 		}
-		next.ServeHTTP(w, r)
+		switch {
+		case err == nil:
+			next.ServeHTTP(w, r)
+		case errors.Is(err, googleauth.ErrInvalidToken):
+			w.Header().Set("WWW-Authenticate", challenge)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		case errors.Is(err, googleauth.ErrForbidden):
+			http.Error(w, "forbidden", http.StatusForbidden)
+		default:
+			slog.Warn("cannot check a Google token", "err", err)
+			http.Error(w, "authentication unavailable", http.StatusServiceUnavailable)
+		}
 	})
 }
 
@@ -211,14 +242,10 @@ func isLoopbackOrigin(origin string) bool {
 	return err == nil && addr.IsLoopback()
 }
 
-// hasValidBearerToken validates an Authorization header carrying a Bearer
-// token using constant-time comparison.
-func hasValidBearerToken(authHeader, expected string) bool {
-	scheme, token, ok := strings.Cut(authHeader, " ")
-	if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(token), []byte(expected)) == 1
+// bearerToken returns the token of an Authorization header with the Bearer scheme.
+func bearerToken(header string) (string, bool) {
+	scheme, token, ok := strings.Cut(header, " ")
+	return token, ok && token != "" && strings.EqualFold(scheme, "Bearer")
 }
 
 // writeBatchRefusal answers a JSON-RPC batch. The HTTP status has to say so too,

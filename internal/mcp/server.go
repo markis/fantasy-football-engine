@@ -28,8 +28,15 @@ type Config struct {
 	// ReadOnly leaves out every tool that is not annotated as read-only.
 	ReadOnly bool
 
-	// AuthToken is the Bearer token that requests to /mcp have to carry, if any.
+	// AuthToken is a Bearer token that /mcp accepts. Without it and Google, /mcp accepts
+	// every request.
 	AuthToken string
+
+	// Google checks the Bearer tokens that are not AuthToken. Nil turns Google sign-in off.
+	Google TokenVerifier
+
+	// PublicURL is the origin at which clients reach the server. Google sign-in needs it.
+	PublicURL string
 
 	// AllowedOrigins are the origins that /mcp accepts besides loopback ones. An entry
 	// that is not an origin is skipped with a warning. CORS preflight is refused for
