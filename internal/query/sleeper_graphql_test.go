@@ -202,7 +202,15 @@ func TestCreateLeagueTransactionValidation(t *testing.T) {
 	}{
 		{"not confirmed", TransactionRequest{LeagueID: "1", Adds: []string{"12502"}}, errConfirmRequired},
 		{"no league", TransactionRequest{LeagueID: "", Adds: []string{"12502"}, Confirm: true}, errGraphQLLeagueID},
-		{"no players", TransactionRequest{LeagueID: "1", Drops: []string{" "}, Confirm: true}, errTransactionEmpty},
+		{"no players", TransactionRequest{LeagueID: "1", Drops: []string{}, Confirm: true}, errTransactionEmpty},
+		// Without the player that has no id, the rest would be another move.
+		{"blank id", TransactionRequest{LeagueID: "1", Adds: []string{" "}, Drops: []string{"5022"}, Confirm: true}, errTransactionPlayerID},
+		{"id 0", TransactionRequest{LeagueID: "1", Adds: []string{"12502"}, Drops: []string{"0"}, Confirm: true}, errTransactionPlayerID},
+		{"negative id", TransactionRequest{LeagueID: "1", Adds: []string{"-3"}, Confirm: true}, errTransactionPlayerID},
+		{"name", TransactionRequest{LeagueID: "1", Adds: []string{"12502", "Josh Allen"}, Confirm: true}, errTransactionPlayerID},
+		{"name in capitals", TransactionRequest{LeagueID: "1", Adds: []string{"JEFFERSON"}, Confirm: true}, errTransactionPlayerID},
+		{"initials", TransactionRequest{LeagueID: "1", Adds: []string{"DK"}, Drops: []string{"5022"}, Confirm: true}, errTransactionPlayerID},
+		{"team in small letters", TransactionRequest{LeagueID: "1", Adds: []string{"sea"}, Confirm: true}, errTransactionPlayerID},
 		{
 			"added and dropped",
 			TransactionRequest{LeagueID: "1", Adds: []string{"12502"}, Drops: []string{"12502"}, Confirm: true},
@@ -251,8 +259,8 @@ func TestCreateLeagueTransactionUsesOwnRoster(t *testing.T) {
 	svc := &Service{gql: fake.client}
 	txn, err := svc.CreateLeagueTransaction(context.Background(), &TransactionRequest{
 		LeagueID: "lg-1",
-		Adds:     []string{" 12502 ", "12502", ""},
-		Drops:    []string{"5022"},
+		Adds:     []string{" 12502 ", "12502"},
+		Drops:    []string{"SEA"},
 		Confirm:  true,
 	})
 	if err != nil {
@@ -272,7 +280,7 @@ func TestCreateLeagueTransactionUsesOwnRoster(t *testing.T) {
 	if vars["type"] != "free_agent" || vars["league_id"] != "lg-1" {
 		t.Errorf("variables: got %v", vars)
 	}
-	// Repeats and blanks are dropped; the roster is the account's own.
+	// Repeats are dropped; the roster is the account's own.
 	if len(vars["k_adds"].([]any)) != 1 || vars["v_adds"].([]any)[0] != 4.0 {
 		t.Errorf("adds: got %v %v", vars["k_adds"], vars["v_adds"])
 	}
@@ -582,9 +590,9 @@ func TestScoresWithGameIDDoesNotInjectWeek(t *testing.T) {
 	}
 }
 
-func TestUniqueNonEmpty(t *testing.T) {
-	got := uniqueNonEmpty([]string{" a", "b ", "a", "", "c", "b"})
-	if strings.Join(got, ",") != "a,b,c" {
+func TestUniqueTrimmed(t *testing.T) {
+	got := uniqueTrimmed([]string{" a", "b ", "a", " ", "c", "b"})
+	if strings.Join(got, ",") != "a,b,,c" {
 		t.Errorf("got %q", got)
 	}
 }

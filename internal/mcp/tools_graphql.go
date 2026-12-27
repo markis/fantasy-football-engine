@@ -2,310 +2,195 @@ package mcp
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"math"
-	"strconv"
-	"strings"
+
+	"github.com/google/jsonschema-go/jsonschema"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"ff-engine/internal/query"
 	"ff-engine/internal/sleeper"
 )
 
-var (
-	errRosterOverrideNotAllowed = errors.New("roster_id cannot be specified: transactions always apply to your own roster")
-	errUnknownArgument          = errors.New("unknown argument")
-	errPlayerIDList             = errors.New("must be a list of player ids")
-	errTooManyPlayers           = errors.New("has too many player ids")
-)
+// noArgs is for a tool without arguments.
+type noArgs struct{}
+
+type leagueMovesArgs struct {
+	LeagueID string `json:"league_id"`
+	Week     int    `json:"week,omitempty"      jsonschema:"League week; omitted, the most recent transactions of every week"`
+	Status   string `json:"status,omitempty"    jsonschema:"e.g. \"complete\", \"pending\""`
+	Type     string `json:"type,omitempty"      jsonschema:"e.g. \"trade\", \"free_agent\", \"waiver\""`
+	RosterID int    `json:"roster_id,omitempty"`
+	Limit    int    `json:"limit,omitempty"     jsonschema:"At most 500"`
+}
+
+type rosterMoveArgs struct {
+	LeagueID string   `json:"league_id"`
+	Adds     []string `json:"adds,omitempty"  jsonschema:"Sleeper player IDs, not names"`
+	Drops    []string `json:"drops,omitempty" jsonschema:"Sleeper player IDs, not names"`
+	Type     string   `json:"type,omitempty"`
+	Confirm  bool     `json:"confirm"         jsonschema:"Must be true"`
+}
+
+// statArgs are for a tool that returns stats, see statSchema.
+type statArgs struct {
+	Season   string `json:"season,omitempty"   jsonschema:"Defaults to the current season"`
+	Sport    string `json:"sport,omitempty"`
+	Category string `json:"category,omitempty" jsonschema:"stat for results, proj for projections"`
+}
+
+// statRankingArgs are for a tool that ranks players by a stat, see statRankingSchema.
+type statRankingArgs struct {
+	OrderBy         string   `json:"order_by,omitempty"`
+	Positions       []string `json:"positions,omitempty"         jsonschema:"Only players with these positions, such as QB or DEF. TEAM is for the totals of whole teams, which are left out otherwise"`
+	Limit           int      `json:"limit,omitempty"             jsonschema:"At most 100"`
+	IncludeAllStats bool     `json:"include_all_stats,omitempty" jsonschema:"Return every Sleeper stat column instead of the headline set"`
+	statArgs
+}
+
+type playerStatsArgs struct {
+	PlayerID   string `json:"player_id"             jsonschema:"Name or Sleeper player ID, e.g. \"Josh Allen\" or \"4984\". Of a sport other than the NFL, the ID only"`
+	Week       int    `json:"week,omitempty"`
+	SeasonType string `json:"season_type,omitempty" jsonschema:"pre, regular or post"`
+	statArgs
+}
+
+type seasonStatsArgs struct {
+	statRankingArgs
+	SeasonType string `json:"season_type,omitempty" jsonschema:"pre, regular or post"`
+}
+
+// weekArgs are for a tool about one week of the NFL.
+type weekArgs struct {
+	Week       int    `json:"week,omitempty"        jsonschema:"Defaults to the current NFL week. Required with another season or season_type"`
+	SeasonType string `json:"season_type,omitempty" jsonschema:"pre, regular or post. Defaults to regular; with week omitted, to that of the current week"`
+}
+
+type weeklyStatsArgs struct {
+	weekArgs
+	statRankingArgs
+}
+
+type scoresArgs struct {
+	weekArgs
+	Season string `json:"season,omitempty"  jsonschema:"Defaults to the current season"`
+	Sport  string `json:"sport,omitempty"`
+	GameID string `json:"game_id,omitempty" jsonschema:"One game of any week. Season and season_type still apply: pass both for a game of another season, the preseason or the playoffs"`
+}
+
+// statSchema returns the schema for a tool that takes statArgs, with the defaults of its
+// other arguments.
+func statSchema[In any](defaults map[string]any) *jsonschema.Schema {
+	defaults[paramSport], defaults[paramCategory] = sportNFL, statCategory
+	schema := argSchema[In](defaults)
+	schema.Properties[paramCategory].Enum = []any{statCategory, "proj"}
+	return schema
+}
+
+// statRankingSchema returns the schema for a tool that takes statRankingArgs, with the
+// defaults of its other arguments.
+func statRankingSchema[In any](defaults map[string]any) *jsonschema.Schema {
+	defaults[paramOrderBy], defaults[paramLimit], defaults[paramIncludeAllStats] = statOrderByPtsPPR, defaultStatRows, false
+	return statSchema[In](defaults)
+}
 
 // registerSleeperGraphQLTools registers the tools on the API behind the Sleeper apps.
-// Player stats and scores are public. The league, transaction and roster tools
-// act as the configured account and need its token (sleeper.tokenSecret).
+// Player stats and scores are public.
 func (s *Server) registerSleeperGraphQLTools() {
-	s.registerTool(Tool{
-		Name: "sleeper_my_leagues",
-		Description: "List every Sleeper league of the configured account, across seasons and sports. " +
-			"Each league carries its season, sport and status to filter by.",
-		InputSchema: map[string]any{schemaType: schemaTypeObject},
-		Annotations: map[string]any{readOnlyHint: true},
-		NeedsToken:  true,
-		Handler: func(ctx context.Context, _ map[string]any) (any, error) {
-			return s.query.MyLeagues(ctx)
-		},
-	})
-	s.registerTool(Tool{
-		Name:        "sleeper_league_transactions",
-		Description: "List a Sleeper league's transactions (trades, waiver claims, free-agent moves) with optional filters.",
-		InputSchema: map[string]any{
-			schemaType: schemaTypeObject,
-			schemaProperties: map[string]any{
-				paramLeagueID: map[string]any{schemaType: schemaTypeString},
-				paramWeek: map[string]any{
-					schemaType:        schemaTypeInteger,
-					schemaDescription: "League week; omitted, the most recent transactions of every week",
-				},
-				paramStatus:   map[string]any{schemaType: schemaTypeString, schemaDescription: `e.g. "complete", "pending"`},
-				paramType:     map[string]any{schemaType: schemaTypeString, schemaDescription: `e.g. "trade", "free_agent", "waiver"`},
-				paramRosterID: map[string]any{schemaType: schemaTypeInteger},
-				paramLimit:    map[string]any{schemaType: schemaTypeInteger, schemaDefault: defaultTxnRows, schemaDescription: "At most 500"},
-			},
-			schemaRequired: []string{paramLeagueID},
-		},
-		Annotations: map[string]any{readOnlyHint: true},
-		NeedsToken:  true,
-		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			opts := sleeper.TransactionOptions{
-				Week:     getInt(args, paramWeek, 0),
-				Status:   getStr(args, paramStatus),
-				Type:     getStr(args, paramType),
-				RosterID: getInt(args, paramRosterID, 0),
-				Limit:    getInt(args, paramLimit, 0),
-			}
-			return s.query.LeagueTransactions(ctx, getStr(args, paramLeagueID), opts)
-		},
-	})
-	category := map[string]any{
-		schemaType: schemaTypeString, schemaEnum: []string{statCategory, "proj"}, schemaDefault: statCategory,
-		schemaDescription: "stat for results, proj for projections",
+	if s.cfg.HasSleeperToken {
+		s.registerSleeperAccountTools()
 	}
-	seasonType := map[string]any{
-		schemaType: schemaTypeString, schemaDefault: seasonTypeRegular, schemaDescription: "pre, regular or post",
-	}
-	s.registerTool(Tool{
+	addTool(s, &sdk.Tool{
 		Name: "sleeper_player_stats",
 		Description: "Get a player's season totals from Sleeper, or the rows of one week's game when week is given. " +
 			descUnclearName,
-		InputSchema: map[string]any{
-			schemaType: schemaTypeObject,
-			schemaProperties: map[string]any{
-				paramPlayerID: map[string]any{
-					schemaType: schemaTypeString, schemaDescription: descPlayerRef + ". Of a sport other than the NFL, the ID only",
-				},
-				paramWeek:       map[string]any{schemaType: schemaTypeInteger},
-				paramSeason:     map[string]any{schemaType: schemaTypeString, schemaDescription: descCurrentSeason},
-				paramSeasonType: seasonType,
-				paramSport:      map[string]any{schemaType: schemaTypeString, schemaDefault: sportNFL},
-				paramCategory:   category,
-			},
-			schemaRequired: []string{paramPlayerID},
-		},
-		Annotations: map[string]any{readOnlyHint: true},
-		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			q := statQueryArgs(args)
-			stats := func(playerID string) (any, error) { return s.query.PlayerStats(ctx, playerID, &q) }
-			if q.Sport != "" && q.Sport != sportNFL { // the player table has nobody else to give an id for
-				return stats(getStr(args, paramPlayerID))
-			}
-			return s.withPlayer(ctx, getStr(args, paramPlayerID), stats)
-		},
+		InputSchema: statSchema[playerStatsArgs](map[string]any{paramSeasonType: seasonTypeRegular}),
+		Annotations: readOnly,
+	}, func(ctx context.Context, in playerStatsArgs) (any, error) {
+		stats := func(playerID string) (any, error) {
+			return s.query.PlayerStats(ctx, playerID, &sleeper.StatQuery{
+				Sport: in.Sport, Season: in.Season, SeasonType: in.SeasonType, Week: in.Week, Category: in.Category,
+			})
+		}
+		if in.Sport != sportNFL { // the player table has nobody else to give an id for
+			return stats(in.PlayerID)
+		}
+		return s.withPlayer(ctx, in.PlayerID, stats)
 	})
-	positions := map[string]any{
-		schemaType: schemaTypeArray, schemaItems: map[string]any{schemaType: schemaTypeString},
-		schemaDescription: "Only players with these positions, such as QB or DEF. TEAM is for the totals of " +
-			"whole teams, which are left out otherwise",
-	}
-	s.registerTool(Tool{
+	addTool(s, &sdk.Tool{
 		Name: "sleeper_season_stats",
 		Description: "Rank a season's players by a stat (default: PPR points) and return the top rows. " +
 			"Each row is a player's season totals. NFL results keep the headline stats (points, ranks, the " +
 			"order_by stat and the core passing/rushing/receiving/kicking/defense lines); set " +
 			"include_all_stats=true for every Sleeper column. Projections and other sports keep every column.",
-		InputSchema: map[string]any{
-			schemaType: schemaTypeObject,
-			schemaProperties: map[string]any{
-				paramOrderBy:    map[string]any{schemaType: schemaTypeString, schemaDefault: statOrderByPtsPPR},
-				paramPositions:  positions,
-				paramLimit:      map[string]any{schemaType: schemaTypeInteger, schemaDefault: defaultStatRows, schemaDescription: "At most 100"},
-				paramSeason:     map[string]any{schemaType: schemaTypeString, schemaDescription: descCurrentSeason},
-				paramSeasonType: seasonType,
-				paramSport:      map[string]any{schemaType: schemaTypeString, schemaDefault: sportNFL},
-				paramCategory:   category,
-				paramIncludeAllStats: map[string]any{
-					schemaType:        schemaTypeBoolean,
-					schemaDefault:     false,
-					schemaDescription: "Return every Sleeper stat column instead of the headline set",
-				},
-			},
-		},
-		Annotations: map[string]any{readOnlyHint: true},
-		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			q := statQueryArgs(args)
-			return s.query.SeasonStats(ctx, &q, getBool(args, paramIncludeAllStats))
-		},
+		InputSchema: statRankingSchema[seasonStatsArgs](map[string]any{paramSeasonType: seasonTypeRegular}),
+		Annotations: readOnly,
+	}, func(ctx context.Context, in seasonStatsArgs) (any, error) {
+		return s.query.SeasonStats(ctx, &sleeper.StatQuery{
+			Sport: in.Sport, Season: in.Season, SeasonType: in.SeasonType, Category: in.Category,
+			OrderBy: in.OrderBy, Positions: in.Positions, Limit: in.Limit,
+		}, in.IncludeAllStats)
 	})
-	s.registerTool(Tool{
+	addTool(s, &sdk.Tool{
 		Name: "sleeper_weekly_stats",
 		Description: "Rank one week's players by a stat (default: PPR points) and return the top rows. " +
 			"Each row is one player's game that week. NFL results keep the headline stats and the order_by " +
 			"stat; set include_all_stats=true for every Sleeper column.",
-		InputSchema: map[string]any{
-			schemaType: schemaTypeObject,
-			schemaProperties: map[string]any{
-				paramWeek:       map[string]any{schemaType: schemaTypeInteger, schemaDescription: descCurrentWeek},
-				paramOrderBy:    map[string]any{schemaType: schemaTypeString, schemaDefault: statOrderByPtsPPR},
-				paramPositions:  positions,
-				paramLimit:      map[string]any{schemaType: schemaTypeInteger, schemaDefault: defaultStatRows, schemaDescription: "At most 100"},
-				paramSeason:     map[string]any{schemaType: schemaTypeString, schemaDescription: descCurrentSeason},
-				paramSeasonType: map[string]any{schemaType: schemaTypeString, schemaDescription: descWeekSeasonType},
-				paramSport:      map[string]any{schemaType: schemaTypeString, schemaDefault: sportNFL},
-				paramCategory:   category,
-				paramIncludeAllStats: map[string]any{
-					schemaType:        schemaTypeBoolean,
-					schemaDefault:     false,
-					schemaDescription: "Return every Sleeper stat column instead of the headline set",
-				},
-			},
-		},
-		Annotations: map[string]any{readOnlyHint: true},
-		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			q := statQueryArgs(args)
-			return s.query.WeeklyStats(ctx, &q, getBool(args, paramIncludeAllStats))
-		},
+		InputSchema: statRankingSchema[weeklyStatsArgs](map[string]any{}),
+		Annotations: readOnly,
+	}, func(ctx context.Context, in weeklyStatsArgs) (any, error) {
+		return s.query.WeeklyStats(ctx, &sleeper.StatQuery{
+			Sport: in.Sport, Season: in.Season, SeasonType: in.SeasonType, Week: in.Week, Category: in.Category,
+			OrderBy: in.OrderBy, Positions: in.Positions, Limit: in.Limit,
+		}, in.IncludeAllStats)
 	})
-	s.registerTool(Tool{
+	addTool(s, &sdk.Tool{
 		Name: "sleeper_scores",
 		Description: "Get NFL games with teams, scores and game state for a week (default: the current week), " +
 			"or one game by game_id.",
-		InputSchema: map[string]any{
-			schemaType: schemaTypeObject,
-			schemaProperties: map[string]any{
-				paramWeek:       map[string]any{schemaType: schemaTypeInteger, schemaDescription: descCurrentWeek},
-				paramSeason:     map[string]any{schemaType: schemaTypeString, schemaDescription: descCurrentSeason},
-				paramSeasonType: map[string]any{schemaType: schemaTypeString, schemaDescription: descWeekSeasonType},
-				paramSport:      map[string]any{schemaType: schemaTypeString, schemaDefault: sportNFL},
-				paramGameID: map[string]any{
-					schemaType: schemaTypeString,
-					schemaDescription: "One game of any week. Season and season_type still apply: pass both for a game " +
-						"of another season, the preseason or the playoffs",
-				},
-			},
-		},
-		Annotations: map[string]any{readOnlyHint: true},
-		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			return s.query.Scores(ctx, getStr(args, paramSport), getStr(args, paramSeason),
-				getStr(args, paramSeasonType), getInt(args, paramWeek, 0), getStr(args, paramGameID))
-		},
+		InputSchema: argSchema[scoresArgs](map[string]any{paramSport: sportNFL}),
+		Annotations: readOnly,
+	}, func(ctx context.Context, in scoresArgs) (any, error) {
+		return s.query.Scores(ctx, in.Sport, in.Season, in.SeasonType, in.Week, in.GameID)
 	})
-	playerIDList := map[string]any{
-		schemaType: schemaTypeArray, schemaItems: map[string]any{schemaType: schemaTypeString},
-		schemaDescription: "Sleeper player IDs, not names",
-	}
-	s.registerTool(Tool{
+}
+
+// registerSleeperAccountTools registers the tools that act as the configured Sleeper
+// account and need its token (sleeper.tokenSecret).
+func (s *Server) registerSleeperAccountTools() {
+	addTool(s, &sdk.Tool{
+		Name: "sleeper_my_leagues",
+		Description: "List every Sleeper league of the configured account, across seasons and sports. " +
+			"Each league carries its season, sport and status to filter by.",
+		Annotations: readOnly,
+	}, func(ctx context.Context, _ noArgs) (any, error) {
+		return s.query.MyLeagues(ctx)
+	})
+	addTool(s, &sdk.Tool{
+		Name:        "sleeper_league_transactions",
+		Description: "List a Sleeper league's transactions (trades, waiver claims, free-agent moves) with optional filters.",
+		InputSchema: argSchema[leagueMovesArgs](map[string]any{paramLimit: defaultTxnRows}),
+		Annotations: readOnly,
+	}, func(ctx context.Context, in leagueMovesArgs) (any, error) {
+		return s.query.LeagueTransactions(ctx, in.LeagueID, sleeper.TransactionOptions{
+			Week: in.Week, Status: in.Status, Type: in.Type, RosterID: in.RosterID, Limit: in.Limit,
+		})
+	})
+
+	// This tool changes a real roster at once. A call with anything wrong in it is refused
+	// as a whole: acting on the rest could turn an add/drop into a bare drop.
+	move := argSchema[rosterMoveArgs](map[string]any{paramType: txnTypeFreeAgent})
+	move.Properties[paramType].Enum = []any{txnTypeFreeAgent}
+	move.Properties[paramAdds].MaxItems = new(maxTxnPlayers)
+	move.Properties[paramDrops].MaxItems = new(maxTxnPlayers)
+	addTool(s, &sdk.Tool{
 		Name: "sleeper_create_transaction",
 		Description: "Add and/or drop players on your roster in one of your Sleeper leagues. This changes the real " +
 			"roster at once: call it only when the user has clearly asked for the move, and pass confirm=true. " +
-			"Adds are free-agent pickups and always apply to your own roster in the league.",
-		InputSchema: map[string]any{
-			schemaType: schemaTypeObject,
-			schemaProperties: map[string]any{
-				paramLeagueID: map[string]any{schemaType: schemaTypeString},
-				paramAdds:     playerIDList,
-				paramDrops:    playerIDList,
-				paramType: map[string]any{
-					schemaType:    schemaTypeString,
-					schemaDefault: txnTypeFreeAgent,
-					schemaEnum:    []string{txnTypeFreeAgent},
-				},
-				paramConfirm: map[string]any{schemaType: schemaTypeBoolean, schemaDescription: "Must be true"},
-			},
-			schemaRequired:         []string{paramLeagueID, paramConfirm},
-			"additionalProperties": false,
-		},
-		Annotations: map[string]any{
-			"destructiveHint": true,
-			readOnlyHint:      false,
-			"openWorldHint":   true,
-		},
-		NeedsToken: true,
-		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			req, err := transactionArgs(args)
-			if err != nil {
-				return nil, err
-			}
-			return s.query.CreateLeagueTransaction(ctx, req)
-		},
+			"Adds are free-agent pickups. Adds and drops always apply to your own roster in the league, never to another team's.",
+		InputSchema: move,
+		Annotations: &sdk.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
+	}, func(ctx context.Context, in rosterMoveArgs) (any, error) {
+		return s.query.CreateLeagueTransaction(ctx, &query.TransactionRequest{
+			LeagueID: in.LeagueID, Type: in.Type, Adds: in.Adds, Drops: in.Drops, Confirm: in.Confirm,
+		})
 	})
-}
-
-// transactionArgs reads the arguments of sleeper_create_transaction. The tool
-// changes a real roster at once, so an argument it does not know or cannot read
-// refuses the whole call. Acting on the rest could turn an add/drop into a bare
-// drop.
-func transactionArgs(args map[string]any) (*query.TransactionRequest, error) {
-	if args[paramRosterID] != nil {
-		return nil, errRosterOverrideNotAllowed
-	}
-	for name, value := range args {
-		switch name {
-		case paramLeagueID, paramAdds, paramDrops, paramType, paramConfirm:
-		default:
-			if value != nil {
-				return nil, fmt.Errorf("%w: %s", errUnknownArgument, name)
-			}
-		}
-	}
-	adds, err := playerIDs(args, paramAdds)
-	if err != nil {
-		return nil, err
-	}
-	drops, err := playerIDs(args, paramDrops)
-	if err != nil {
-		return nil, err
-	}
-	return &query.TransactionRequest{
-		LeagueID: getStr(args, paramLeagueID),
-		Type:     getStr(args, paramType),
-		Adds:     adds,
-		Drops:    drops,
-		Confirm:  getBool(args, paramConfirm),
-	}, nil
-}
-
-// playerIDs reads an optional list of player ids. An id is a string, or a plain
-// number as some agents send it.
-func playerIDs(args map[string]any, key string) ([]string, error) {
-	if args[key] == nil {
-		return nil, nil
-	}
-	items, ok := args[key].([]any)
-	if !ok {
-		return nil, fmt.Errorf("%s %w", key, errPlayerIDList)
-	}
-	if len(items) > maxTxnPlayers {
-		return nil, fmt.Errorf("%s %w: %d, limit %d", key, errTooManyPlayers, len(items), maxTxnPlayers)
-	}
-	ids := make([]string, 0, len(items))
-	for _, item := range items {
-		id := ""
-		switch v := item.(type) {
-		case string:
-			id = strings.TrimSpace(v)
-		case float64:
-			// Beyond this limit a float64 no longer holds every whole number.
-			if v > 0 && v < 1<<53 && v == math.Trunc(v) {
-				id = strconv.FormatFloat(v, 'f', -1, 64)
-			}
-		}
-		if id == "" {
-			return nil, fmt.Errorf("%s %w", key, errPlayerIDList)
-		}
-		ids = append(ids, id)
-	}
-	return ids, nil
-}
-
-// statQueryArgs builds the stat query arguments shared by the stat tools.
-func statQueryArgs(args map[string]any) sleeper.StatQuery {
-	positions := toStrSlice(args[paramPositions])
-	return sleeper.StatQuery{
-		Sport:      getStr(args, paramSport),
-		Season:     getStr(args, paramSeason),
-		SeasonType: getStr(args, paramSeasonType),
-		Category:   getStr(args, paramCategory),
-		OrderBy:    getStr(args, paramOrderBy),
-		Positions:  positions,
-		Week:       getInt(args, paramWeek, 0),
-		Limit:      getInt(args, paramLimit, 0),
-	}
 }

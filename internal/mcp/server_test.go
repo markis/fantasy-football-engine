@@ -466,9 +466,6 @@ func TestNumericIDsKeepTheirDigits(t *testing.T) {
 	if got := getStr(map[string]any{"id": float64(202610101)}, "id"); got != "202610101" {
 		t.Errorf("getStr: got %q", got)
 	}
-	if got := toStrSlice([]any{float64(202610101)}); len(got) != 1 || got[0] != "202610101" {
-		t.Errorf("toStrSlice: got %v", got)
-	}
 }
 
 func TestPositionCode(t *testing.T) {
@@ -574,16 +571,6 @@ func TestAllRegisteredToolsDeclareCheckedTypes(t *testing.T) {
 				t.Errorf("tool %q: argument %q has unchecked item type %v", name, arg, items[schemaType])
 			}
 		}
-	}
-}
-
-func TestToStrSlice(t *testing.T) {
-	got := toStrSlice([]any{"x", nil, float64(1), nil})
-	if len(got) != 2 || got[0] != "x" || got[1] != "1" {
-		t.Fatalf("toStrSlice wrong: %v", got)
-	}
-	if toStrSlice(nil) != nil || toStrSlice("nope") != nil {
-		t.Fatal("toStrSlice must yield nil for non-arrays")
 	}
 }
 

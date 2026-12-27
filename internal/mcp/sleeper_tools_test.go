@@ -182,7 +182,7 @@ func TestSleeperCreateTransactionIsGuarded(t *testing.T) {
 	for _, badType := range []string{"commissioner", "waiver", "trade"} {
 		resp = postMCP(t, s, `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"sleeper_create_transaction",
 			"arguments":{"league_id":"1","adds":["12502"],"type":"`+badType+`","confirm":true}}}`)
-		if text := toolErrorText(t, resp); !strings.Contains(text, "unsupported transaction type") {
+		if text := toolErrorText(t, resp); !strings.HasPrefix(text, "invalid argument(s): type must match ") {
 			t.Errorf("type=%q: got %q", badType, text)
 		}
 	}
@@ -190,7 +190,7 @@ func TestSleeperCreateTransactionIsGuarded(t *testing.T) {
 	// Caller-supplied roster_id cannot override the authenticated account's roster.
 	resp = postMCP(t, s, `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"sleeper_create_transaction",
 		"arguments":{"league_id":"1","adds":["12502"],"roster_id":7,"confirm":true}}}`)
-	if text := toolErrorText(t, resp); !strings.Contains(text, "roster_id cannot be specified") {
+	if text := toolErrorText(t, resp); text != "invalid argument(s): roster_id is unknown" {
 		t.Errorf("roster_id override: got %q", text)
 	}
 }
@@ -243,9 +243,11 @@ func TestSleeperCreateTransactionRefusesHalfMoves(t *testing.T) {
 	// No GraphQL client is wired: nothing can leave the process in this test.
 	s := New(":0", query.New(nil, nil, nil), &Config{HasSleeperToken: true})
 	for args, want := range map[string]string{
-		`"adds":[null],"drops":["5022"]`:  "adds must be an array of strings",
-		`"adds":"12502","drops":["5022"]`: "adds must be an array of strings",
-		`"adds":["12502"],"drops":[null]`: "drops must be an array of strings",
+		`"adds":[null],"drops":["5022"]`:  "invalid argument(s): adds must match ",
+		`"adds":"12502","drops":["5022"]`: "invalid argument(s): adds must match ",
+		`"adds":"","drops":["5022"]`:      "invalid argument(s): adds must match ",
+		`"adds":["12502"],"drops":[null]`: "invalid argument(s): drops must match ",
+		`"adds":[""],"drops":["5022"]`:    `Error: adds and drops take Sleeper player ids, not names: ""`,
 	} {
 		resp := postMCP(t, s, `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"sleeper_create_transaction",
 			"arguments":{"league_id":"1","confirm":true,`+args+`}}}`)
@@ -339,7 +341,11 @@ func TestSleeperCreateTransactionRefusesUnreadableArguments(t *testing.T) {
 		`{"league_id":"1","adds":"[\"12502\"]","drops":["5022"],"confirm":true}`,
 		`{"league_id":"1","adds":12502,"drops":["5022"],"confirm":true}`,
 		`{"league_id":"1","adds":{"12502":4},"drops":["5022"],"confirm":true}`,
+		`{"league_id":"1","adds":"","drops":["5022"],"confirm":true}`,
+		`{"league_id":"1","adds":["12502"],"drops":" ","confirm":true}`,
 		`{"league_id":"1","adds":[""],"drops":["5022"],"confirm":true}`,
+		`{"league_id":"1","adds":["12502"],"drops":[" "],"confirm":true}`,
+		`{"league_id":"1","adds":[0],"drops":["5022"],"confirm":true}`,
 		`{"league_id":"1","adds":[null],"drops":["5022"],"confirm":true}`,
 		`{"league_id":"1","adds":[12502.5],"drops":["5022"],"confirm":true}`,
 		`{"league_id":"1","adds":[-3],"drops":["5022"],"confirm":true}`,
@@ -350,8 +356,11 @@ func TestSleeperCreateTransactionRefusesUnreadableArguments(t *testing.T) {
 		`{"league_id":"1","adds":["Josh Allen"],"drops":["5022"],"confirm":true}`,
 		`{"league_id":"1","adds":["12502"],"drops":["Josh Allen"],"confirm":true}`,
 		`{"league_id":"1","add":["12502"],"drops":["5022"],"confirm":true}`,
+		`{"league_id":"1","add":"","drops":["5022"],"confirm":true}`,
+		`{"league_id":"1","adds":["12502"],"roster_id":"","confirm":true}`,
 		`{"league_id":"1","adds":["12502"],"rosterId":7,"confirm":true}`,
 		`{"league_id":"1","adds":[` + strings.Repeat(`"1",`, maxTxnPlayers) + `"1"],"confirm":true}`,
+		`{"league_id":"1","adds":["1"],"drops":[` + strings.Repeat(`"2",`, maxTxnPlayers) + `"2"],"confirm":true}`,
 	} {
 		s, mutations := newTransactionServer(t)
 		resp := callTransaction(t, s, args)
