@@ -40,7 +40,7 @@ Migrations are embedded in **`internal/db/migrations/`** (via `go:embed`, run by
 - `internal/sync` — players/rankings/leaguemates/FantasyPros syncs.
 - `internal/fantasypros` — the FantasyPros API call shared by the news pipeline and the syncs.
 - `internal/mcp` — MCP tool server on `:3100` (compose maps host `3102`). `transport.go` handles HTTP and JSON-RPC, `args.go` reads tool arguments, and each `tools_*.go` registers the tools of one domain.
-- `internal/llm`, `internal/embed` — Ollama Cloud + llama-server clients.
+- `internal/llm`, `internal/embed` — AgentGateway + llama-server clients.
 - `internal/db` — pgx pool (max 20 conns, pgvector types registered, otel tracing).
 
 ## Config & secrets

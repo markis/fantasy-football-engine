@@ -20,7 +20,7 @@ fantasy-football-engine (Go daemon)
  ├── sync workers (players, rankings, fantasycalc, leaguemates, FP)
  ├── MCP server (Streamable HTTP, :3100)
  ├── Postgres (ff-pg, pgvector)
- └── HTTP clients: RSS, Sleeper API, Ollama Cloud, llama-server
+ └── HTTP clients: RSS, Sleeper API, AgentGateway, llama-server
 ```
 
 ## Quick start
@@ -158,7 +158,9 @@ token for `/mcp` is `server.mcpAuthToken`, or else `FF_MCP_AUTH_TOKEN` in the
 environment. The other secrets are files in `/run/secrets` (or the directory set
 in `FF_SECRETS_DIR`), named by `llm.apiKeySecret`, `fantasyPros.apiKeySecret`
 and `sleeper.tokenSecret`. If `LLM_API_KEY` is set, it is used instead of the
-LLM key file.
+LLM key file. The chat client speaks the OpenAI-compatible
+`/v1/chat/completions` protocol to `llm.url`: `llm.provider` is `agentgateway`
+by default, and `llm.model` is the alias the gateway serves.
 
 Only the `${VAR}` form is replaced in `database.dsn`; a bare `$` is part of the
 value.

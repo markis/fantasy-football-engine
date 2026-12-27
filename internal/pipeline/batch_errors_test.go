@@ -27,7 +27,7 @@ type batchJob struct {
 
 func batchJobs(t *testing.T) map[string]batchJob {
 	t.Helper()
-	noChat := llm.New(llm.ProviderOllamaCloud, "http://127.0.0.1:1", "m", "", time.Second)
+	noChat := llm.New(llm.ProviderAgentgateway, "http://127.0.0.1:1", "m", "", time.Second)
 	noEmbeddings := embed.New("http://127.0.0.1:1", "m")
 	articles := newStubSiteClient(t, func(http.ResponseWriter, *http.Request) { t.Error("requested an article") })
 	return map[string]batchJob{

@@ -20,13 +20,12 @@ embeddings:
   maxConcurrency: 8          # HTTP calls at the same time
 
 llm:
-  # provider selects the chat wire format:
-  #   "ollama-cloud"   (default) Ollama native /api/chat
-  #   "agentgateway"   OpenAI-compatible /v1/chat/completions (model = alias)
+  # provider selects the chat endpoint:
+  #   "agentgateway"   (default) OpenAI-compatible /v1/chat/completions (model = alias)
   #   "openai"         same wire format as agentgateway
-  provider: "ollama-cloud"
-  url: "https://ollama.com"  # base URL, protocol path is appended
-  model: "minimax-m3"
+  provider: "agentgateway"
+  url: "http://agentgateway.agentgateway.svc.cluster.local"  # base URL, /v1/chat/completions is appended
+  model: "agent-default"
   apiKey: ""                 # from env LLM_API_KEY or the docker secret named by apiKeySecret
   apiKeySecret: "llm-api-key"  # file name under /run/secrets (or FF_SECRETS_DIR)
   timeoutSecs: 300

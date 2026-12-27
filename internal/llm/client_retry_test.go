@@ -20,7 +20,7 @@ func (l *limited) RoundTrip(req *http.Request) (*http.Response, error) {
 	l.bodies = append(l.bodies, string(body))
 	resp := &http.Response{
 		StatusCode: http.StatusOK, Header: http.Header{}, Request: req,
-		Body: io.NopCloser(strings.NewReader(`{"message":{"content":"hello"}}`)),
+		Body: io.NopCloser(strings.NewReader(`{"choices":[{"message":{"content":"hello"}}]}`)),
 	}
 	if len(l.bodies) == 1 {
 		resp.StatusCode = http.StatusTooManyRequests
@@ -32,7 +32,7 @@ func (l *limited) RoundTrip(req *http.Request) (*http.Response, error) {
 func TestChat_RetriesRateLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server := &limited{}
-		c := New(ProviderOllamaCloud, "http://llm.invalid", "m", "", time.Minute)
+		c := New(ProviderAgentgateway, "http://llm.invalid", "m", "", time.Minute)
 		c.client = &http.Client{Transport: server}
 		start := time.Now()
 		got, err := c.Chat(t.Context(), "prompt", 0)

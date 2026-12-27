@@ -30,19 +30,17 @@ const maxErrorBodyBytes = 64 << 10 // 64 KiB
 // a var so tests can lower it without large allocations.
 var maxChatResponseBytes int64 = 16 << 20 // 16 MiB
 
-// Provider identifiers recognized by the chat client. "ollama-cloud" is the
-// default and speaks Ollama's native /api/chat protocol. "agentgateway"
-// (and the generic "openai") speak the OpenAI chat-completions protocol at
-// {url}/v1/chat/completions — used for gateways that expose model aliases
-// (e.g. the cluster's agentgateway LLM proxy).
+// Provider identifiers recognized by the chat client. "agentgateway" is the
+// default and speaks the OpenAI chat-completions protocol at
+// {url}/v1/chat/completions, as does the generic "openai". Both are used for
+// gateways that expose model aliases (e.g. the cluster's agentgateway LLM
+// proxy).
 const (
-	ProviderOllamaCloud  = "ollama-cloud"
 	ProviderAgentgateway = "agentgateway"
 	ProviderOpenAI       = "openai"
 )
 
-// Client is a chat completion client whose wire format is selected by the
-// configured provider.
+// Client is a chat completion client for the configured provider.
 type Client struct {
 	provider string
 	url      string
@@ -62,34 +60,10 @@ func New(provider, url, model, apiKey string, timeout time.Duration) *Client {
 	}
 }
 
-// openaiCompatible reports whether the provider speaks the OpenAI
-// chat-completions wire format instead of Ollama's native /api/chat protocol.
-func (c *Client) openaiCompatible() bool {
-	return c.provider == ProviderAgentgateway || c.provider == ProviderOpenAI
-}
-
-// chatMessage is shared by both wire formats.
+// chatMessage is one message in the chat-completions request and response.
 type chatMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
-}
-
-// chatRequest is the JSON body for the Ollama /api/chat endpoint.
-type chatRequest struct {
-	Model    string        `json:"model"`
-	Messages []chatMessage `json:"messages"`
-	Stream   bool          `json:"stream"`
-	Think    bool          `json:"think"`
-	Options  chatOptions   `json:"options"`
-}
-
-type chatOptions struct {
-	Temperature float64 `json:"temperature"`
-}
-
-// chatResponse is the JSON response from the Ollama /api/chat endpoint.
-type chatResponse struct {
-	Message chatMessage `json:"message"`
 }
 
 // openaiChatRequest is the JSON body for the OpenAI
@@ -115,14 +89,6 @@ type openaiChatChoice struct {
 // configured provider, rejecting unrecognized provider identifiers.
 func (c *Client) buildRequest(messages []chatMessage, temperature float64) (string, any, error) {
 	switch c.provider {
-	case ProviderOllamaCloud:
-		return c.url + "/api/chat", chatRequest{
-			Model:    c.model,
-			Messages: messages,
-			Stream:   false,
-			Think:    false,
-			Options:  chatOptions{Temperature: temperature},
-		}, nil
 	case ProviderAgentgateway, ProviderOpenAI:
 		return c.url + "/v1/chat/completions", openaiChatRequest{
 			Model:       c.model,
@@ -216,24 +182,15 @@ func (c *Client) decodeContent(respBody []byte) (string, error) {
 			return "", errNoChoices
 		}
 		return strings.TrimSpace(result.Choices[0].Message.Content), nil
-	case ProviderOllamaCloud:
-		var result chatResponse
-		if err := json.Unmarshal(respBody, &result); err != nil {
-			return "", fmt.Errorf("decode chat response: %w", err)
-		}
-		return strings.TrimSpace(result.Message.Content), nil
 	default:
 		return "", fmt.Errorf("%w: %q", errUnknownProvider, c.provider)
 	}
 }
 
 // ModelTag returns the model tag string for storage (e.g.
-// "ollama:minimax-m3" or "agentgateway:agent-default").
+// "agentgateway:agent-default").
 func (c *Client) ModelTag() string {
-	if c.openaiCompatible() {
-		return c.provider + ":" + c.model
-	}
-	return "ollama:" + c.model
+	return c.provider + ":" + c.model
 }
 
 // SanitizeInline prepares a short untrusted string (such as a Sleeper display
