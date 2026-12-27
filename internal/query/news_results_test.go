@@ -112,7 +112,7 @@ func TestSemanticSearchReportsEmbeddingFailure(t *testing.T) {
 }
 
 func TestGetStoriesResults(t *testing.T) {
-	db := newStagedDB(t, "", stagedReply{"FROM story_cluster", storyRows(
+	db := newStagedDB(t, "", stagedReply{"AS importance", storyRows(
 		[]string{newsTestID1, "Allen returns", "0.9", newsTestTime, "2026-12-23 13:00:00+00", "4"},
 		[]string{newsTestID2, "NULL", "NULL", newsTestTime, newsTestTime, "1"},
 	)})
@@ -161,7 +161,7 @@ func TestGetRecentNewsResults(t *testing.T) {
 
 func TestGetStudyMaterialDigest(t *testing.T) {
 	db := newStagedDB(t, "",
-		stagedReply{"WHERE COALESCE(ni.published_at, ni.fetched_at) >= now() - make_interval(hours => '48' )", storyRows(
+		stagedReply{"make_interval(hours => '48' ) AS recent", storyRows(
 			[]string{newsTestID1, "Allen returns", "0.9", newsTestTime, newsTestTime, "4"},
 		)},
 		// The digest is for fantasy managers: irrelevant news stays out.
@@ -201,7 +201,7 @@ _Generated for the last 48 hours._
 
 func TestGetStudyMaterialDefaultWindowAndFailures(t *testing.T) {
 	// Half a digest would look like a quiet day.
-	for _, failing := range []string{"FROM story_cluster", "FROM news_item ni JOIN source"} {
+	for _, failing := range []string{"AS importance", "FROM news_item ni JOIN source"} {
 		db := newStagedDB(t, "",
 			stagedReply{failing, fakeResult{fails: true}},
 			stagedReply{"make_interval(hours => '24' )", fakeResult{}},

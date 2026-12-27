@@ -21,7 +21,7 @@ const (
 func newSvcDigestDB(t *testing.T, ids []string) *svcWireDB {
 	t.Helper()
 	return newSvcWireDB(t, func(s svcWireStmt) svcWireReply {
-		if strings.Contains(s.sql, "FROM story_cluster") {
+		if strings.Contains(s.sql, "AS importance") {
 			return svcWireReply{
 				types: []uint32{pgtype.UUIDOID, pgtype.TextOID, pgtype.Float8OID, pgtype.TimestamptzOID, pgtype.TimestamptzOID, pgtype.Int8OID},
 				rows: [][]string{
@@ -55,7 +55,7 @@ func TestServiceStoriesAndRecentNewsResults(t *testing.T) {
 		"id": ids[0], "title": "Big trade", "importance_score": 0.9, "item_count": 4,
 		"first_seen_at": "2026-09-10T12:00:00Z", "last_seen_at": "2026-09-10T13:00:00Z",
 	}})
-	if args := wire.statements("FROM story_cluster")[0].args; !slices.Equal(args, []string{"24", "5"}) {
+	if args := wire.statements("AS importance")[0].args; !slices.Equal(args, []string{"24", "5"}) {
 		t.Errorf("story arguments = %q, want the defaults of 24 hours and 5 stories", args)
 	}
 
@@ -103,7 +103,7 @@ _Generated for the last 48 hours._
 	if got["digest"] != want {
 		t.Errorf("digest:\n%s\nwant:\n%s", got["digest"], want)
 	}
-	if hours := wire.statements("FROM story_cluster")[0].args[0]; hours != "48" {
+	if hours := wire.statements("AS importance")[0].args[0]; hours != "48" {
 		t.Errorf("stories of the last %s hours, want 48", hours)
 	}
 	if sql := wire.statements("FROM news_item ni")[0].sql; !strings.Contains(sql, "ni.is_relevant = true") {

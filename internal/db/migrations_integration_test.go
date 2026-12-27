@@ -282,3 +282,19 @@ func TestIntegration_UpgradeRedoesOutdatedArticles(t *testing.T) {
 		t.Errorf("facts, summaries and chunks of hidden articles = %q, want %q", hidden, want)
 	}
 }
+
+func TestIntegration_UpgradeRebuildsStories(t *testing.T) {
+	pool := dbtest.Empty(t)
+	pool.RunFirstMigrations(t, slices.Index(db.MigrationVersions(t), "017_story_rules"))
+	dbtest.Exec(t, pool, "INSERT INTO story_cluster (cluster_key) VALUES ('since August')")
+	dbtest.Exec(t, pool, `INSERT INTO news_item (source_id, title, cluster_id)
+		SELECT source.id, 'Article', story_cluster.id FROM source, story_cluster LIMIT 1`)
+	if err := pool.RunMigrations(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got := dbtest.Rows[string](t, pool, `
+		SELECT title || ', in a story: ' || (cluster_id IS NOT NULL) || ', stories: ' || (SELECT count(*) FROM story_cluster) FROM news_item`)
+	if want := []string{"Article, in a story: false, stories: 0"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
