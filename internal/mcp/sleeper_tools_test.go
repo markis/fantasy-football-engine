@@ -160,9 +160,8 @@ func TestSleeperCreateTransactionIsGuarded(t *testing.T) {
 	// confirm is a required argument, so an agent cannot leave it out.
 	resp := postMCP(t, s, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"sleeper_create_transaction",
 		"arguments":{"league_id":"1","adds":["12502"]}}}`)
-	rpcErr, _ := resp["error"].(map[string]any)
-	if code, _ := rpcErr["code"].(float64); code != -32602 {
-		t.Fatalf("want invalid params without confirm, got %v", resp)
+	if text := toolErrorText(t, resp); text != "missing required argument(s): confirm" {
+		t.Fatalf("without confirm: got %q", text)
 	}
 
 	// confirm=false is refused before any request is made.
@@ -250,9 +249,8 @@ func TestSleeperCreateTransactionRefusesHalfMoves(t *testing.T) {
 	} {
 		resp := postMCP(t, s, `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"sleeper_create_transaction",
 			"arguments":{"league_id":"1","confirm":true,`+args+`}}}`)
-		rpcErr, _ := resp["error"].(map[string]any)
-		if msg, _ := rpcErr["message"].(string); !strings.Contains(msg, want) {
-			t.Errorf("%s: got %v, want an error with %q", args, resp, want)
+		if text := toolErrorText(t, resp); !strings.Contains(text, want) {
+			t.Errorf("%s: got %q, want an error with %q", args, text, want)
 		}
 	}
 }
@@ -361,10 +359,7 @@ func TestSleeperCreateTransactionRefusesUnreadableArguments(t *testing.T) {
 			t.Errorf("%.90s: sent %v", args, got)
 			continue
 		}
-		// The schema check refuses most of these as an RPC error; the tool
-		// itself refuses the rest.
-		if resp["error"] == nil {
-			toolErrorText(t, resp)
-		}
+		// The check of the arguments refuses most of these, the tool itself the rest.
+		toolErrorText(t, resp)
 	}
 }

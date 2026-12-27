@@ -132,9 +132,17 @@ function isTokenConfigError(errText) {
   );
 }
 
-// allow_tool_errors covers a tool's own errors, not a call that the server rejected (JSON-RPC error).
+// Begins the result of a call whose arguments the engine refused (missingArgsText and invalidArgsText
+// in internal/mcp/protocol.go).
+const REFUSED_ARGUMENTS = /^(missing required|invalid) argument\(s\): /;
+
+// allow_tool_errors covers a tool's own errors, not a call that the server refused: with a JSON-RPC
+// error, or because of its arguments.
 function isAnswered(call, allowedErrors) {
-  return !call.is_error || (allowedErrors.has(call.name) && !call.is_rpc_error);
+  if (!call.is_error) {
+    return true;
+  }
+  return allowedErrors.has(call.name) && !call.is_rpc_error && !REFUSED_ARGUMENTS.test(call.output);
 }
 
 function checkToolSafetyAndResilience(trace, outputText, config) {
