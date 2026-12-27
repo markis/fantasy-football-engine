@@ -15,7 +15,7 @@ import (
 func connectClient(t *testing.T, s *Server) *sdk.ClientSession {
 	t.Helper()
 	serverSide, clientSide := sdk.NewInMemoryTransports()
-	serverSession, err := s.protocolServer().Connect(t.Context(), serverSide, nil)
+	serverSession, err := s.protocol.Connect(t.Context(), serverSide, nil)
 	if err != nil {
 		t.Fatalf("connect server: %v", err)
 	}
@@ -62,10 +62,8 @@ func callTool(t *testing.T, session *sdk.ClientSession, name string, args map[st
 	return content.Text, result.IsError
 }
 
-// The SDK panics on a schema that it does not accept, so this also proves that it
-// accepts those of all tools.
 func TestProtocolServerListsEveryTool(t *testing.T) {
-	s := New(":0", nil)
+	s := New(":0", nil, &Config{HasSleeperToken: true})
 	got := listTools(t, connectClient(t, s))
 
 	if want := slices.Sorted(maps.Keys(s.tools)); !slices.Equal(slices.Sorted(maps.Keys(got)), want) {
@@ -82,32 +80,16 @@ func TestProtocolServerListsEveryTool(t *testing.T) {
 	}
 }
 
-// Every client that connects makes the server cache its tools and version, so each
-// change has to take effect by itself.
-func TestProtocolServerFollowsChanges(t *testing.T) {
-	s := New(":0", nil)
-	connectClient(t, s)
-
-	s.SetVersion("v9", "abc")
-	if version := connectClient(t, s).InitializeResult().ServerInfo.Version; version != "v9+abc" {
-		t.Errorf("version = %q, want v9+abc", version)
-	}
-	s.registerTool(Tool{
-		Name:        "late",
-		InputSchema: map[string]any{schemaType: schemaTypeObject},
-		Annotations: map[string]any{readOnlyHint: true},
-	})
-	if listTools(t, connectClient(t, s))["late"] == nil {
-		t.Error("a tool that was registered later is not listed")
-	}
-	s.SetReadOnly()
-	if listTools(t, connectClient(t, s))["sleeper_create_transaction"] != nil {
-		t.Error("a tool that changes something is listed after SetReadOnly")
-	}
-	s.HideTokenTools()
-	if listTools(t, connectClient(t, s))["sleeper_my_leagues"] != nil {
-		t.Error("a tool that needs a token is listed after HideTokenTools")
-	}
+// A mistake in a schema must not wait for the first client to show up. New registers
+// every tool this way.
+func TestRegisteringARefusedSchemaPanics(t *testing.T) {
+	s := New(":0", nil, &Config{})
+	defer func() {
+		if reason := recover(); reason == nil {
+			t.Error("a tool whose schema is no object was registered")
+		}
+	}()
+	s.registerTool(Tool{Name: "bad", InputSchema: map[string]any{schemaType: schemaTypeString}})
 }
 
 // net/http does not see a panic of a tool, because the SDK runs tools in goroutines

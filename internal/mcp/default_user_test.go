@@ -21,7 +21,7 @@ func evaluateRosterDefaultUser(t *testing.T, s *Server) any {
 	return prop[schemaDefault]
 }
 
-func TestSetDefaultUserID(t *testing.T) {
+func TestDefaultUserID(t *testing.T) {
 	sleeperAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", contentTypeJSON)
 		if strings.HasSuffix(r.URL.Path, "/rosters") {
@@ -32,16 +32,17 @@ func TestSetDefaultUserID(t *testing.T) {
 	}))
 	defer sleeperAPI.Close()
 
-	s := New(":0", query.New(newRowlessPool(t, func(string) {}), nil, sleeper.New(sleeperAPI.URL)))
+	service := query.New(newRowlessPool(t, func(string) {}), nil, sleeper.New(sleeperAPI.URL))
+	s := New(":0", service, &Config{})
 	if got := evaluateRosterDefaultUser(t, s); got != nil {
-		t.Fatalf("default user_id = %v, want nil before SetDefaultUserID", got)
+		t.Fatalf("default user_id = %v, want nil without a default user", got)
 	}
 	req, _ := s.tools["evaluate_roster"].InputSchema[schemaRequired].([]string)
 	if !slices.Contains(req, paramUserID) {
 		t.Fatalf("required = %v, want %s required when no default user is configured", req, paramUserID)
 	}
 
-	s.SetDefaultUserID("42")
+	s = New(":0", service, &Config{DefaultUserID: "42"})
 	if got := evaluateRosterDefaultUser(t, s); got != "42" {
 		t.Errorf("schema default user_id = %v, want 42", got)
 	}

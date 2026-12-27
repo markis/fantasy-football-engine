@@ -173,18 +173,16 @@ func run(args []string) int {
 	queryService.SetLeagueFormats(cfg.Sleeper.LeagueFormats())
 
 	// Initialize MCP server
-	mcpServer := mcp.New(cfg.Server.MCPAddr, queryService)
-	mcpServer.SetVersion(version, commit)
-	mcpServer.SetDefaultUserID(cfg.Sleeper.UserID)
-	mcpServer.SetHealthChecker(healthChecker)
-	mcpServer.SetAuthToken(cfg.Server.MCPAuthToken)
-	mcpServer.SetAllowedOrigins(cfg.Server.MCPAllowedOrigins)
-	if cfg.Server.MCPReadOnly {
-		mcpServer.SetReadOnly()
-	}
-	if cfg.Sleeper.Token == "" {
-		mcpServer.HideTokenTools()
-	}
+	mcpServer := mcp.New(cfg.Server.MCPAddr, queryService, &mcp.Config{
+		Release:         version,
+		Commit:          commit,
+		DefaultUserID:   cfg.Sleeper.UserID,
+		HasSleeperToken: cfg.Sleeper.Token != "",
+		ReadOnly:        cfg.Server.MCPReadOnly,
+		AuthToken:       cfg.Server.MCPAuthToken,
+		AllowedOrigins:  cfg.Server.MCPAllowedOrigins,
+		HealthChecker:   healthChecker,
+	})
 
 	// Initialize scheduler
 	sched, err := scheduler.New(cfg.Scheduler.Timezone)

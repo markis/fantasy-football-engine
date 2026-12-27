@@ -159,7 +159,7 @@ func TestStudyMaterialToolAsksForTeams(t *testing.T) {
 	}
 
 	// Without a configured user there are no teams by default.
-	backends.server.SetDefaultUserID("")
+	backends.server = New(":0", backends.server.query, &Config{})
 	if got := leaguesOf(`{}`) + leaguesOf(`{"include_roster_context":false}`); got != "" {
 		t.Errorf("asked for the teams of %q without a user", got)
 	}

@@ -22,7 +22,7 @@ const callBlocks = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"nam
 func newBlockingServer(t *testing.T) (*Server, <-chan struct{}, <-chan bool) {
 	t.Helper()
 	started, canceled := make(chan struct{}, 1), make(chan bool, 1)
-	s := New(":0", nil)
+	s := New(":0", nil, &Config{})
 	s.registerTool(Tool{
 		Name:        "blocks",
 		InputSchema: map[string]any{schemaType: schemaTypeObject},

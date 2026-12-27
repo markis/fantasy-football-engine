@@ -203,7 +203,7 @@ func TestServeAndWait_SurvivesMetricsBindFailure(t *testing.T) {
 		t.Fatalf("scheduler.New: %v", err)
 	}
 	addr := unusedWiringAddr(t)
-	server := mcp.New(addr, nil)
+	server := mcp.New(addr, nil, &mcp.Config{})
 	metrics := &http.Server{Addr: taken.Addr().String(), ReadHeaderTimeout: time.Second}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

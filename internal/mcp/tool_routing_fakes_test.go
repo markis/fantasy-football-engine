@@ -15,6 +15,7 @@ import (
 
 	"ff-engine/internal/db"
 	"ff-engine/internal/embed"
+	"ff-engine/internal/health"
 	"ff-engine/internal/query"
 	"ff-engine/internal/sleeper"
 )
@@ -46,7 +47,7 @@ func newDispatchBackends(t *testing.T) *dispatchBackends {
 
 	service := query.New(b.pool, embed.New(embeddings.URL, "test"), sleeper.New(rest.URL))
 	service.SetSleeperGraphQL(sleeper.NewGraphQL(graphQL.URL, "token"))
-	b.server = New(":0", service)
+	b.server = New(":0", service, &Config{HasSleeperToken: true, HealthChecker: health.New(b.pool)})
 	return b
 }
 

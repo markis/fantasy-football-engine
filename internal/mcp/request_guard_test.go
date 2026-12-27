@@ -15,8 +15,7 @@ import (
 // tool "effect".
 func newGuardServer(t *testing.T) (*Server, *int) {
 	t.Helper()
-	s := New(":0", nil)
-	s.SetAuthToken("s3cret")
+	s := New(":0", nil, &Config{AuthToken: "s3cret", HealthChecker: health.New(nil)}) // no pool: the database check fails
 	calls := new(int)
 	s.registerTool(Tool{
 		Name:        "effect",
@@ -89,7 +88,6 @@ func TestRefusedRequestsRunNoTool(t *testing.T) {
 // Probes send no token, so readiness must answer without one.
 func TestReadyzReportsMissingDatabase(t *testing.T) {
 	s, _ := newGuardServer(t)
-	s.SetHealthChecker(health.New(nil)) // no pool: the database check fails
 	rec := httptest.NewRecorder()
 	s.handleReady(rec, httptest.NewRequest(http.MethodGet, "/readyz", http.NoBody))
 	var body map[string]any
@@ -106,7 +104,7 @@ func TestReadyzReportsMissingDatabase(t *testing.T) {
 
 func TestLivenessUnknownPath(t *testing.T) {
 	rec := httptest.NewRecorder()
-	New(":0", nil).handleHTTP(rec, httptest.NewRequest(http.MethodGet, "/nope", http.NoBody))
+	New(":0", nil, &Config{}).handleHTTP(rec, httptest.NewRequest(http.MethodGet, "/nope", http.NoBody))
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", rec.Code)
 	}

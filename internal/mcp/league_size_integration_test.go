@@ -80,7 +80,7 @@ func newFullLeagueServer(t *testing.T) *Server {
 		)
 		INSERT INTO player_ranking (player_id, source, market, trade_value, sf_trade_value, snapshot_date)
 		SELECT id, 'Dynasty Daddy', 14, n, 9999 - (n - 4000) * 20, CURRENT_DATE FROM p`, fullLeagueTeams, bigTeam)
-	return New(":0", query.New(pool, nil, sleeper.New(serveFullLeague(t))))
+	return New(":0", query.New(pool, nil, sleeper.New(serveFullLeague(t))), &Config{})
 }
 
 // What a tool returns about a whole league when nobody asks for more has to stay

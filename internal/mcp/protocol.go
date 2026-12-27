@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,31 +16,15 @@ import (
 // tool call came with.
 type requestContextKey struct{}
 
-// protocolServer returns the SDK server that speaks MCP for the registered tools.
-// It is built on first use, and again after a change to the tools or the version.
-func (s *Server) protocolServer() *sdk.Server {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.protocol != nil {
-		return s.protocol
-	}
-	server := sdk.NewServer(
-		&sdk.Implementation{Name: serverName, Version: cmp.Or(s.version, "dev")},
+// newProtocolServer returns the SDK server that speaks MCP, without any tools.
+func newProtocolServer(version string) *sdk.Server {
+	return sdk.NewServer(
+		&sdk.Implementation{Name: serverName, Version: version},
 		// Without capabilities of our own, the SDK would offer logging and
 		// notifications about changed tools. Anybody could then hold streams open that
 		// wait for such a change.
 		&sdk.ServerOptions{Capabilities: &sdk.ServerCapabilities{Tools: &sdk.ToolCapabilities{}}},
 	)
-	for _, tool := range s.tools {
-		server.AddTool(&sdk.Tool{
-			Name:        tool.Name,
-			Description: tool.Description,
-			InputSchema: tool.InputSchema,
-			Annotations: tool.sdkAnnotations(),
-		}, tool.call)
-	}
-	s.protocol = server
-	return server
 }
 
 // sdkAnnotations returns the annotations as the SDK wants them, or nil without any.

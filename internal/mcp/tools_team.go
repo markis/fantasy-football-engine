@@ -11,15 +11,15 @@ func (s *Server) teamUser(args map[string]any) string {
 	if userID := getStr(args, paramUserID); userID != "" {
 		return userID
 	}
-	return s.defaultUserID
+	return s.cfg.DefaultUserID
 }
 
 // registerTeamTools registers the lineup, roster and trade assessment tools.
 func (s *Server) registerTeamTools() {
 	userIDProp := map[string]any{schemaType: schemaTypeString}
 	required := []string{paramLeagueID}
-	if s.defaultUserID != "" {
-		userIDProp[schemaDefault] = s.defaultUserID
+	if s.cfg.DefaultUserID != "" {
+		userIDProp[schemaDefault] = s.cfg.DefaultUserID
 	} else {
 		required = append(required, paramUserID)
 	}

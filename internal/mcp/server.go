@@ -1,12 +1,12 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net"
 	"net/http"
 	"strings"
@@ -20,23 +20,53 @@ import (
 	"ff-engine/internal/query"
 )
 
+// Config has the settings of a Server. The zero value serves everybody, but leaves
+// out the tools that need a Sleeper token.
+type Config struct {
+	// Release and Commit tell which build is running. Clients see them as the version
+	// of the server: "v1.10.0+0123abc", only one of them if the other is empty, or
+	// "dev" without both.
+	Release, Commit string
+
+	// DefaultUserID is the Sleeper user whose teams a call is about when it names none.
+	DefaultUserID string
+
+	// HasSleeperToken tells whether the query service has the token of a Sleeper
+	// account. Without one, the tools that need it are left out.
+	HasSleeperToken bool
+
+	// ReadOnly leaves out every tool that is not annotated as read-only.
+	ReadOnly bool
+
+	// AuthToken is the Bearer token that requests to /mcp have to carry, if any.
+	AuthToken string
+
+	// AllowedOrigins are the origins that /mcp accepts besides loopback ones. An entry
+	// that is not an origin is skipped with a warning. CORS preflight is refused for
+	// every origin, so a page on another origin than /mcp needs more than an entry
+	// here: a proxy that serves both on one origin, or that answers the preflight.
+	AllowedOrigins []string
+
+	// HealthChecker answers GET /readyz. Without one, it answers like the liveness
+	// endpoints, which look at no dependency.
+	HealthChecker *health.Checker
+}
+
+func (c *Config) version() string {
+	return cmp.Or(strings.Trim(c.Release+"+"+c.Commit, "+"), "dev")
+}
+
 // Server is the MCP server that exposes tools over Streamable HTTP. It keeps the
 // tools and guards the endpoint; the MCP Go SDK speaks the protocol.
 type Server struct {
-	query          *query.Service
-	addr           string
-	tools          map[string]Tool
-	protocol       *sdk.Server // see protocolServer; nil after a change to what it is built from
-	mu             sync.RWMutex
-	version        string
-	defaultUserID  string
-	checker        *health.Checker
-	authToken      string
-	allowedOrigins []string
-	readOnly       bool
-	srvMu          sync.Mutex
-	httpServer     *http.Server
-	stopped        bool
+	cfg        Config // with the token and the origins in the form that requests have them
+	query      *query.Service
+	addr       string
+	tools      map[string]Tool
+	protocol   *sdk.Server
+	srvMu      sync.Mutex
+	httpServer *http.Server
+	stopped    bool
 
 	protocolHandler http.Handler // see newProtocolHandler
 
@@ -63,91 +93,24 @@ func (t *Tool) readOnly() bool {
 	return ok && readOnly
 }
 
-// New creates a new MCP server.
-func New(addr string, queryService *query.Service) *Server {
+// New creates an MCP server with the tools that cfg allows, which stay the same from
+// then on. It panics if the SDK refuses one of them, such as for its schema.
+func New(addr string, queryService *query.Service, cfg *Config) *Server {
 	baseCtx, cancelRequests := context.WithCancel(context.Background())
 	s := &Server{
+		cfg:            *cfg,
 		query:          queryService,
 		addr:           addr,
 		tools:          make(map[string]Tool),
+		protocol:       newProtocolServer(cfg.version()),
 		baseContext:    func(net.Listener) context.Context { return baseCtx },
 		cancelRequests: cancelRequests,
 	}
-	s.protocolHandler = s.newProtocolHandler()
+	s.cfg.AuthToken = strings.TrimSpace(cfg.AuthToken)
+	s.cfg.AllowedOrigins = canonicalOrigins(cfg.AllowedOrigins)
+	s.protocolHandler = newProtocolHandler(s.protocol)
 	s.registerTools()
 	return s
-}
-
-// SetDefaultUserID sets the Sleeper user whose teams a call is about when it names
-// none. It must be called before the server starts.
-func (s *Server) SetDefaultUserID(userID string) {
-	s.defaultUserID = userID
-	s.registerTeamTools()
-	s.registerStudyTool()
-}
-
-// SetVersion sets the release and the commit that the running build came from.
-// Clients see them as the server's version: "v1.10.0+0123abc", only one of them if
-// the other is empty, or "dev" without both. It must be called before the server
-// starts.
-func (s *Server) SetVersion(release, commit string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.version = strings.Trim(release+"+"+commit, "+")
-	s.protocol = nil
-}
-
-// SetHealthChecker sets the readiness checker exposed at GET /readyz. When
-// unset, /readyz falls back to the liveness response (no dependency probe).
-func (s *Server) SetHealthChecker(c *health.Checker) {
-	s.checker = c
-}
-
-// SetAuthToken configures an optional Bearer token required on /mcp requests.
-// When empty, authentication is not enforced.
-func (s *Server) SetAuthToken(token string) {
-	s.mu.Lock()
-	s.authToken = strings.TrimSpace(token)
-	s.mu.Unlock()
-}
-
-// SetAllowedOrigins configures additional non-loopback Origin values permitted
-// on /mcp requests. Loopback origins are always permitted. An entry that is not
-// an origin is skipped with a warning. CORS preflight is refused for every
-// origin, so a page on another origin than /mcp needs more than an entry here:
-// a proxy that serves both on one origin, or that answers the preflight.
-func (s *Server) SetAllowedOrigins(origins []string) {
-	cleaned := make([]string, 0, len(origins))
-	for _, entry := range origins {
-		origin, ok := canonicalOrigin(entry)
-		if !ok {
-			slog.Warn("ignoring MCP allowed origin, want scheme://host[:port]", "origin", entry)
-			continue
-		}
-		cleaned = append(cleaned, origin)
-	}
-	s.mu.Lock()
-	s.allowedOrigins = cleaned
-	s.mu.Unlock()
-}
-
-// SetReadOnly removes every tool that is not annotated as read-only, so that it
-// is neither listed nor callable.
-func (s *Server) SetReadOnly() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.readOnly = true
-	s.protocol = nil
-	maps.DeleteFunc(s.tools, func(_ string, tool Tool) bool { return !tool.readOnly() })
-}
-
-// HideTokenTools removes the tools that only work with a Sleeper token, for a
-// server without one.
-func (s *Server) HideTokenTools() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.protocol = nil
-	maps.DeleteFunc(s.tools, func(_ string, tool Tool) bool { return tool.NeedsToken })
 }
 
 // registerTools registers all MCP tools.
@@ -161,14 +124,19 @@ func (s *Server) registerTools() {
 	s.registerSleeperGraphQLTools()
 }
 
+// registerTool adds a tool, unless the config leaves it out. Clients can then neither
+// see nor call it.
 func (s *Server) registerTool(tool Tool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.readOnly && !tool.readOnly() {
+	if s.cfg.ReadOnly && !tool.readOnly() || tool.NeedsToken && !s.cfg.HasSleeperToken {
 		return
 	}
-	s.protocol = nil
 	s.tools[tool.Name] = tool
+	s.protocol.AddTool(&sdk.Tool{
+		Name:        tool.Name,
+		Description: tool.Description,
+		InputSchema: tool.InputSchema,
+		Annotations: tool.sdkAnnotations(),
+	}, tool.call)
 }
 
 func (s *Server) newHTTPServer() *http.Server {
@@ -274,14 +242,11 @@ func (s *Server) Shutdown(ctx context.Context) error {
 // checks. Use /readyz for dependency-gated readiness.
 func (s *Server) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/" || r.URL.Path == "/health" || r.URL.Path == "/healthz" {
-		s.mu.RLock()
-		toolCount := len(s.tools)
-		s.mu.RUnlock()
 		w.Header().Set("Content-Type", contentTypeJSON)
 		if err := json.NewEncoder(w).Encode(map[string]any{
 			toolStatus:  statusOK,
 			toolService: serverName,
-			toolsKey:    toolCount,
+			toolsKey:    len(s.tools),
 		}); err != nil {
 			slog.Warn("encode health response", "err", err)
 		}
@@ -295,12 +260,9 @@ func (s *Server) handleHTTP(w http.ResponseWriter, r *http.Request) {
 // is wired it falls back to the liveness response so the endpoint never 5xxs
 // purely due to misconfiguration.
 func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
-	if s.checker == nil {
+	if s.cfg.HealthChecker == nil {
 		s.handleHTTP(w, r)
 		return
 	}
-	s.mu.RLock()
-	n := len(s.tools)
-	s.mu.RUnlock()
-	s.checker.Handler(func() int { return n }).ServeHTTP(w, r)
+	s.cfg.HealthChecker.Handler(func() int { return len(s.tools) }).ServeHTTP(w, r)
 }
