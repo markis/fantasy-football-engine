@@ -752,33 +752,6 @@ func TestAllRegisteredToolsRequiredValidation(t *testing.T) {
 	}
 }
 
-func TestSearchNewsDays(t *testing.T) {
-	s := New(":0", nil, &Config{})
-	var gotDays int
-	called := false
-	s.registerNewsSearchTool("test_search_news", "test",
-		func(_ context.Context, _ string, _, days int, _ bool) ([]map[string]any, error) {
-			called = true
-			gotDays = days
-			return []map[string]any{}, nil
-		})
-
-	// Null and a blank value count as omitted, as they do for required arguments,
-	// and so does 0, as it does for limit: "from the last 0 days" would match
-	// nothing. The query applies the default to a number that is not positive.
-	for days, want := range map[string]int{"7": 7, "null": 0, `""`: 0, "0": 0, "-3": -3} {
-		called = false
-		resp := postMCP(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call",`+
-			`"params":{"name":"test_search_news","arguments":{"query":"mahomes","days":`+days+`}}}`)
-		if resp["error"] != nil || !called {
-			t.Fatalf("days: %s: unexpected response: %v (called=%v)", days, resp, called)
-		}
-		if gotDays != want {
-			t.Errorf("days: %s must pass %d, got %d", days, want, gotDays)
-		}
-	}
-}
-
 func TestServerServeAndShutdown(t *testing.T) {
 	s := newTestServer(t)
 

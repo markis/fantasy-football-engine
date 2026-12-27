@@ -64,7 +64,17 @@ func TestDatabaseToolArguments(t *testing.T) {
 			{tool: "search_news", args: `{"query":"allen"}`, want: []string{"LIMIT '10'", daysAgo(30)}, unwanted: []string{"is_relevant"}},
 			{tool: "get_stories", args: `{"hours":6,"limit":2}`, want: []string{"hours => '6'", "LIMIT '2'"}},
 			{tool: "get_stories", args: `{}`, want: []string{"hours => '24'", "LIMIT '5'"}},
+			// Like limit, 0 days counts as left out: "the last 0 days" would match nothing.
+			{tool: "search_news", args: `{"query":"allen","days":0,"limit":0}`, want: []string{"LIMIT '10'", daysAgo(30)}},
 			{tool: "search_facts", args: `{"query":"allen","limit":4}`, want: []string{"FROM fact f", "LIMIT '4'"}},
+			{
+				tool: "search_facts", args: `{"query":"allen","days":7,"min_similarity":0.25}`,
+				want: []string{"days => '7'", "similarity >= '0.25'", "LIMIT '10'"},
+			},
+			{
+				tool: "search_facts", args: `{"query":"allen","days":0,"min_similarity":0}`,
+				want: []string{"similarity >= '0'"}, unwanted: []string{"days => '"},
+			},
 			{tool: "get_recent_news", args: `{"limit":4,"relevant_only":true}`, want: []string{"is_relevant = true", "LIMIT '4'"}},
 			{tool: "get_recent_news", args: `{}`, want: []string{"LIMIT '10'"}, unwanted: []string{"is_relevant = true"}},
 			{
@@ -455,6 +465,20 @@ func TestEvaluateTradeDescribesBothSides(t *testing.T) {
 	get, _ := sides["get"].(map[string]any)
 	if give[schemaDescription] == nil || give[schemaDescription] != get[schemaDescription] {
 		t.Errorf("give = %v, get = %v, want the same description", give, get)
+	}
+}
+
+func TestToolsLimitTheirArguments(t *testing.T) {
+	s := New(":0", nil, &Config{})
+	for _, tt := range []struct{ tool, args, arg string }{
+		{"get_player_news", `{"player_ids":[]}`, "player_ids"},
+		{"get_player_news", `{"player_ids":[` + strings.Repeat(`"1",`, 20) + `"1"]}`, "player_ids"},
+		{"search_facts", `{"query":"allen","min_similarity":1.5}`, "min_similarity"},
+		{"search_facts", `{"query":"allen","min_similarity":-0.1}`, "min_similarity"},
+	} {
+		if text, failed := callToolOverHTTP(t, s, tt.tool, tt.args); !failed || !strings.HasPrefix(text, "invalid argument(s): "+tt.arg+" ") {
+			t.Errorf("%s %s: got %q, want an error that names %s", tt.tool, tt.args, text, tt.arg)
+		}
 	}
 }
 

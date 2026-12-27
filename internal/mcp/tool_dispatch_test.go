@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -303,6 +304,8 @@ func TestDatabaseToolsPassTheirArguments(t *testing.T) {
 // A flag that is ignored gives the same statement with and without it.
 func TestDatabaseToolsHonorFlags(t *testing.T) {
 	s, log := newDispatchServer(t)
+	// The statement of search_news has the time of the call in it, which always differs.
+	timeOfDay := regexp.MustCompile(`\d\d:\d\d:\d\d(\.\d+)?`)
 	for _, tt := range []struct{ tool, args, flag string }{
 		{"search_news", `"query":"hamstring"`, "relevant_only"},
 		{"get_recent_news", `"limit":37`, "relevant_only"},
@@ -311,11 +314,13 @@ func TestDatabaseToolsHonorFlags(t *testing.T) {
 		{"evaluate_trade", `"give":["Josh Allen"],"get":[]`, "superflex"},
 		{"leaguemate_overlap", `"player_id":"4046"`, "include_owner"},
 	} {
-		log.take()
-		callDispatchTool(t, s, tt.tool, `{`+tt.args+`,"`+tt.flag+`":false}`)
-		off := log.take()
-		callDispatchTool(t, s, tt.tool, `{`+tt.args+`,"`+tt.flag+`":true}`)
-		if on := log.take(); on == "" || on == off {
+		sent := func(value string) string {
+			log.take()
+			callDispatchTool(t, s, tt.tool, `{`+tt.args+`,"`+tt.flag+`":`+value+`}`)
+			return timeOfDay.ReplaceAllString(log.take(), "")
+		}
+		sent("false") // Only the first call asks Sleeper for what the server then caches.
+		if off, on := sent("false"), sent("true"); on == "" || on == off {
 			t.Errorf("%s: %s changes nothing", tt.tool, tt.flag)
 		}
 	}
