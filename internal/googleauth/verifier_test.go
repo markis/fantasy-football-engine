@@ -2,6 +2,7 @@ package googleauth
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -51,7 +53,7 @@ func newVerifier(t *testing.T, google http.Handler) *Verifier {
 	t.Helper()
 	web := httptest.NewServer(google)
 	t.Cleanup(web.Close)
-	v := New("client", "rkis.cc", web.Client())
+	v := New(Config{ClientID: "client", AllowedDomain: "rkis.cc"}, web.Client())
 	v.endpoint = web.URL
 	return v
 }
@@ -113,7 +115,7 @@ func TestVerify(t *testing.T) {
 
 func TestErrorWithoutConnectionDoesNotNameTheToken(t *testing.T) {
 	web := httptest.NewServer(http.NotFoundHandler())
-	v := New("client", "rkis.cc", web.Client())
+	v := New(Config{ClientID: "client", AllowedDomain: "rkis.cc"}, web.Client())
 	v.endpoint = web.URL
 	web.Close()
 	err := v.Verify(t.Context(), "s3cret-token")
@@ -257,4 +259,61 @@ func TestTooManyChecksAreRefused(t *testing.T) {
 		t.Errorf("Google got %d requests, want %d", got, maxChecks)
 	}
 	checkErr(t, v.Verify(t.Context(), "one more"), nil)
+}
+
+// Anyone can send made-up tokens. They must not push out the users who signed in.
+func TestAcceptedTokensOutliveAFloodOfRefusedOnes(t *testing.T) {
+	google := &fakeGoogle{status: 200, body: good()}
+	v := newVerifier(t, google)
+	checkErr(t, v.Verify(t.Context(), "tok"), nil)
+	now := time.Now()
+	for i := range 10 * maxCached {
+		key := tokenKey(sha256.Sum256([]byte(fmt.Sprint("junk", i))))
+		v.remember(key, verdict{err: ErrInvalidToken, expires: now.Add(refusedTTL)}, now)
+	}
+	checkErr(t, v.Verify(t.Context(), "tok"), nil)
+	if got := google.requests.Load(); got != 1 {
+		t.Errorf("Google got %d requests, want 1: the accepted token was forgotten", got)
+	}
+	if got := len(v.cache); got > maxCached {
+		t.Errorf("the cache has %d entries, want at most %d", got, maxCached)
+	}
+}
+
+// A redirect would hand the token to another host and trust its answer.
+func TestRedirectsAreNotFollowed(t *testing.T) {
+	for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+		other := &fakeGoogle{status: 200, body: good()}
+		web := httptest.NewServer(other)
+		t.Cleanup(web.Close)
+		v := newVerifier(t, http.RedirectHandler(web.URL, status))
+		checkErr(t, v.Verify(t.Context(), "tok"), errOther)
+		if got := other.requests.Load(); got != 0 {
+			t.Errorf("%d: the other host got %d requests, want none", status, got)
+		}
+	}
+}
+
+type silentTransport struct{}
+
+func (silentTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	<-r.Context().Done()
+	return nil, r.Context().Err()
+}
+
+func TestSlowGoogleIsGivenUpOn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		v := New(Config{ClientID: "client", AllowedDomain: "rkis.cc"}, &http.Client{Transport: silentTransport{}})
+		start := time.Now()
+		checkErr(t, v.Verify(t.Context(), "tok"), errOther)
+		if got := time.Since(start); got != 5*time.Second {
+			t.Errorf("gave up after %v, want 5s", got)
+		}
+	})
+}
+
+func TestTokensGoToGoogle(t *testing.T) {
+	if got := New(Config{}, http.DefaultClient).endpoint; got != "https://oauth2.googleapis.com/tokeninfo" {
+		t.Errorf("tokens go to %s", got)
+	}
 }

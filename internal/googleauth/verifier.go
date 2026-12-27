@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -56,13 +57,18 @@ type verdict struct {
 	expires time.Time
 }
 
+// Config says which tokens are accepted.
+type Config struct {
+	ClientID      string // the OAuth client that the token was issued to
+	AllowedDomain string // the domain of the user's verified address
+}
+
 // Verifier asks Google about access tokens and remembers the answers for a while.
 type Verifier struct {
-	clientID      string
-	allowedDomain string
-	client        *http.Client
-	endpoint      string
-	now           func() time.Time
+	cfg      Config
+	client   *http.Client
+	endpoint string
+	now      func() time.Time
 
 	checks singleflight.Group
 	slots  chan struct{}
@@ -71,17 +77,18 @@ type Verifier struct {
 	cache map[tokenKey]verdict
 }
 
-// New returns a verifier that accepts the tokens issued to clientID for accounts with a
-// verified address in allowedDomain.
-func New(clientID, allowedDomain string, client *http.Client) *Verifier {
+// New returns a verifier that asks Google through client.
+func New(cfg Config, client *http.Client) *Verifier {
+	direct := *client
+	// A redirect would hand the token to another host and trust its answer.
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Verifier{
-		clientID:      clientID,
-		allowedDomain: allowedDomain,
-		client:        client,
-		endpoint:      tokenInfoURL,
-		now:           time.Now,
-		slots:         make(chan struct{}, maxChecks),
-		cache:         make(map[tokenKey]verdict),
+		cfg:      cfg,
+		client:   &direct,
+		endpoint: tokenInfoURL,
+		now:      time.Now,
+		slots:    make(chan struct{}, maxChecks),
+		cache:    make(map[tokenKey]verdict),
 	}
 }
 
@@ -183,7 +190,7 @@ func (v *Verifier) judge(body []byte) (time.Time, error) {
 		return time.Time{}, ErrInvalidToken
 	}
 	email := fmt.Sprint(claims["email"])
-	if claims["aud"] != v.clientID || fmt.Sprint(claims["email_verified"]) != "true" || !v.isAllowedEmail(email) {
+	if claims["aud"] != v.cfg.ClientID || fmt.Sprint(claims["email_verified"]) != "true" || !v.isAllowedEmail(email) {
 		return time.Time{}, ErrForbidden
 	}
 	return expires, nil
@@ -191,7 +198,7 @@ func (v *Verifier) judge(body []byte) (time.Time, error) {
 
 func (v *Verifier) isAllowedEmail(email string) bool {
 	name, domain, ok := strings.Cut(email, "@")
-	return ok && name != "" && strings.EqualFold(domain, v.allowedDomain)
+	return ok && name != "" && strings.EqualFold(domain, v.cfg.AllowedDomain)
 }
 
 func (v *Verifier) cached(key tokenKey) (verdict, bool) {
@@ -205,17 +212,22 @@ func (v *Verifier) remember(key tokenKey, answer verdict, now time.Time) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if len(v.cache) >= maxCached {
-		for old, known := range v.cache {
-			if !now.Before(known.expires) {
-				delete(v.cache, old)
-			}
-		}
+		maps.DeleteFunc(v.cache, func(_ tokenKey, known verdict) bool { return !now.Before(known.expires) })
 	}
-	for old := range v.cache {
-		if len(v.cache) < maxCached {
-			break
-		}
-		delete(v.cache, old)
-	}
+	// Anyone can fill the cache with refused tokens, so they go before the accepted ones.
+	v.makeRoom(func(known verdict) bool { return known.err != nil })
+	v.makeRoom(func(verdict) bool { return true })
 	v.cache[key] = answer
+}
+
+// makeRoom forgets tokens that match until there is room for another one.
+func (v *Verifier) makeRoom(match func(verdict) bool) {
+	for old, known := range v.cache {
+		if len(v.cache) < maxCached {
+			return
+		}
+		if match(known) {
+			delete(v.cache, old)
+		}
+	}
 }

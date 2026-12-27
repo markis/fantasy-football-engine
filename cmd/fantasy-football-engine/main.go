@@ -189,7 +189,10 @@ func run(args []string) int {
 		PublicURL:       cfg.Server.PublicURL,
 	}
 	if google := cfg.Server.GoogleAuth; google.Enabled() {
-		mcpConfig.Google = googleauth.New(google.ClientID, google.AllowedDomain, telemetry.NewHTTPClient(googleAuthTimeout))
+		mcpConfig.Google = googleauth.New(googleauth.Config{
+			ClientID:      google.ClientID,
+			AllowedDomain: google.AllowedDomain,
+		}, telemetry.NewHTTPClient(googleAuthTimeout))
 	}
 	mcpServer := mcp.New(queryService, mcpConfig)
 	server := httpserver.New(cfg.Server.MCPAddr, mcpServer, mcpServer.Discovery(), mcpServer.ToolCount(), healthChecker)
