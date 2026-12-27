@@ -8,7 +8,7 @@ and exposes it as an MCP server.
 - **Standalone daemon** — no external scheduler or skill system
 - **Internal cron scheduler** — runs the pipeline and sync jobs listed in
   `config.yaml`
-- **MCP server** — exposes 32 query and interaction tools over Streamable HTTP
+- **MCP server** — exposes query and interaction tools over Streamable HTTP
 - **Single binary** — no self-heal scripts
 
 ## Architecture
@@ -303,8 +303,8 @@ FantasyCalc markets. If it is not, correct the owner's marks once, as after a
 change of `userId` (see [Configuration](#configuration)).
 
 MCP clients have to use the new names: `include_owner` for `include_markis`,
-`owner_owns` for `markis_owns` and `is_owner_league` for `is_markis_league`. The
-old argument is ignored without an error.
+`owner_owns` for `markis_owns` and `is_owner_league` for `is_markis_league`. A
+call with the old argument is refused.
 
 To go back to a release from 1.4.0 to 1.6.2, stop the daemon and undo the
 migration:
