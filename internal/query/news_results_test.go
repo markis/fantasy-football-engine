@@ -159,17 +159,28 @@ func TestGetRecentNewsResults(t *testing.T) {
 	db.assertLastStatement(t, []string{"AND ni.is_relevant = true", "LIMIT '3'"}, nil)
 }
 
+// studyNewsRows are articles for the study material: id, story, title, link, source,
+// time, summary and the text of the feed.
+func studyNewsRows(rows ...[]string) fakeResult {
+	return fakeResult{types: []uint32{
+		pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TimestamptzOID, pgtype.TextOID, pgtype.TextOID,
+	}, rows: rows}
+}
+
+// Without a user the digest has the form that it had before there were tiers.
 func TestGetStudyMaterialDigest(t *testing.T) {
 	db := newStagedDB(t, "",
 		stagedReply{"make_interval(hours => '48' ) AS recent", storyRows(
 			[]string{newsTestID1, "Allen returns", "0.9", newsTestTime, newsTestTime, "4"},
 		)},
-		stagedReply{"make_interval(hours => '48' ) ORDER BY", recentNewsRows(
-			[]string{newsTestID1, "Allen practices", "https://example.com/1", newsTestTime, "Full session.", "ESPN", "t"},
-			[]string{newsTestID2, "Kelce rests", "https://example.com/2", newsTestTime, "NULL", "NFL", "t"},
+		stagedReply{"make_interval(hours => '48' ) ORDER BY", studyNewsRows(
+			[]string{newsTestID1, "", "Allen practices", "https://example.com/1", "ESPN", newsTestTime, "Full session.", "Not this."},
+			[]string{newsTestID2, "", "Kelce rests", "https://example.com/2", "NFL", newsTestTime, "", ""},
 		)},
+		stagedReply{"FROM player p", fakeResult{}},
+		stagedReply{"FROM fact", fakeResult{}},
 	)
-	got, err := db.svc.GetStudyMaterial(t.Context(), 48)
+	got, err := db.svc.GetStudyMaterial(t.Context(), &StudyOptions{Hours: 48, MaxStories: -1, MaxNews: -1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,20 +204,27 @@ _Generated for the last 48 hours._
 	}
 	stories, _ := got["stories"].([]map[string]any)
 	news, _ := got["recent_news"].([]map[string]any)
-	if len(stories) != 1 || stories[0]["title"] != "Allen returns" || len(news) != 2 || news[1]["title"] != "Kelce rests" ||
-		news[0]["story"] != nil { // the digest has it
-		t.Errorf("structured data: got stories %v and news %v", stories, news)
-	}
+	assertSameJSON(t, "stories", stories, []map[string]any{{
+		"id": newsTestID1, "title": "Allen returns", "importance_score": 0.9, "item_count": 4,
+		"first_seen_at": newsTestTimeUTC, "last_seen_at": newsTestTimeUTC,
+		"player_ids": []string{}, "player_names": []string{}, "signals": []string{},
+	}})
+	assertSameJSON(t, "recent_news", news[:1], []map[string]any{{ // the digest has the text
+		"id": newsTestID1, "title": "Allen practices", "url": "https://example.com/1", "source": "ESPN", "is_relevant": true,
+		"published_at": newsTestTimeUTC, "player_ids": []string{}, "player_names": []string{}, "signals": []string{},
+	}})
 }
 
 func TestGetStudyMaterialDefaultWindowAndFailures(t *testing.T) {
 	// Half a digest would look like a quiet day.
-	for _, failing := range []string{"AS importance", "FROM news_item ni JOIN source"} {
+	for _, failing := range []string{"AS importance", "FROM news_item ni JOIN source", "FROM player p", "FROM fact"} {
 		db := newStagedDB(t, "",
 			stagedReply{failing, fakeResult{fails: true}},
 			stagedReply{"make_interval(hours => '24' )", fakeResult{}},
+			stagedReply{"FROM player p", fakeResult{}},
+			stagedReply{"FROM fact", fakeResult{}},
 		)
-		if got, err := db.svc.GetStudyMaterial(t.Context(), 0); err == nil {
+		if got, err := db.svc.GetStudyMaterial(t.Context(), &StudyOptions{}); err == nil {
 			t.Errorf("%q failed: got %v, want an error", failing, got)
 		}
 	}

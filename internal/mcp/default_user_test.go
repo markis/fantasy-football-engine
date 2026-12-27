@@ -49,6 +49,13 @@ func TestSetDefaultUserID(t *testing.T) {
 	if slices.Contains(req, paramUserID) {
 		t.Errorf("required = %v, want %s optional once a default user is configured", req, paramUserID)
 	}
+	study, _ := s.tools["get_study_material"].InputSchema[schemaProperties].(map[string]any)
+	user, _ := study[paramUserID].(map[string]any)
+	rosters, _ := study["include_roster_context"].(map[string]any)
+	if user[schemaDefault] != "42" || rosters[schemaDefault] != true {
+		t.Errorf("get_study_material: default user_id = %v, include_roster_context = %v, want 42 and true",
+			user[schemaDefault], rosters[schemaDefault])
+	}
 	resp := postMCP(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call",`+
 		`"params":{"name":"evaluate_roster","arguments":{"league_id":"7"}}}`)
 	result, _ := resp["result"].(map[string]any)

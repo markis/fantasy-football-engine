@@ -74,11 +74,12 @@ func New(addr string, queryService *query.Service) *Server {
 	return s
 }
 
-// SetDefaultUserID sets the Sleeper user whose roster evaluate_roster looks at
-// when the call names none. It must be called before the server starts.
+// SetDefaultUserID sets the Sleeper user whose teams a call is about when it names
+// none. It must be called before the server starts.
 func (s *Server) SetDefaultUserID(userID string) {
 	s.defaultUserID = userID
 	s.registerTeamTools()
+	s.registerStudyTool()
 }
 
 // SetVersion sets the release and the commit that the running build came from.
@@ -145,6 +146,7 @@ func (s *Server) registerTools() {
 	s.registerNewsTools()
 	s.registerPlayerTools()
 	s.registerTeamTools()
+	s.registerStudyTool()
 	s.registerLeagueTools()
 	s.registerLeaguemateTools()
 	s.registerSleeperGraphQLTools()
