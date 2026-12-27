@@ -20,9 +20,8 @@ import (
 	"ff-engine/internal/query"
 )
 
-// Server is the MCP server that exposes tools over Streamable HTTP.
-// It implements a minimal MCP-compatible JSON-RPC handler that supports
-// tools/list and tools/call.
+// Server is the MCP server that exposes tools over Streamable HTTP. It keeps the
+// tools and guards the endpoint; the MCP Go SDK speaks the protocol.
 type Server struct {
 	query          *query.Service
 	addr           string
@@ -38,6 +37,8 @@ type Server struct {
 	srvMu          sync.Mutex
 	httpServer     *http.Server
 	stopped        bool
+
+	protocolHandler http.Handler // see newProtocolHandler
 
 	// baseContext gives every request its parent context, and cancelRequests
 	// cancels it.
@@ -72,6 +73,7 @@ func New(addr string, queryService *query.Service) *Server {
 		baseContext:    func(net.Listener) context.Context { return baseCtx },
 		cancelRequests: cancelRequests,
 	}
+	s.protocolHandler = s.newProtocolHandler()
 	s.registerTools()
 	return s
 }

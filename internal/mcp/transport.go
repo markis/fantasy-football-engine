@@ -2,19 +2,20 @@ package mcp
 
 import (
 	"bytes"
-	"cmp"
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"mime"
 	"net/http"
 	"net/netip"
 	"net/url"
-	"slices"
 	"strings"
 
-	"ff-engine/internal/util"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // maxRequestBodyBytes caps the size of an accepted MCP JSON-RPC request so
@@ -22,72 +23,48 @@ import (
 // parsed.
 const maxRequestBodyBytes = 1 << 20 // 1 MiB
 
-const notificationPrefix = "notifications/"
+// newProtocolHandler returns the handler that speaks MCP over Streamable HTTP, for
+// requests that handleMCP has accepted. It keeps no sessions and answers a POST with
+// plain JSON.
+func (s *Server) newProtocolHandler() http.Handler {
+	return sdk.NewStreamableHTTPHandler(
+		func(*http.Request) *sdk.Server { return s.protocolServer() },
+		&sdk.StreamableHTTPOptions{
+			Stateless:    true,
+			JSONResponse: true,
+			// It would refuse a reverse proxy on the same host. validateMCPRequest
+			// checks the Origin, which stops DNS rebinding too.
+			DisableLocalhostProtection: true,
+		},
+	)
+}
 
-// handleMCP handles MCP JSON-RPC requests over HTTP.
-// This implements a simplified Streamable HTTP transport:
-// - POST with JSON-RPC body → response (JSON or 202 Accepted for notifications).
+// handleMCP guards the MCP endpoint and passes the requests that it accepts to the
+// SDK. It refuses JSON-RPC batches: the SDK would carry them out, and on a public
+// endpoint one request could then start any number of tools.
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	if !s.validateMCPRequest(w, r) {
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
-
-	var req struct {
-		JSONRPC string          `json:"jsonrpc"`
-		ID      json.RawMessage `json:"id"`
-		Method  string          `json:"method"`
-		Params  json.RawMessage `json:"params"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes))
+	if err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			http.Error(w, "request entity too large", http.StatusRequestEntityTooLarge)
 			return
 		}
-		if _, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
-			writeInvalidRequest(w)
-			return
-		}
-		writeJSONRPCError(w, nil, -32700, "parse error")
+		http.Error(w, "cannot read the request body", http.StatusBadRequest)
 		return
 	}
-	if req.Method == "" {
-		writeInvalidRequest(w)
-		return
-	}
-	if isNotification(req.ID, req.Method) {
-		if !strings.HasPrefix(req.Method, notificationPrefix) {
-			slog.Warn("ignored a JSON-RPC request without an id", "method", util.TruncateRunes(req.Method, 64))
-		}
-		w.WriteHeader(http.StatusAccepted)
+	if bytes.HasPrefix(bytes.TrimSpace(body), []byte("[")) {
+		writeBatchRefusal(w)
 		return
 	}
 
-	switch req.Method {
-	case "initialize":
-		writeJSONRPCResult(w, req.ID, map[string]any{
-			"protocolVersion": "2025-03-26",
-			"capabilities": map[string]any{
-				toolsKey: map[string]any{},
-			},
-			"serverInfo": map[string]any{
-				"name":    serverName,
-				"version": cmp.Or(s.version, "dev"),
-			},
-		})
-
-	case "ping":
-		writeJSONRPCResult(w, req.ID, map[string]any{})
-
-	case "tools/list":
-		s.handleToolsList(w, req.ID)
-
-	case "tools/call":
-		s.handleToolsCall(w, r, req.ID, req.Params)
-
-	default:
-		writeJSONRPCError(w, req.ID, -32601, "method not found: "+req.Method)
-	}
+	accepted := r.Clone(context.WithValue(r.Context(), requestContextKey{}, r.Context()))
+	accepted.Body = io.NopCloser(bytes.NewReader(body))
+	// The SDK refuses clients that do not accept event streams, though it sends none.
+	accepted.Header.Set("Accept", contentTypeJSON+", text/event-stream")
+	s.protocolHandler.ServeHTTP(w, accepted)
 }
 
 // validateMCPRequest enforces Streamable HTTP transport security per the MCP
@@ -200,125 +177,19 @@ func hasValidBearerToken(authHeader, expected string) bool {
 	return subtle.ConstantTimeCompare([]byte(token), []byte(expected)) == 1
 }
 
-// isNotification reports whether a message must not be answered: it has no id.
-// Some clients send notifications with a null id; those are not answered either.
-func isNotification(id json.RawMessage, method string) bool {
-	id = bytes.TrimSpace(id)
-	return len(id) == 0 || (string(id) == "null" && strings.HasPrefix(method, notificationPrefix))
-}
-
-func (s *Server) handleToolsList(w http.ResponseWriter, id json.RawMessage) {
-	s.mu.RLock()
-	names := make([]string, 0, len(s.tools))
-	for name := range s.tools {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	tools := make([]map[string]any, 0, len(names))
-	for _, name := range names {
-		tool := s.tools[name]
-		entry := map[string]any{
-			"name":        tool.Name,
-			"description": tool.Description,
-			"inputSchema": tool.InputSchema,
-		}
-		if len(tool.Annotations) > 0 {
-			entry["annotations"] = tool.Annotations
-		}
-		tools = append(tools, entry)
-	}
-	s.mu.RUnlock()
-	writeJSONRPCResult(w, id, map[string]any{toolsKey: tools})
-}
-
-func (s *Server) handleToolsCall(w http.ResponseWriter, r *http.Request, id, rawParams json.RawMessage) {
-	var params struct {
-		Name      string         `json:"name"`
-		Arguments map[string]any `json:"arguments"`
-	}
-	if err := json.Unmarshal(rawParams, &params); err != nil {
-		writeJSONRPCError(w, id, -32602, "invalid params")
-		return
-	}
-	s.mu.RLock()
-	tool, ok := s.tools[params.Name]
-	s.mu.RUnlock()
-	if !ok {
-		writeJSONRPCError(w, id, -32602, "tool not found: "+params.Name)
-		return
-	}
-	if missing := missingRequired(tool.InputSchema, params.Arguments); len(missing) > 0 {
-		writeJSONRPCError(w, id, -32602, "missing required argument(s): "+strings.Join(missing, ", "))
-		return
-	}
-	if invalid := invalidArgs(tool.InputSchema, params.Arguments); len(invalid) > 0 {
-		writeJSONRPCError(w, id, -32602, "invalid argument(s): "+strings.Join(invalid, ", "))
-		return
-	}
-	result, err := tool.Handler(r.Context(), params.Arguments)
-	if err != nil {
-		writeToolError(w, id, "Error: "+err.Error())
-		return
-	}
-	// The result goes out as text, without a layout: the model gets it again on
-	// every later turn.
-	resultJSON, err := json.Marshal(result)
-	if err != nil {
-		slog.Warn("failed to marshal result", "err", err)
-		writeToolError(w, id, "Error: failed to marshal result: "+err.Error())
-		return
-	}
-	writeJSONRPCResult(w, id, map[string]any{
-		contentKey: []map[string]any{
-			{schemaType: textType, textType: string(resultJSON)},
-		},
-	})
-}
-
-func writeToolError(w http.ResponseWriter, id json.RawMessage, message string) {
-	writeJSONRPCResult(w, id, map[string]any{
-		contentKey: []map[string]any{
-			{schemaType: textType, textType: message},
-		},
-		isErrorKey: true,
-	})
-}
-
-func writeJSONRPCResult(w http.ResponseWriter, id json.RawMessage, result any) {
-	w.Header().Set("Content-Type", contentTypeJSON)
-	resp := map[string]any{
-		"jsonrpc": jsonrpcVersion,
-		"id":      id,
-		"result":  result,
-	}
-	if err := json.NewEncoder(w).Encode(resp); err != nil {
-		slog.Warn("failed to encode JSON-RPC result", "err", err)
-	}
-}
-
-// writeInvalidRequest refuses JSON that is not one JSON-RPC request or
-// notification. The HTTP status has to say so too, because a client may take any
-// 2xx for "accepted".
-func writeInvalidRequest(w http.ResponseWriter) {
+// writeBatchRefusal answers a JSON-RPC batch. The HTTP status has to say so too,
+// because a client may take any 2xx for "accepted".
+func writeBatchRefusal(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", contentTypeJSON)
 	w.WriteHeader(http.StatusBadRequest)
-	writeJSONRPCError(w, nil, -32600, "invalid request: expected a single JSON-RPC message with a method (batches are not supported)")
-}
-
-func writeJSONRPCError(w http.ResponseWriter, id json.RawMessage, code int, message string) {
-	w.Header().Set("Content-Type", contentTypeJSON)
-	if id == nil {
-		id = json.RawMessage("null")
-	}
-	resp := map[string]any{
+	if err := json.NewEncoder(w).Encode(map[string]any{
 		"jsonrpc": jsonrpcVersion,
-		"id":      id,
+		"id":      nil,
 		"error": map[string]any{
-			"code":    code,
-			"message": message,
+			"code":    jsonrpc.CodeInvalidRequest,
+			"message": "invalid request: expected a single JSON-RPC message (batches are not supported)",
 		},
-	}
-	if err := json.NewEncoder(w).Encode(resp); err != nil {
+	}); err != nil {
 		slog.Warn("failed to encode JSON-RPC error", "err", err)
 	}
 }

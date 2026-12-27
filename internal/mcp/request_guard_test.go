@@ -32,8 +32,16 @@ func newGuardServer(t *testing.T) (*Server, *int) {
 // postGuardCall calls "effect" with the headers of an accepted request, changed
 // by edit.
 func postGuardCall(s *Server, edit func(h http.Header)) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(
-		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"effect"}}`))
+	return postGuard(s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"effect"}}`, edit)
+}
+
+// postGuardBody sends body with the headers of an accepted request.
+func postGuardBody(s *Server, body string) *httptest.ResponseRecorder {
+	return postGuard(s, body, func(http.Header) {})
+}
+
+func postGuard(s *Server, body string, edit func(h http.Header)) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
 	req.Header.Set("Content-Type", contentTypeJSON)
 	req.Header.Set("Authorization", "Bearer s3cret")
 	edit(req.Header)
