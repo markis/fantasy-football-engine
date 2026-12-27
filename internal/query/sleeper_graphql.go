@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"ff-engine/internal/models"
 	"ff-engine/internal/sleeper"
 )
 
@@ -27,7 +29,7 @@ var (
 	errConfirmRequired      = errors.New("confirm must be true to create a transaction")
 	errTransactionEmpty     = errors.New("a transaction needs at least one add or one drop")
 	errTransactionOverlap   = errors.New("a player cannot be both added and dropped")
-	errTransactionName      = errors.New("adds and drops take Sleeper player ids, not names")
+	errTransactionPlayerID  = errors.New("adds and drops take Sleeper player ids, not names")
 	errTransactionType      = errors.New("unsupported transaction type: only free_agent is allowed")
 	errTransactionRoster    = errors.New("roster_id does not match the authenticated account's roster")
 
@@ -51,6 +53,8 @@ const (
 	defaultRestTxnLimit = 10
 	maxRestTxnLimit     = 500
 )
+
+var playerNumber = regexp.MustCompile(`^[1-9]\d*$`)
 
 // SetSleeperGraphQL wires the client behind the Sleeper GraphQL tools.
 func (s *Service) SetSleeperGraphQL(gql *sleeper.GraphQLClient) {
@@ -252,13 +256,17 @@ func validateTransactionRequest(req *TransactionRequest) (string, []string, []st
 	if !isAllowedTransactionType(txnType) {
 		return "", nil, nil, fmt.Errorf("%w: %q", errTransactionType, txnType)
 	}
-	adds := uniqueNonEmpty(req.Adds)
-	drops := uniqueNonEmpty(req.Drops)
+	adds := uniqueTrimmed(req.Adds)
+	drops := uniqueTrimmed(req.Drops)
 	if len(adds) == 0 && len(drops) == 0 {
 		return "", nil, nil, errTransactionEmpty
 	}
-	if i := slices.IndexFunc(slices.Concat(adds, drops), isPlayerName); i >= 0 {
-		return "", nil, nil, fmt.Errorf("%w: %q", errTransactionName, slices.Concat(adds, drops)[i])
+	// Going on without a player that has no usable id would turn an add/drop into a
+	// bare drop.
+	for _, pid := range slices.Concat(adds, drops) {
+		if !isPlayerID(pid) {
+			return "", nil, nil, fmt.Errorf("%w: %q", errTransactionPlayerID, pid)
+		}
 	}
 	for _, pid := range drops {
 		if slices.Contains(adds, pid) {
@@ -266,6 +274,13 @@ func validateTransactionRequest(req *TransactionRequest) (string, []string, []st
 		}
 	}
 	return txnType, adds, drops, nil
+}
+
+// isPlayerID reports whether id can be a player at Sleeper. A player has a number, and the
+// defense of a team its abbreviation, such as SEA.
+func isPlayerID(id string) bool {
+	_, isTeam := models.NFLTeams[id]
+	return isTeam || playerNumber.MatchString(id)
 }
 
 // isAllowedTransactionType enforces the transaction type allowlist so callers
@@ -541,11 +556,11 @@ func orEmptyMap(m map[string]any) map[string]any {
 	return m
 }
 
-// uniqueNonEmpty trims values and drops empties and repeats, keeping order.
-func uniqueNonEmpty(values []string) []string {
+// uniqueTrimmed trims values and drops repeats, keeping order.
+func uniqueTrimmed(values []string) []string {
 	out := make([]string, 0, len(values))
 	for _, v := range values {
-		if v = strings.TrimSpace(v); v != "" && !slices.Contains(out, v) {
+		if v = strings.TrimSpace(v); !slices.Contains(out, v) {
 			out = append(out, v)
 		}
 	}

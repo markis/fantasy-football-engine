@@ -221,21 +221,3 @@ func toInt(v any) int {
 		return 0
 	}
 }
-
-func toStrSlice(v any) []string {
-	if v == nil {
-		return nil
-	}
-	arr, ok := v.([]any)
-	if !ok {
-		return nil
-	}
-	result := make([]string, 0, len(arr))
-	for _, item := range arr {
-		if item == nil {
-			continue
-		}
-		result = append(result, argString(item))
-	}
-	return result
-}

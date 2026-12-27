@@ -82,7 +82,6 @@ type Tool struct {
 	Description string
 	InputSchema map[string]any
 	Annotations map[string]any
-	NeedsToken  bool // whether the tool only works with the token of a Sleeper account
 	Handler     func(ctx context.Context, args map[string]any) (any, error)
 }
 
@@ -119,9 +118,6 @@ func (s *Server) registerTools() {
 // registerTool adds a tool that reads its arguments from a map, unless the config leaves
 // it out. New tools use addTool.
 func (s *Server) registerTool(tool Tool) {
-	if tool.NeedsToken && !s.cfg.HasSleeperToken {
-		return
-	}
 	s.add(&sdk.Tool{
 		Name:        tool.Name,
 		Description: tool.Description,

@@ -170,7 +170,7 @@ func TestSleeperRESTToolsRequestTheirResource(t *testing.T) {
 // An argument that is dropped or mixed up on the way to Sleeper gives a
 // plausible answer to another question.
 func TestSleeperGraphQLToolsPassTheirArguments(t *testing.T) {
-	const statArgs = `"week":5,"season":"2024","season_type":"post","sport":"nba","category":"proj"`
+	const statArgs = `"season":"2024","season_type":"post","sport":"nba","category":"proj"`
 	statVars := func(extra map[string]any) map[string]any {
 		vars := map[string]any{"week": 5.0, "season": "2024", "season_type": "post", "sport": "nba", "category": "proj"}
 		for key, value := range extra {
@@ -192,9 +192,9 @@ func TestSleeperGraphQLToolsPassTheirArguments(t *testing.T) {
 		want       map[string]any
 		rows       int
 	}{
-		{"sleeper_player_stats", `{"player_id":"4046",` + statArgs + `}`, statVars(map[string]any{"player_id": "4046"}), 2},
+		{"sleeper_player_stats", `{"player_id":"4046","week":5,` + statArgs + `}`, statVars(map[string]any{"player_id": "4046"}), 2},
 		{"sleeper_season_stats", `{` + statArgs + rankedArgs + `}`, seasonVars, 1},
-		{"sleeper_weekly_stats", `{` + statArgs + rankedArgs + `}`, statVars(ranked), 1},
+		{"sleeper_weekly_stats", `{"week":5,` + statArgs + rankedArgs + `}`, statVars(ranked), 1},
 		{
 			"sleeper_scores", `{"week":5,"season":"2024","season_type":"post","sport":"nba","game_id":"g9"}`,
 			statVars(map[string]any{"category": nil, "game_id": "g9"}), 2,

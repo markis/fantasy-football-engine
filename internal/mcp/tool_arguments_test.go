@@ -262,6 +262,12 @@ func TestSleeperGraphQLToolArguments(t *testing.T) {
 			want: []string{`WeeklyStats {"category":"proj","order_by":"rec_yd","positions":["WR"],` +
 				`"season":"2025","season_type":"post","sport":"nfl","week":3}`},
 		},
+		// During the playoffs, the current week is one of the postseason.
+		{
+			tool: "sleeper_weekly_stats", args: `{}`,
+			want: []string{`WeeklyStats {"category":"stat","order_by":"pts_ppr","season":"2026","season_type":"post","sport":"nfl","week":1}`},
+		},
+		{tool: "sleeper_scores", args: `{}`, want: []string{`Scores {"season":"2026","season_type":"post","sport":"nfl","week":1}`}},
 		{
 			tool: "sleeper_scores", args: `{"week":3,"season":"2025","season_type":"post","sport":"nfl","game_id":202510301}`,
 			want: []string{`Scores {"game_id":"202510301","season":"2025","season_type":"post","sport":"nfl","week":3}`},
@@ -275,25 +281,30 @@ func TestSleeperGraphQLToolArguments(t *testing.T) {
 	})
 }
 
-// A Sleeper season row carries ~150 stat columns; the list tool keeps the
+// A Sleeper season row carries ~150 stat columns; the list tools keep the
 // headline ones unless the caller asks for all of them.
-func TestSeasonStatsTrimColumnsUnlessAsked(t *testing.T) {
+func TestStatToolsTrimColumnsUnlessAsked(t *testing.T) {
 	backends := newToolBackends(t, "")
-	compact, failed := callToolOverHTTP(t, backends.server, "sleeper_season_stats", `{"season":"2025"}`)
-	if failed || !strings.Contains(compact, "pts_ppr") || strings.Contains(compact, "q1_rec_yd") {
-		t.Errorf("compact stats: got %s", compact)
-	}
-	full, failed := callToolOverHTTP(t, backends.server, "sleeper_season_stats", `{"season":"2025","include_all_stats":true}`)
-	if failed || !strings.Contains(full, "q1_rec_yd") {
-		t.Errorf("include_all_stats: got %s", full)
+	for _, tool := range []string{"sleeper_season_stats", "sleeper_weekly_stats"} {
+		compact, failed := callToolOverHTTP(t, backends.server, tool, `{}`)
+		if failed || !strings.Contains(compact, "pts_ppr") || strings.Contains(compact, "q1_rec_yd") {
+			t.Errorf("%s, compact stats: got %s", tool, compact)
+		}
+		full, failed := callToolOverHTTP(t, backends.server, tool, `{"include_all_stats":true}`)
+		if failed || !strings.Contains(full, "q1_rec_yd") {
+			t.Errorf("%s, include_all_stats: got %s", tool, full)
+		}
 	}
 }
 
 // Sleeper has no limit argument for stats: the rows are cut here.
 func TestStatToolsPassLimit(t *testing.T) {
 	backends := newToolBackends(t, "")
-	for _, tool := range []string{"sleeper_season_stats", "sleeper_weekly_stats"} {
-		text, isError := callToolOverHTTP(t, backends.server, tool, `{"season":"2025","week":3,"limit":2}`)
+	for tool, args := range map[string]string{
+		"sleeper_season_stats": `{"season":"2025","limit":2}`,
+		"sleeper_weekly_stats": `{"season":"2025","week":3,"limit":2}`,
+	} {
+		text, isError := callToolOverHTTP(t, backends.server, tool, args)
 		var rows []any
 		if err := json.Unmarshal([]byte(text), &rows); err != nil || isError {
 			t.Fatalf("%s: got %q (error: %v, %v)", tool, text, isError, err)
@@ -492,6 +503,8 @@ func TestToolsLimitTheirArguments(t *testing.T) {
 		{"get_players", `{"ids":[` + strings.Repeat(`"1",`, 100) + `"1"]}`, "ids"},
 		{"search_facts", `{"query":"allen","min_similarity":1.5}`, "min_similarity"},
 		{"search_facts", `{"query":"allen","min_similarity":-0.1}`, "min_similarity"},
+		{"sleeper_player_stats", `{"player_id":"4984","category":"actual"}`, "category"},
+		{"sleeper_season_stats", `{"category":"actual"}`, "category"},
 	} {
 		if text, failed := callToolOverHTTP(t, s, tt.tool, tt.args); !failed || !strings.HasPrefix(text, "invalid argument(s): "+tt.arg+" ") {
 			t.Errorf("%s %s: got %q, want an error that names %s", tt.tool, tt.args, text, tt.arg)

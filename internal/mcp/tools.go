@@ -80,13 +80,9 @@ const (
 	// has more teams than this.
 	maxLeagueUsers = 32
 
-	descCurrentSeason  = "Defaults to the current season"
-	descCurrentWeek    = "Defaults to the current NFL week. Required with another season or season_type"
-	descWeekSeasonType = "pre, regular or post. Defaults to regular; with week omitted, to that of the current week"
+	descCurrentSeason = "Defaults to the current season"
 
-	// descPlayerRef goes with an argument for a player, and descUnclearName with a
-	// tool that has one.
-	descPlayerRef   = "Name or Sleeper player ID, e.g. \"Josh Allen\" or \"4984\""
+	// descUnclearName goes with a tool that has an argument for a player.
 	descUnclearName = "A name that fits several active players returns them as candidates, the most valuable first."
 
 	descPageEnvelope    = "Return {items,total,offset,next_offset} instead of a bare list"
