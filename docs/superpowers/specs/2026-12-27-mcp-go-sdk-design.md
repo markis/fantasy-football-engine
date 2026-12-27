@@ -48,6 +48,9 @@ moves. Nothing is broken today, and less code is not the aim.
     `Accept: application/json`, which the eval clients send, and to no `Accept`;
   - passes the HTTP request's context to the tool handler. For protocols before
     2026-07-28 the SDK cancels it neither on a disconnect nor on a forced shutdown.
+- The tool adapter recovers panics, logs them with their stack and answers with an
+  `isError` result. The SDK runs a tool in a goroutine of its own, where a panic would
+  end the daemon; today `net/http` recovers it. (Found while planning.)
 - The SDK's localhost `Host` check is turned off: it would refuse a local reverse
   proxy, and the `Origin` check already covers DNS rebinding.
 - Health endpoints, telemetry and `Start`/`Serve`/`Shutdown` stay as they are.
@@ -56,13 +59,18 @@ moves. Nothing is broken today, and less code is not the aim.
 
 - Malformed JSON and unknown methods get the SDK's plain-text 400 instead of a
   JSON-RPC error.
+- So do `initialize` and `tools/call` without `params`, a request without an id (202
+  before) and a notification with one. A response object gets 202 (400 before).
+- An unknown tool is still -32602, with the SDK's message `unknown tool "x"`.
+- Annotations always list `idempotentHint`; `tools/list` also has `ttlMs` and
+  `cacheScope`.
 - Clients may negotiate the newer protocol versions.
 
 ## Tests
 
 Existing tests stay, except where they assert the old error format. New ones cover:
 cancellation on disconnect and on forced shutdown, the eval clients' headers, refused
-batches, a non-local `Host` over loopback, and an SDK client that lists and calls tools.
+batches, a panicking tool, a non-local `Host` over loopback, and an SDK client that lists and calls tools.
 
 ## Left to the builder
 
