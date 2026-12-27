@@ -51,7 +51,7 @@ func TestRSSFetch_IngestsNewItemsOnly(t *testing.T) {
 	t.Parallel()
 	recent := time.Now().Add(-time.Hour)
 	pool, pg := newScriptedPostgres(t, rssSourceReply, rssRawReply,
-		scriptedReply{match: "external_id = 'known'", rows: [][]string{{rssItemID}}},
+		scriptedReply{match: "AND external_id = 'known'", rows: [][]string{{rssItemID}}},
 		rssLengthReply,
 	)
 	body := rssFeed(
@@ -186,7 +186,7 @@ func TestRSSFetch_ContinuesAfterFailedItem(t *testing.T) {
 func TestRSSFetch_RetiresEvergreenItems(t *testing.T) {
 	t.Parallel()
 	pool, pg := newScriptedPostgres(t, rssSourceReply, rssRawReply,
-		scriptedReply{match: "external_id = 'tracker-known'", rows: [][]string{{rssItemID}}}, rssLengthReply)
+		scriptedReply{match: "AND external_id = 'tracker-known'", rows: [][]string{{rssItemID}}}, rssLengthReply)
 	var req *http.Request
 	body := rssFeed(
 		rssItem("tracker-new", "Injury tracker", "All injuries.", time.Now()),
@@ -226,7 +226,7 @@ func TestRSSFetch_ReplacesContentOnlyWithLongerContent(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			pool, pg := newScriptedPostgres(t, rssSourceReply, rssRawReply,
-				scriptedReply{match: "external_id = 'known'", rows: [][]string{{rssItemID}}},
+				scriptedReply{match: "AND external_id = 'known'", rows: [][]string{{rssItemID}}},
 				scriptedReply{match: "SELECT COALESCE(length(content_text), 0)", rows: [][]string{{tt.storedLength}}})
 			var req *http.Request
 			body := rssFeed(rssItem("known", "New title", "New text.", time.Now()))
@@ -246,7 +246,7 @@ func TestRSSFetch_FailedUpdateIsNotCounted(t *testing.T) {
 	t.Parallel()
 	for _, storedLength := range []string{"0", "5000"} {
 		pool, _ := newScriptedPostgres(t, rssSourceReply, rssRawReply,
-			scriptedReply{match: "external_id = 'known'", rows: [][]string{{rssItemID}}},
+			scriptedReply{match: "AND external_id = 'known'", rows: [][]string{{rssItemID}}},
 			scriptedReply{match: "SELECT COALESCE(length(content_text), 0)", rows: [][]string{{storedLength}}},
 			scriptedReply{match: "UPDATE news_item SET", fails: true})
 		var req *http.Request

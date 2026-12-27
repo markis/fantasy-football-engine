@@ -9,7 +9,6 @@ import (
 
 	"ff-engine/internal/db"
 	"ff-engine/internal/dbtest"
-	"ff-engine/internal/util"
 )
 
 // article is a news item to store. Its chunks are embeddings in text form.
@@ -106,16 +105,21 @@ func TestIntegration_NearDedupBySimhash(t *testing.T) {
 	// -1 has all 64 bits set, so the sign bit takes part in the comparison.
 	original, threeBits, fourBits := int64(-1), int64(-1)^0b111, int64(-1)^0b1111_0000
 	for _, a := range []article{
-		{title: "original", source: "A", age: "5 hours", simhash: &original},
-		{title: "too old to compare", source: "A", age: "3 days", simhash: &original},
-		{title: "other source", source: "B", age: "4 hours", simhash: &original},
-		{title: "three bits", source: "A", age: "3 hours", simhash: &threeBits},
-		{title: "four bits", source: "A", age: "2 hours", simhash: &fourBits},
+		{title: "report", source: "A", age: "5 hours", simhash: &original},
+		{title: "report", source: "A", age: "3 days", simhash: &original}, // too old to compare
+		{title: "report", source: "B", age: "4 hours", simhash: &original},
+		{title: "report", source: "A", age: "3 hours", simhash: &threeBits},
+		{title: "report", source: "A", age: "2 hours", simhash: &fourBits},
+		{title: "other headline", source: "A", age: "1 hour", simhash: &original},
 	} {
 		storeArticle(t, pool, &a)
 	}
-	checkDedup(t, pool,
-		"four bits: none", "original: none", "other source: none", "three bits: -0.5", "too old to compare: none")
+	if _, err := NewDedupChecker(pool).CheckBatch(t.Context(), 100); err != nil {
+		t.Fatal(err)
+	}
+	checkRows(t, pool, `
+		SELECT title || ' of ' || extract(hour FROM now() - created_at) || ' hours ago: ' || quality_score
+		FROM news_item WHERE quality_score IS NOT NULL`, "report of 3 hours ago: -0.5")
 }
 
 func TestIntegration_ChunkerReplacesChunksOfChangedArticle(t *testing.T) {
@@ -208,9 +212,11 @@ func TestIntegration_FeedUpdateWithNewTitle(t *testing.T) {
 
 	update := func(title string) string {
 		t.Helper()
-		link, empty, text, summary, hash, simhash := "https://example.com/a", "", "short", "short", "new", int64(1)
-		if _, err := (&RSSFetcher{pool: pool}).updateExistingItem(t.Context(), &id, &link, &link, util.NilIfEmpty(&empty),
-			&title, &empty, nil, false, &text, &text, &summary, &hash, &simhash, rawDoc, "pending"); err != nil {
+		entry := normalizedItem{
+			guid: "a", link: "https://example.com/a", cURL: "https://example.com/a", title: title,
+			contentHTML: "short", contentText: "short", summaryShort: "short", cHash: "new", simhash: 1, bodyStatus: "pending",
+		}
+		if _, err := (&RSSFetcher{pool: pool}).updateExistingItem(t.Context(), id, rawDoc, &entry); err != nil {
 			t.Fatal(err)
 		}
 		return dbtest.Rows[string](t, pool, `

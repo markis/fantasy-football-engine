@@ -13,15 +13,13 @@ import (
 // batchingDedupFixture is the one unchecked item of a dedup run and what the database
 // finds for it.
 type batchingDedupFixture struct {
-	urlHash, simhash string   // of the item, or batchingWireNull
-	exactMatch       bool     // an earlier item has the same URL
-	nearSimhashes    []string // of the earlier items in the time window
-	chunkVectors     []string // of the item
-	distances        []string // to the closest other article, one per chunk vector
+	simhash       string   // of the item, or batchingWireNull
+	nearSimhashes []string // of the earlier items in the time window
+	chunkVectors  []string // of the item
+	distances     []string // to the closest other article, one per chunk vector
 }
 
 const (
-	batchingDedupExactSQL    = "canonical_url_hash = $2"
 	batchingDedupNearSQL     = "simhash IS NOT NULL"
 	batchingDedupSemanticSQL = "AS distance"
 	batchingDedupMarkSQL     = "UPDATE news_item SET quality_score"
@@ -36,20 +34,14 @@ func (f *batchingDedupFixture) serve(t *testing.T, itemID, sourceID string) *bat
 		case strings.Contains(s.sql, "WHERE quality_score IS NULL"):
 			return batchingWireReply{
 				types: []uint32{
-					pgtype.UUIDOID, pgtype.UUIDOID, pgtype.TextOID, pgtype.Int8OID, pgtype.TimestamptzOID, pgtype.TimestamptzOID,
+					pgtype.UUIDOID, pgtype.UUIDOID, pgtype.Int8OID, pgtype.TimestamptzOID, pgtype.TimestamptzOID,
 				},
-				rows: [][]string{{itemID, sourceID, f.urlHash, f.simhash, batchingDedupCreatedAt, batchingDedupCreatedAt}},
+				rows: [][]string{{itemID, sourceID, f.simhash, batchingDedupCreatedAt, batchingDedupCreatedAt}},
 			}
 		case strings.Contains(s.sql, "SELECT embedding::text"):
 			reply := batchingWireReply{types: []uint32{pgtype.TextOID}}
 			for _, vec := range f.chunkVectors {
 				reply.rows = append(reply.rows, []string{vec})
-			}
-			return reply
-		case strings.Contains(s.sql, batchingDedupExactSQL):
-			reply := batchingWireReply{types: []uint32{pgtype.UUIDOID}}
-			if f.exactMatch {
-				reply.rows = [][]string{{other}}
 			}
 			return reply
 		case strings.Contains(s.sql, batchingDedupNearSQL):
@@ -98,19 +90,9 @@ func TestBatchingDedupCheckBatchStages(t *testing.T) {
 		skip []string // queries of later stages that must not run
 	}{
 		{
-			name: "same URL",
-			item: batchingDedupFixture{
-				urlHash: "u1", simhash: itemSimhash, exactMatch: true,
-				nearSimhashes: []string{"0"}, chunkVectors: []string{"[1]"}, distances: []string{"0"},
-			},
-			want: DedupResult{ExactDups: 1},
-			mark: "= -1 ",
-			skip: []string{batchingDedupNearSQL, batchingDedupSemanticSQL},
-		},
-		{
 			name: "simhash three bits apart",
 			item: batchingDedupFixture{
-				urlHash: "u1", simhash: itemSimhash,
+				simhash:       itemSimhash,
 				nearSimhashes: []string{"255", "7"}, chunkVectors: []string{"[1]"}, distances: []string{"0"},
 			},
 			want: DedupResult{NearDups: 1},
@@ -119,33 +101,33 @@ func TestBatchingDedupCheckBatchStages(t *testing.T) {
 		},
 		{
 			name: "simhash four bits apart",
-			item: batchingDedupFixture{urlHash: "u1", simhash: itemSimhash, nearSimhashes: []string{"15"}},
+			item: batchingDedupFixture{simhash: itemSimhash, nearSimhashes: []string{"15"}},
 			want: DedupResult{NewItems: 1},
 		},
 		{
 			name: "half of the chunks close to another source's",
 			item: batchingDedupFixture{
-				urlHash: batchingWireNull, simhash: batchingWireNull,
+				simhash:      batchingWireNull,
 				chunkVectors: []string{"[1]", "[2]"}, distances: []string{"0.5", "0.119"},
 			},
 			want: DedupResult{SemanticDups: 1},
 			mark: "= -0.3 ",
-			skip: []string{batchingDedupExactSQL, batchingDedupNearSQL},
+			skip: []string{batchingDedupNearSQL},
 		},
 		{
 			name: "chunks at the threshold or without a match",
 			item: batchingDedupFixture{
-				urlHash: "", simhash: batchingWireNull,
+				simhash:      batchingWireNull,
 				chunkVectors: []string{"[1]", "[2]"}, distances: []string{"0.12", batchingWireNull},
 			},
 			want: DedupResult{NewItems: 1},
-			skip: []string{batchingDedupExactSQL, batchingDedupNearSQL},
+			skip: []string{batchingDedupNearSQL},
 		},
 		{
 			name: "nothing to compare",
-			item: batchingDedupFixture{urlHash: batchingWireNull, simhash: batchingWireNull},
+			item: batchingDedupFixture{simhash: batchingWireNull},
 			want: DedupResult{NewItems: 1},
-			skip: []string{batchingDedupExactSQL, batchingDedupNearSQL, batchingDedupSemanticSQL},
+			skip: []string{batchingDedupNearSQL, batchingDedupSemanticSQL},
 		},
 	}
 	for _, tt := range tests {
@@ -181,7 +163,7 @@ func TestBatchingDedupCheckBatchStages(t *testing.T) {
 // The near-duplicate search covers the item's own source and the hours before it.
 func TestBatchingDedupNearSearchIsBoundToItem(t *testing.T) {
 	id, source := uuid.NewString(), uuid.NewString()
-	item := batchingDedupFixture{urlHash: batchingWireNull, simhash: "0"}
+	item := batchingDedupFixture{simhash: "0"}
 	wire := item.serve(t, id, source)
 	if _, err := NewDedupChecker(wire.pool).CheckBatch(context.Background(), 10); err != nil {
 		t.Fatal(err)

@@ -18,7 +18,7 @@ import (
 	"ff-engine/internal/telemetry"
 )
 
-func TestIsBotBlockedHost(t *testing.T) {
+func TestIsSkippedHost(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
@@ -30,6 +30,7 @@ func TestIsBotBlockedHost(t *testing.T) {
 		{"https://www.espn.com:443/nfl/story", true},
 		{"https://WWW.ESPN.COM:8443/nfl/story", true},
 		{"http://www.espn.com:80/nfl/story", true},
+		{"https://www.rotowire.com//football/player/anthony-richardson-16653", true},
 		{"https://www.nfl.com/news", false},
 		{"https://espn.example.com/nfl", false},
 	}
@@ -39,13 +40,13 @@ func TestIsBotBlockedHost(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse %q: %v", tc.raw, err)
 		}
-		if got := isBotBlockedHost(u); got != tc.want {
-			t.Errorf("isBotBlockedHost(%q) = %v, want %v", tc.raw, got, tc.want)
+		if got := isSkippedHost(u); got != tc.want {
+			t.Errorf("isSkippedHost(%q) = %v, want %v", tc.raw, got, tc.want)
 		}
 	}
 }
 
-func TestBodyFetcher_BlocksSSRFAndBotBlockedRedirects(t *testing.T) {
+func TestBodyFetcher_BlocksSSRFAndSkippedHostRedirects(t *testing.T) {
 	t.Parallel()
 
 	var hits atomic.Int32
@@ -71,11 +72,11 @@ func TestBodyFetcher_BlocksSSRFAndBotBlockedRedirects(t *testing.T) {
 		t.Fatalf("file:// processItem = %v, want %v", got, bodyOutcomePermanent)
 	}
 
-	// Redirect to uppercase/port-qualified botBlockedHost must be rejected.
+	// Redirect to an uppercase/port-qualified skipped host must be rejected.
 	orig, _ := http.NewRequest(http.MethodGet, "https://example.com/article", http.NoBody)
 	redir, _ := http.NewRequest(http.MethodGet, "https://WWW.ESPN.COM:443/nfl/story", http.NoBody)
-	if err := bf.client.CheckRedirect(redir, []*http.Request{orig}); !errors.Is(err, errBotBlockedHost) {
-		t.Fatalf("CheckRedirect to ESPN = %v, want errBotBlockedHost", err)
+	if err := bf.client.CheckRedirect(redir, []*http.Request{orig}); !errors.Is(err, errSkippedHost) {
+		t.Fatalf("CheckRedirect to ESPN = %v, want errSkippedHost", err)
 	}
 }
 
@@ -83,7 +84,7 @@ type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
-func TestBodyFetcher_DoesNotRequestBotBlockedHost(t *testing.T) {
+func TestBodyFetcher_DoesNotRequestSkippedHost(t *testing.T) {
 	t.Parallel()
 
 	requests := 0

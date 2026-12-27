@@ -15,7 +15,7 @@ import (
 	"ff-engine/internal/util"
 )
 
-// DedupChecker runs staged dedup (exact -> simhash -> semantic) on items.
+// DedupChecker runs staged dedup (simhash -> semantic) on items.
 type DedupChecker struct {
 	pool *db.Pool
 }
@@ -37,6 +37,7 @@ const (
 	nearDupQuery = `
 		SELECT id, simhash FROM news_item
 		WHERE source_id = $1 AND simhash IS NOT NULL AND id != $2
+		  AND title IS NOT DISTINCT FROM (SELECT title FROM news_item WHERE id = $2)
 		  AND created_at < $3
 		  AND created_at >= $3::timestamptz - make_interval(hours => $4)
 		  AND COALESCE(is_news, true) AND COALESCE(quality_score, 0) >= 0
@@ -46,7 +47,6 @@ const (
 // DedupResult is the result of a dedup check run.
 type DedupResult struct {
 	Checked      int    `json:"checked"`
-	ExactDups    int    `json:"exactDups"`
 	NearDups     int    `json:"nearDups"`
 	SemanticDups int    `json:"semanticDups"`
 	NewItems     int    `json:"newItems"`
@@ -57,7 +57,6 @@ type DedupResult struct {
 type dedupItem struct {
 	id        uuid.UUID
 	sourceID  uuid.UUID
-	urlHash   *string
 	simhash   *int64
 	published *time.Time
 	createdAt time.Time
@@ -68,8 +67,7 @@ type dedupItem struct {
 // out: EnrichBatch never scores them, so they would hold batch slots forever.
 func (d *DedupChecker) loadDedupItems(ctx context.Context, limit int) ([]dedupItem, error) {
 	rows, err := d.pool.Query(ctx, `
-		SELECT id, source_id, canonical_url_hash, simhash,
-		       published_at, created_at
+		SELECT id, source_id, simhash, published_at, created_at
 		FROM news_item
 		WHERE quality_score IS NULL
 		  AND COALESCE(is_news, true)
@@ -83,8 +81,7 @@ func (d *DedupChecker) loadDedupItems(ctx context.Context, limit int) ([]dedupIt
 	var items []dedupItem
 	for rows.Next() {
 		var it dedupItem
-		if err := rows.Scan(&it.id, &it.sourceID, &it.urlHash, &it.simhash,
-			&it.published, &it.createdAt); err != nil {
+		if err := rows.Scan(&it.id, &it.sourceID, &it.simhash, &it.published, &it.createdAt); err != nil {
 			return nil, fmt.Errorf("scan dedup item: %w", err)
 		}
 		items = append(items, it)
@@ -118,9 +115,8 @@ func (d *DedupChecker) CheckBatch(ctx context.Context, limit int) (*DedupResult,
 		}
 	}
 
-	result.NewItems = result.Checked - result.ExactDups - result.NearDups - result.SemanticDups
-	slog.Info("dedup complete", "checked", result.Checked, "exact", result.ExactDups,
-		"near", result.NearDups, "semantic", result.SemanticDups)
+	result.NewItems = result.Checked - result.NearDups - result.SemanticDups
+	slog.Info("dedup complete", "checked", result.Checked, "near", result.NearDups, "semantic", result.SemanticDups)
 	return result, outcomes.Err(ctx, "check duplicates")
 }
 
@@ -134,7 +130,6 @@ func (d *DedupChecker) checkItem(ctx context.Context, it *dedupItem, result *Ded
 		mark  string // sets the quality_score of a duplicate
 		count *int
 	}{
-		{d.isExactDup, "UPDATE news_item SET quality_score = -1 WHERE id = $1", &result.ExactDups},
 		{d.isNearDup, "UPDATE news_item SET quality_score = -0.5 WHERE id = $1", &result.NearDups},
 		{d.isSemanticDup, "UPDATE news_item SET quality_score = -0.3 WHERE id = $1", &result.SemanticDups},
 	} {
@@ -154,29 +149,11 @@ func (d *DedupChecker) checkItem(ctx context.Context, it *dedupItem, result *Ded
 	return errors.Join(failures...)
 }
 
-// isExactDup reports whether the source has an earlier item with the same URL.
-func (d *DedupChecker) isExactDup(ctx context.Context, it *dedupItem) (bool, error) {
-	if util.StrOrEmpty(it.urlHash) == "" {
-		return false, nil
-	}
-	var existing uuid.UUID
-	err := d.pool.QueryRow(ctx, `
-		SELECT id FROM news_item
-		WHERE source_id = $1 AND canonical_url_hash = $2 AND id != $3
-		AND created_at < $4
-	`, it.sourceID, *it.urlHash, it.id, it.createdAt).Scan(&existing)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("query exact duplicate: %w", err)
-	}
-	return true, nil
-}
-
-// isNearDup checks if an item is a near duplicate using simhash within the
-// bounded timeWindowHours lookback window. Hidden items (evergreen or marked as
-// duplicates) do not count as originals, or neither article would be shown.
+// isNearDup checks if the source has published the item before: within the last
+// timeWindowHours, under the same headline and with nearly the same text (by
+// simhash). The text alone is not enough, because short notes about two players
+// may differ only in the name. Hidden items (evergreen or marked as duplicates)
+// do not count as originals, or neither article would be shown.
 func (d *DedupChecker) isNearDup(ctx context.Context, it *dedupItem) (bool, error) {
 	if it.simhash == nil {
 		return false, nil

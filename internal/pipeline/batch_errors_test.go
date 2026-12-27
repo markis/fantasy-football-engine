@@ -45,7 +45,7 @@ func batchJobs(t *testing.T) map[string]batchJob {
 			return err
 		}},
 		"dedup": {
-			onSQL(dedupLoadMatch, dedupRows(dedupRow(1, "a", nil), dedupRow(2, "b", nil))), dedupVectorsMatch,
+			onSQL(dedupLoadMatch, dedupRows(dedupRow(1, nil), dedupRow(2, nil))), dedupVectorsMatch,
 			func(ctx context.Context, pool *db.Pool) error {
 				_, err := NewDedupChecker(pool).CheckBatch(ctx, 5)
 				return err
@@ -74,7 +74,7 @@ func TestBatches_FailWhenEveryItemFails(t *testing.T) {
 	for name, job := range batchJobs(t) {
 		t.Run(name, func(t *testing.T) {
 			pool, script := newScriptedDB(t, onSQL(bodyReleaseMatch, scriptedOK), job.queue,
-				onSQL(job.first, scriptedFailed), onSQL(dedupExactMatch, scriptedOK))
+				onSQL(job.first, scriptedFailed))
 			err := job.run(t.Context(), pool)
 			var pgErr *pgconn.PgError
 			if !errors.As(err, &pgErr) || !strings.Contains(err.Error(), "all 2 failed") {
@@ -90,7 +90,7 @@ func TestBatches_StopWhenContextEnds(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			pool, script := newScriptedDB(t, onSQL(bodyReleaseMatch, scriptedOK), job.queue, onSQL(dedupExactMatch, scriptedOK),
+			pool, script := newScriptedDB(t, onSQL(bodyReleaseMatch, scriptedOK), job.queue,
 				scriptedRule{job.first, func(string) scriptedAnswer {
 					cancel()
 					return scriptedFailed
@@ -324,19 +324,19 @@ func TestStoryBatch_NeedsAllFacts(t *testing.T) {
 func TestDedupBatch_CountsMarkedDuplicatesOnly(t *testing.T) {
 	sameHash := scriptedAnswer{oids: []uint32{pgtype.UUIDOID, pgtype.Int8OID}, rows: [][]any{{scriptedID(20), 0}}}
 	for name, item := range map[string][]any{
-		"exact": dedupRow(1, "url", nil), "near": dedupRow(1, nil, 0), "semantic": dedupRow(1, nil, nil),
+		"near": dedupRow(1, 0), "semantic": dedupRow(1, nil),
 	} {
 		t.Run(name, func(t *testing.T) {
 			pool, _ := newScriptedDB(t,
 				onSQL(dedupLoadMatch, dedupRows(item)),
 				onSQL(dedupVectorsMatch, scriptedTexts("[1]")),
-				onSQL(dedupExactMatch, scriptedIDs(20)), onSQL(dedupNearMatch, sameHash), onSQL(dedupSimilarMatch, scriptedIDs(20)),
+				onSQL(dedupNearMatch, sameHash), onSQL(dedupSimilarMatch, scriptedIDs(20)),
 				onSQL(dedupMarkMatch, scriptedFailed))
 			got, err := NewDedupChecker(pool).CheckBatch(t.Context(), 5)
 			if err == nil {
 				t.Error("the failed update was not reported")
 			}
-			if got == nil || got.ExactDups+got.NearDups+got.SemanticDups != 0 {
+			if got == nil || got.NearDups+got.SemanticDups != 0 {
 				t.Errorf("result = %+v, want no duplicates", got)
 			}
 		})
@@ -346,7 +346,7 @@ func TestDedupBatch_CountsMarkedDuplicatesOnly(t *testing.T) {
 func TestDedupBatch_ReportsCutOffNearDuplicates(t *testing.T) {
 	cutOff := scriptedAnswer{oids: []uint32{pgtype.UUIDOID, pgtype.Int8OID}, rows: [][]any{{scriptedID(20), 0b1111}}, fails: true}
 	pool, script := newScriptedDB(t,
-		onSQL(dedupLoadMatch, dedupRows(dedupRow(1, nil, 0))),
+		onSQL(dedupLoadMatch, dedupRows(dedupRow(1, 0))),
 		onSQL(dedupVectorsMatch, scriptedAnswer{oids: []uint32{pgtype.TextOID}}),
 		onSQL(dedupNearMatch, cutOff))
 	if got, err := NewDedupChecker(pool).CheckBatch(t.Context(), 5); err == nil {
