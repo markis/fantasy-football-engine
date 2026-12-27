@@ -47,13 +47,13 @@ test('a case needs more runs until chance does not explain its rate', () => {
 });
 
 test('a baseline only holds for the settings that it was recorded with', () => {
-  const settings = { model: 'a', judgeModel: 'j', maxTurns: 10, latencyBudgets: { singleToolMs: 1, multiHopMs: 2 } };
+  const settings = { model: 'a', judgeModel: 'j', maxTurns: 10, judgeEvidenceChars: { perCall: '1', total: '2' } };
   assert.deepEqual(differentSettings(settings, structuredClone(settings)), []);
   // The build is what gets compared, and the stamp always differs.
   assert.deepEqual(differentSettings(settings, { ...settings, engineCommit: 'b', generatedAt: 'later' }), []);
   assert.deepEqual(
-    differentSettings(settings, { ...settings, judgeModel: 'k', latencyBudgets: { singleToolMs: 1, multiHopMs: 3 } }),
-    ['judgeModel', 'latencyBudgets'],
+    differentSettings(settings, { ...settings, judgeModel: 'k', judgeEvidenceChars: { perCall: '1', total: '3' } }),
+    ['judgeModel', 'judgeEvidenceChars'],
   );
 });
 

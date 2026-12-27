@@ -1,6 +1,6 @@
 # Promptfoo MCP Evaluation Suite (`eval/`)
 
-End-to-end [Promptfoo](https://www.promptfoo.dev/) evaluation suite for `fantasy-football-engine`'s Streamable HTTP MCP server—measuring tool selection, argument accuracy, multi-hop reasoning, known regression edge cases, latency budgets, and final answer groundedness across models side-by-side.
+End-to-end [Promptfoo](https://www.promptfoo.dev/) evaluation suite for `fantasy-football-engine`'s Streamable HTTP MCP server—measuring tool selection, argument accuracy, multi-hop reasoning, known regression edge cases, turns and tokens, engine latency, and final answer groundedness across models side-by-side.
 
 This is the project's only evaluation suite (`make eval`). It is deliberately LLM-driven: no mock contracts or schema audits live here, only the live MCP server, deterministic JavaScript assertions, and `llm-rubric` grading.
 
@@ -20,11 +20,11 @@ eval/
 │   ├── judge_provider.mjs      # JSON-verdict judge (response_format, reasoning fallback, fence stripping)
 │   └── mcp_agent_provider.test.mjs # Offline Node unit tests for both providers
 ├── tests/
-│   ├── single_tool.yaml        # 8 single-hop lookups (< 15s budget)
-│   ├── multi_hop.yaml          # 8 multi-step dynasty/waiver/trade/scouting workflows (< 35s budget)
-│   └── edge_cases.yaml         # 8 regression tests for known MCP gaps (< 35s budget)
+│   ├── single_tool.yaml        # 8 single-hop lookups
+│   ├── multi_hop.yaml          # 8 multi-step dynasty/waiver/trade/scouting workflows
+│   └── edge_cases.yaml         # 8 regression tests for known MCP gaps
 ├── assertions/
-│   ├── mcp_assertions.js       # Deterministic JS checks (must_call, args, latency, raw IDs, TEAM_* leaks)
+│   ├── mcp_assertions.js       # Deterministic JS checks (must_call, args, case limits, raw IDs, TEAM_* leaks)
 │   ├── judge_transform.js      # Injects the question & MCP toolCalls ground truth into llm-rubric grading context
 │   └── mcp_assertions.test.mjs # Offline Node unit tests for all assertion helpers
 └── scripts/
@@ -128,9 +128,6 @@ Configure the workflow under **Settings → Secrets and variables → Actions**:
 | `EVAL_GEMINI_MODEL` | variable | Candidate model (default `gemini-3.8-flash`; the judge stays `gemini-3.5-flash-lite`) |
 | `EVAL_SLEEPER_USER_ID`, `EVAL_LEAGUE_ID`, `EVAL_SUPERFLEX_LEAGUE_ID`, `EVAL_LEAGUEMATE_USERNAME` | variables | Test context the action cannot discover |
 | `EVAL_RUNNER` | variable | Runner label (default `ubuntu-latest`) |
-| `PF_LATENCY_MULTIPLIER` | variable | Multiplier on both latency budgets (default `1`) |
-| `PF_SINGLE_HOP_BUDGET_MS` | variable | Base single-hop budget (default `15000`) |
-| `PF_MULTI_HOP_BUDGET_MS` | variable | Base multi-hop budget (default `35000`) |
 
 Runs on `ubuntu-latest` by default; set `EVAL_RUNNER` to use a self-hosted
 runner instead. A `preflight` job fails fast when the configuration is missing
@@ -148,10 +145,6 @@ you need when the repeat check fails. Download it and open it with:
 ```bash
 PROMPTFOO_CONFIG_DIR=<downloaded dir> npx --yes promptfoo@0.128.0 view
 ```
-
-If the failures are latency, raise `PF_MULTI_HOP_BUDGET_MS` /
-`PF_SINGLE_HOP_BUDGET_MS` (or `PF_LATENCY_MULTIPLIER`) instead of editing every
-test. Leave them unset for the shipped budgets.
 
 ## Environment Variables
 
@@ -180,9 +173,6 @@ test. Leave them unset for the shipped budgets.
 | `EVAL_LEAGUEMATE_USERNAME` | Auto-discovered non-owner manager username | Leaguemate `@username` for scouting dossier cases |
 | `PF_MULTI_TURN` | `1` | `1` uses `promptfooconfig.agent.yaml` (full multi-hop loop); `0` uses native `promptfooconfig.yaml` |
 | `PF_FILTER_PROVIDERS` | Auto-selected from set credentials | Regex passed to `--filter-providers` |
-| `PF_LATENCY_MULTIPLIER` | `1` | Multiplier applied to the case latency budgets (`15000ms` / `35000ms`). It also multiplies the budget overrides below. Use it for a one-off diagnostic; a multiplier that hides turn exhaustion is not a fix |
-| `PF_SINGLE_HOP_BUDGET_MS` | `15000` | Base latency budget for `single_tool` cases. Set it per alias from a measured p95 plus headroom instead of editing every test |
-| `PF_MULTI_HOP_BUDGET_MS` | `35000` | Base latency budget for `multi_hop` / `edge_case` cases; same overrides as above |
 | `PF_MAX_TURNS` | `10` | Turns the multi-turn agent loop may take before the case errors |
 | `PF_RUNS` | `1` | Run every case N times, without promptfoo's cache, and report a pass rate per case and provider. See [Baseline](#baseline) for what fails the suite then |
 | `PF_FLAKY_RUNS` | `10` | With `PF_RUNS` above 1, run a case whose rate is still unclear until it has this many runs; `0` leaves it at `PF_RUNS` |
@@ -190,27 +180,35 @@ test. Leave them unset for the shipped budgets.
 
 ## Case limits
 
-`assertMcpCase` fails over-fetching as its own failure instead of letting it show
-up as latency. By default a `single_tool` case may use at most **3 tool calls and
-4 turns**; either ceiling can be overridden per case with `max_tool_calls` /
-`max_turns`, and `0` disables it (a blank or non-numeric value keeps the
-default). Multi-hop and edge cases have no default ceiling — they are expected to
-need several tools — but the same keys apply when a case should be held to one.
-`max_prompt_tokens` limits the prompts of all turns together, and no category has a
-default for it.
+`assertMcpCase` holds each case to what the model and the engine decide, by the category
+of the case:
 
-Four cases are held to turns and prompt tokens, and to no latency budget
-(`max_latency_ms: 0`). Those two are up to the model; the time per turn is up to the
-gateway, and varied from 1 to 20 s between runs (#138).
+| Category | Tool calls | Turns | Prompt tokens of all turns | Time per tool call |
+| --- | --- | --- | --- | --- |
+| `single_tool` | 3 | 4 | 40,000 | 5 s |
+| `multi_hop`, `edge_case` | no limit | 6 | 100,000 | 5 s |
 
-| Case | Turns | Prompt tokens | With one call per turn |
-| --- | --- | --- | --- |
-| `single_player_lookup_cmc` (at most 2 calls) | 3 | 30,000 | 3 turns, 17,000 tokens |
-| `multihop_sf_waiver_drop_add_audit` | 6 | 100,000 | 6 turns, 52,000 tokens |
-| `multihop_roster_contention_audit` | 6 | 100,000 | 5 turns, 48,000 tokens |
-| `multihop_playoff_readiness_audit` | 6 | 100,000 | 5 turns, 46,000 tokens |
+A case can set its own with `max_tool_calls`, `max_turns`, `max_prompt_tokens` and
+`max_tool_ms`; `0` disables a limit (a blank or non-numeric value keeps the default). Only
+`single_player_lookup_cmc` does: 2 calls, 3 turns and 30,000 tokens.
 
-The last column was not measured with a model: it is a scripted loop on the engine
+The time of the whole answer has no limit: it is turns × time per turn, and the time per
+turn is up to the gateway, which took 1 to 20 s (#138). The results show it next to the
+slowest tool call. Only a request to the model that takes 90 s ends the case, with an error.
+
+A tool call is also slow if something else uses the engine at the same time, such as another
+client or an hourly job. Compare the runs of the case first: a change to the engine slows
+down all of them.
+
+The audits need the most turns. On a full league, with one call per turn, they take:
+
+| Case | Turns | Prompt tokens |
+| --- | --- | --- |
+| `multihop_sf_waiver_drop_add_audit` | 6 | 52,000 |
+| `multihop_roster_contention_audit` | 5 | 48,000 |
+| `multihop_playoff_readiness_audit` | 5 | 46,000 |
+
+These numbers were not measured with a model: they are from a scripted loop on the engine
 with a league of 12 teams and 31 players per team, counted with the `o200k_base`
 tokenizer. The list of tools alone is about 5,300 tokens, in every turn.
 
@@ -228,9 +226,8 @@ so a profile needs 2.
 `results/<alias>-<short-sha>-<UTC timestamp>.json` (plus a `-rN` suffix under
 `PF_RUNS=N`), and `latest.json` stays a copy of the newest one. Every artefact carries a
 `runContext` block with the model alias, judge model and evidence limits, promptfoo
-version, git SHA, engine build, MCP endpoint, multi-turn flag, turn cap, latency
-multiplier and the effective per-category budgets, so a result file can be read later
-without the shell that produced it.
+version, git SHA, engine build, MCP endpoint, multi-turn flag and turn cap, so a result
+file can be read later without the shell that produced it.
 
 The short SHA in the name and `gitSha` are the checkout that ran the suite. What it
 measured is the running engine: `engineVersion` is the version that it reports, and
@@ -273,7 +270,7 @@ Every later run with `PF_RUNS` above 1 shows the baseline next to its own rates.
 if a case is **worse than its baseline**, or if a run is incomplete (it wrote no results,
 or fewer than the others). A case that the baseline does not have only has to pass once.
 So does every case if there is no baseline, or if it was recorded with other settings
-(model, judge and its evidence limits, multi-turn flag, turn cap or latency budgets): the
+(model, judge and its evidence limits, multi-turn flag or turn cap): the
 runner says so then. Record a new baseline after a change to one of these or to a case.
 
 A rate is worse if chance explains the drop in at most 5% of the comparisons (Fisher's
@@ -289,18 +286,7 @@ how often a run with `PF_RUNS=3` fails, if the runs are independent:
 
 So `PF_RUNS=10` is worth its price for the baseline, more than for the runs after it.
 
-## Latency budgets and evidence truncation
-
-The shipped budgets (`15000ms` single-hop, `35000ms` multi-hop) were calibrated for a
-fast hosted model. They come from the category of a case. A `max_latency_ms` on the case
-wins over `PF_SINGLE_HOP_BUDGET_MS` and `PF_MULTI_HOP_BUDGET_MS`, so set it only to `0`,
-for no budget. The gateway aliases this suite is often pointed at spend 5–18s per
-turn, so a multi-hop case over 35s may be *turn count*, not provider slowness. Prefer
-`PF_MAX_TURNS` plus the convergence notice in `providers/mcp_agent_provider.mjs` over
-raising the budget; if a case still exceeds it after the loop converges, set
-`PF_MULTI_HOP_BUDGET_MS` (or `PF_SINGLE_HOP_BUDGET_MS`) from that alias's measured p95
-plus headroom and record the run it came from in the PR or commit. The effective
-budgets are copied into each artefact's `runContext.latencyBudgets`.
+## Evidence truncation
 
 The `llm-rubric` judge does not see the whole tool trace. `PF_JUDGE_MAX_PER_CALL_CHARS`
 (1500, five times that for a list call) and `PF_JUDGE_MAX_TOTAL_CHARS` (18000) compact
@@ -361,7 +347,7 @@ answer.
 
 ## Golden Test Suite Coverage (24 Cases)
 
-1. **[`tests/single_tool.yaml`](tests/single_tool.yaml) (8 cases, `< 15000ms` budget):**
+1. **[`tests/single_tool.yaml`](tests/single_tool.yaml) (8 cases):**
    - Current NFL season/phase/week (`get_nfl_state`) *[smoke]*
    - Christian McCaffrey player profile (`get_player` or `search_players`)
    - Current week NFL scoreboard (`sleeper_scores`)
@@ -371,7 +357,7 @@ answer.
    - Top 10 Superflex dynasty rankings (`get_rankings`)
    - Latest fantasy-relevant news feed (`get_recent_news`)
 
-2. **[`tests/multi_hop.yaml`](tests/multi_hop.yaml) (8 cases, `< 35000ms` budget):**
+2. **[`tests/multi_hop.yaml`](tests/multi_hop.yaml) (8 cases):**
    - Superflex waiver wire drop/add audit (`get_league_info` → `evaluate_roster` → `get_free_agents` → news/rankings) *[smoke]*
    - Superflex QB depth & free-agent valuation check
    - 12-team Superflex trade (`Josh Allen` vs `Drake Maye + 2027 1st`) + real trade comps (`player_trade_value`)
@@ -381,7 +367,7 @@ answer.
    - Dynasty roster contention vs. rebuild audit (`get_league_info` + `get_league_rosters` + `evaluate_roster`)
    - Weekly/playoff lineup readiness & starter injury audit (`get_lineup` → news on the starters)
 
-3. **[`tests/edge_cases.yaml`](tests/edge_cases.yaml) (8 cases, `< 35000ms` budget):**
+3. **[`tests/edge_cases.yaml`](tests/edge_cases.yaml) (8 cases):**
    - `"KTC rankings"` natural shorthand alias handling / recovery (`get_rankings`) *[smoke]*
    - A draft pick without a price (`"2031 1st"`) inside `evaluate_trade` (must never count as worth `0`)
    - Pre-kickoff / unplayed weekly stats (`sleeper_weekly_stats` Week 18) & `TEAM_*` aggregate row exclusion

@@ -1,4 +1,4 @@
-# Category 1: Single-Tool Lookups (8 cases, latency budget < 15000ms)
+# Category 1: Single-Tool Lookups (8 cases)
 # Covers current NFL week/state, player lookup, live NFL scores,
 # season/weekly stat leaders, dynasty rankings, trending waiver adds, and news.
 
@@ -42,11 +42,10 @@
         # get_player takes the name from the question, so the shortest loop is one call
         # and the answer. One more of each covers a search_players first, for about 17,000
         # prompt tokens. This case used to take 8 turns, shopping through news and stat
-        # tools (#138). Time says more about the gateway, so it does not count here.
+        # tools (#138).
         max_tool_calls: 2
         max_turns: 3
         max_prompt_tokens: 30000
-        max_latency_ms: 0
         must_include_any:
           - ["Christian McCaffrey", "McCaffrey"]
           - ["RB", "running back"]

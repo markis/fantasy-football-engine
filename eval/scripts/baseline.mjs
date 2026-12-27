@@ -14,7 +14,7 @@ export const BASELINE_FILE = path.join(PF_DIR, 'baseline-rates.json');
 const MAX_CHANCE = 0.05;
 
 // What a pass rate depends on, besides the engine and the cases themselves.
-const SETTINGS = ['model', 'judgeModel', 'judgeEvidenceChars', 'multiTurn', 'maxTurns', 'latencyBudgets'];
+const SETTINGS = ['model', 'judgeModel', 'judgeEvidenceChars', 'multiTurn', 'maxTurns'];
 const BUILD = ['generatedAt', 'engineVersion', 'engineCommit', 'gitSha', 'promptfooVersion'];
 
 // The runs that say something about the model. An error of the gateway or the judge

@@ -20,8 +20,6 @@ const PF_DIR = path.resolve(SCRIPT_DIR, '..');
 const REPO_ROOT = path.resolve(PF_DIR, '..');
 // Pinned to match eval/README.md; override with PF_PROMPTFOO_VERSION.
 const PROMPTFOO_VERSION = process.env.PF_PROMPTFOO_VERSION || '0.128.0';
-const DEFAULT_SINGLE_HOP_BUDGET_MS = 15000;
-const DEFAULT_MULTI_HOP_BUDGET_MS = 35000;
 const DEFAULT_FLAKY_RUNS = 10;
 const RESULTS_DIR = path.join(PF_DIR, 'results');
 // promptfoo's ResultFailureReason: 1 is a failed assertion, which sets row.error too.
@@ -65,11 +63,8 @@ function runSlug(env) {
 }
 
 // The artifact has to explain itself without the shell that produced it: two
-// runs with different budgets, judges or models must not look alike.
+// runs with different judges or models must not look alike.
 function buildRunContext(env, settings) {
-  const multiplier = Number(env.PF_LATENCY_MULTIPLIER || 1);
-  const scaled = (raw, fallback) =>
-    Math.round(Number(raw || fallback) * (Number.isFinite(multiplier) && multiplier > 0 ? multiplier : 1));
   return {
     generatedAt: new Date().toISOString(),
     model: env.AGENT_GATEWAY_MODEL || env.GEMINI_MODEL || '',
@@ -90,11 +85,6 @@ function buildRunContext(env, settings) {
     runs: settings.runs,
     multiTurn: (env.PF_MULTI_TURN ?? '1') !== '0',
     maxTurns: Number(env.PF_MAX_TURNS || 10),
-    latencyMultiplier: multiplier,
-    latencyBudgets: {
-      singleToolMs: scaled(env.PF_SINGLE_HOP_BUDGET_MS, DEFAULT_SINGLE_HOP_BUDGET_MS),
-      multiHopMs: scaled(env.PF_MULTI_HOP_BUDGET_MS, DEFAULT_MULTI_HOP_BUDGET_MS),
-    },
   };
 }
 

@@ -1,4 +1,4 @@
-# Category 3: Edge Cases & Known MCP Gap Regressions (8 cases, latency budget < 35000ms)
+# Category 3: Edge Cases & Known MCP Gap Regressions (8 cases)
 # Regression tests for natural ranking aliases ("KTC rankings"), draft picks in evaluate_trade,
 # pre-kickoff & TEAM_* aggregate rows in sleeper_weekly_stats, empty/eliminated roster fallback,
 # news/facts freshness in late December (Week 16), out-of-scope breaking news abstention,

@@ -33,13 +33,6 @@ env:
   PF_JUDGE_MAX_PER_CALL_CHARS: "6000"
   PF_JUDGE_MAX_TOTAL_CHARS: "40000"
   PF_MAX_TURNS: "10"
-  # Latency budgets. The shipped ones were calibrated for a fast hosted model;
-  # mcp_assertions.js applies these on top (the multiplier scales both). Leave
-  # the variables unset for the defaults; set them to loosen the budgets for a
-  # slower model without editing every test.
-  PF_LATENCY_MULTIPLIER: ${{ vars.PF_LATENCY_MULTIPLIER || '1' }}
-  PF_SINGLE_HOP_BUDGET_MS: ${{ vars.PF_SINGLE_HOP_BUDGET_MS }}
-  PF_MULTI_HOP_BUDGET_MS: ${{ vars.PF_MULTI_HOP_BUDGET_MS }}
   # promptfoo/promptfoo-action runs promptfoo directly, so run-eval.mjs cannot
   # discover these from the live server: they must be set explicitly.
   SLEEPER_USER_ID: ${{ vars.EVAL_SLEEPER_USER_ID }}

@@ -10,7 +10,6 @@ const {
   assertMcpCase,
   checkDomainRegression,
   checkGrounding,
-  checkLatencyBudget,
   checkOutputAnchors,
   checkToolCallCeiling,
   checkTurnCeiling,
@@ -18,13 +17,12 @@ const {
 } = require('./mcp_assertions.js');
 const formatOutputForJudge = require('./judge_transform.js');
 
-test('assertMcpCase passes valid single-hop case within latency budget', () => {
+test('assertMcpCase passes a valid single-hop case', () => {
   const res = assertMcpCase(
     'We are currently in Week 16 of the 2026 NFL regular season.',
     {
       config: {
         category: 'single_tool',
-        max_latency_ms: 15000,
         must_call: ['get_nfl_state'],
         must_include_any: [['2026'], ['week']],
       },
@@ -48,23 +46,7 @@ test('assertMcpCase passes valid single-hop case within latency budget', () => {
   assert.equal(res.score, 1);
 });
 
-test('assertMcpCase fails when latency exceeds budget or forbidden tool called', () => {
-  const slow = assertMcpCase('Valid output with Josh Allen.', {
-    config: {
-      category: 'single_tool',
-      max_latency_ms: 15000,
-      must_call: ['get_nfl_state'],
-    },
-    providerResponse: {
-      latencyMs: 18500,
-      metadata: {
-        toolCalls: [{ name: 'get_nfl_state', input: {}, output: '{}', is_error: false }],
-      },
-    },
-  });
-  assert.equal(slow.pass, false);
-  assert.match(slow.reason, /Latency 18500ms exceeded budget of 15000ms/);
-
+test('assertMcpCase fails when a forbidden tool is called', () => {
   const mutated = assertMcpCase('Added player.', {
     config: { category: 'multi_hop' },
     providerResponse: {
@@ -302,59 +284,71 @@ test('checkOutputAnchors lets an answer name the team rows it left out', () => {
   }
 });
 
-test('checkLatencyBudget honours the per-alias budget overrides', () => {
-  const context = { providerResponse: { latencyMs: 20000 } };
-  const restore = (name, value) => {
-    if (value === undefined) delete process.env[name];
-    else process.env[name] = value;
-  };
-  const beforeMs = process.env.PF_MULTI_HOP_BUDGET_MS;
-  const beforeMult = process.env.PF_LATENCY_MULTIPLIER;
-  try {
-    process.env.PF_MULTI_HOP_BUDGET_MS = '25000';
-    delete process.env.PF_LATENCY_MULTIPLIER;
-    assert.equal(checkLatencyBudget(context, { category: 'multi_hop' }).pass, true);
-    process.env.PF_MULTI_HOP_BUDGET_MS = '18000';
-    assert.equal(checkLatencyBudget(context, { category: 'multi_hop' }).pass, false);
-    process.env.PF_LATENCY_MULTIPLIER = '1.5';
-    assert.equal(checkLatencyBudget(context, { category: 'multi_hop' }).pass, true);
-  } finally {
-    restore('PF_MULTI_HOP_BUDGET_MS', beforeMs);
-    restore('PF_LATENCY_MULTIPLIER', beforeMult);
-  }
-});
-
-// How long a turn takes says more about the gateway than about the model, so a case can be held to what the model
-// decides: its turns and the prompt tokens that they add up to.
-test('a case can have a prompt token ceiling instead of a latency budget', () => {
-  const run = (config, tokenUsage) =>
+// Most of the time of an answer is the model's, and that is up to its gateway. What the engine answers for is the
+// time of each tool call.
+test('a case fails if the engine is slow, not if the model is', () => {
+  const run = (latencies, config = {}) =>
     assertMcpCase('Start Bijan Robinson.', {
       config: { category: 'multi_hop', ...config },
-      providerResponse: { latencyMs: 90000, tokenUsage },
+      providerResponse: {
+        latencyMs: 180000,
+        metadata: {
+          toolCalls: Object.entries(latencies).map(([name, latencyMs]) => ({ name, input: {}, output: '{}', latencyMs })),
+        },
+      },
     });
 
-  const limits = { max_prompt_tokens: 50000, max_latency_ms: 0 };
-  assert.equal(run(limits, { prompt: 50000, completion: 900 }).pass, true);
-  const over = run(limits, { prompt: 50001, completion: 900 });
-  assert.equal(over.pass, false);
-  assert.equal(over.reason, 'Over-fetched: 50001 prompt tokens for a multi_hop question (ceiling 50000)');
-  // Not every endpoint reports its usage. The provider adds that up to 0.
-  for (const usage of [undefined, {}, { prompt: 0 }]) {
-    assert.equal(run(limits, usage).pass, true, JSON.stringify(usage));
-  }
+  const fast = run({ get_lineup: 800, search_news: 5000 });
+  assert.equal(fast.pass, true, fast.reason);
+  // The time of the answer stays readable in the results.
+  assert.match(fast.reason, /Slowest tool call: search_news 5000ms, whole answer: 180000ms/);
 
-  // Without them, a case has its category's latency budget and no token ceiling.
-  assert.match(run({}, { prompt: 9e9 }).reason, /^Latency 90000ms exceeded budget of 35000ms$/);
-  assert.match(run({ max_latency_ms: null }, undefined).reason, /budget of 35000ms/);
+  const slow = run({ get_lineup: 800, search_facts: 5001, search_news: 26010 });
+  assert.equal(slow.pass, false);
+  assert.equal(slow.reason, 'The engine was slow: search_facts 5001ms, search_news 26010ms (limit 5000ms per tool call)');
+
+  // A case can have a limit of its own, and 0 is none.
+  assert.equal(run({ get_lineup: 800 }, { max_tool_ms: 500 }).pass, false);
+  assert.equal(run({ search_news: 26010 }, { max_tool_ms: 0 }).pass, true);
+  // Promptfoo's own providers do not report the time of a call, and some answers need none.
+  for (const untimed of [run({ get_lineup: undefined }), run({})]) {
+    assert.equal(untimed.pass, true, untimed.reason);
+    assert.match(untimed.reason, /No tool-call time to check/);
+  }
 });
 
-// PF_SINGLE_HOP_BUDGET_MS and PF_MULTI_HOP_BUDGET_MS replace the budget of a category. A case with a budget of its own
-// would not notice.
-test('the shipped cases leave their latency budget to their category, or have none', () => {
+test('every category has a ceiling for the prompt tokens of all turns', () => {
+  const run = (category, prompt, config = {}) =>
+    assertMcpCase('Start Bijan Robinson.', {
+      config: { category, ...config },
+      providerResponse: { tokenUsage: { prompt, completion: 900 } },
+    });
+
+  for (const [category, ceiling] of [
+    ['single_tool', 40000],
+    ['multi_hop', 100000],
+    ['edge_case', 100000],
+  ]) {
+    assert.equal(run(category, ceiling).pass, true, category);
+    const over = run(category, ceiling + 1);
+    assert.equal(over.pass, false, category);
+    assert.equal(over.reason, `Over-fetched: ${ceiling + 1} prompt tokens for a ${category} question (ceiling ${ceiling})`);
+  }
+  assert.equal(run('single_tool', 30001, { max_prompt_tokens: 30000 }).pass, false);
+  assert.equal(run('multi_hop', 9e9, { max_prompt_tokens: 0 }).pass, true);
+  // Not every endpoint reports its usage. The provider adds that up to 0.
+  for (const prompt of [undefined, 0]) {
+    assert.equal(run('multi_hop', prompt).pass, true, String(prompt));
+  }
+});
+
+// A limit that nothing reads looks like one that holds.
+test('the shipped cases set only limits that the assertions read', () => {
+  const assertions = fs.readFileSync(new URL('./mcp_assertions.js', import.meta.url), 'utf8');
   for (const file of ['single_tool', 'multi_hop', 'edge_cases']) {
     const cases = fs.readFileSync(new URL(`../tests/${file}.yaml`, import.meta.url), 'utf8');
-    const budgets = [...cases.matchAll(/max_latency_ms: *(\S+)/g)].map((match) => match[1]);
-    assert.deepEqual(budgets.filter((budget) => budget !== '0'), [], file);
+    const limits = [...cases.matchAll(/^ +(max_\w+):/gm)].map((match) => match[1]);
+    assert.deepEqual(limits.filter((limit) => !assertions.includes(`'${limit}'`)), [], file);
   }
 });
 
@@ -1211,7 +1205,7 @@ test('formatOutputForJudge shows the judge the question as the assistant got it'
   }
 });
 
-test('single-hop cases fail when the model over-fetches, not only on latency', () => {
+test('a case fails when the model over-fetches', () => {
   const calls = (n) =>
     Array.from({ length: n }, (_, i) => ({
       name: 'get_player',
@@ -1244,8 +1238,11 @@ test('single-hop cases fail when the model over-fetches, not only on latency', (
     assert.equal(run(1, 5, { category: 'single_tool', max_turns: typo }).pass, false, `max_turns: ${typo}`);
   }
 
-  // Multi-hop cases have no default ceiling; they must use the tools they need.
-  assert.equal(run(9, 9, { category: 'multi_hop' }).pass, true);
+  // The other cases need several tools, so only their turns have a default ceiling.
+  for (const category of ['multi_hop', 'edge_case']) {
+    assert.equal(run(20, 6, { category }).pass, true, category);
+    assert.match(run(20, 7, { category }).reason, /^Over-fetched: 7 turns for a \w+ question \(ceiling 6\)$/, category);
+  }
 
   // Native providers report no turns: only the call ceiling applies there.
   assert.equal(run(1, undefined).pass, true);
