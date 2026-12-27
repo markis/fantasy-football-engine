@@ -8,7 +8,7 @@ and exposes it as an MCP server.
 - **Standalone daemon** — no external scheduler or skill system
 - **Internal cron scheduler** — runs the pipeline and sync jobs listed in
   `config.yaml`
-- **MCP server** — exposes 32 query and interaction tools over Streamable HTTP
+- **MCP server** — exposes query and interaction tools over Streamable HTTP
 - **Single binary** — no self-heal scripts
 
 ## Architecture
