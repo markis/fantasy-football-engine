@@ -19,6 +19,7 @@ const (
 	schemaItems       = "items"
 	schemaMaxItems    = "maxItems"
 	schemaMinItems    = "minItems"
+	serverName        = "fantasy-football-engine"
 	contentTypeJSON   = "application/json"
 	statusOK          = "ok"
 	toolStatus        = "status"

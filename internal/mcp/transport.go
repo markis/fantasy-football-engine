@@ -71,7 +71,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 				toolsKey: map[string]any{},
 			},
 			"serverInfo": map[string]any{
-				"name":    "fantasy-football-engine",
+				"name":    serverName,
 				"version": cmp.Or(s.version, "dev"),
 			},
 		})
