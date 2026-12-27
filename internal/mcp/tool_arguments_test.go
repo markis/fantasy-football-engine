@@ -178,7 +178,7 @@ func TestStudyMaterialToolAsksForTeams(t *testing.T) {
 	}
 
 	// Without a configured user there are no teams by default.
-	backends.server = New(":0", backends.server.query, &Config{})
+	backends.server = New(backends.server.query, &Config{})
 	if got := leaguesOf(`{}`) + leaguesOf(`{"include_roster_context":false}`); got != "" {
 		t.Errorf("asked for the teams of %q without a user", got)
 	}
@@ -506,14 +506,14 @@ func TestEvaluateLeagueLimitsUserIDs(t *testing.T) {
 }
 
 func TestEvaluateTradeDescribesBothSides(t *testing.T) {
-	sides := listedSchema(t, New(":0", nil, &Config{}), "evaluate_trade").Properties
+	sides := listedSchema(t, New(nil, &Config{}), "evaluate_trade").Properties
 	if give, get := sides["give"].Description, sides["get"].Description; give == "" || give != get {
 		t.Errorf("give = %q, get = %q, want the same description", give, get)
 	}
 }
 
 func TestToolsLimitTheirArguments(t *testing.T) {
-	s := New(":0", nil, &Config{})
+	s := New(nil, &Config{})
 	for _, tt := range []struct{ tool, args, arg string }{
 		{"get_player_news", `{"player_ids":[]}`, "player_ids"},
 		{"get_player_news", `{"player_ids":[` + strings.Repeat(`"1",`, 20) + `"1"]}`, "player_ids"},

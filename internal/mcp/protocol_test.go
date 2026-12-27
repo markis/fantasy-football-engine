@@ -86,7 +86,7 @@ func callTool(t *testing.T, session *sdk.ClientSession, name string, args map[st
 }
 
 func TestProtocolServerListsEveryTool(t *testing.T) {
-	s := New(":0", nil, &Config{HasSleeperToken: true})
+	s := New(nil, &Config{HasSleeperToken: true})
 	got := listTools(t, connectClient(t, s))
 
 	if len(got) == 0 || len(got) != s.toolCount {
@@ -106,7 +106,7 @@ func TestProtocolServerListsEveryTool(t *testing.T) {
 // A mistake in a schema must not wait for the first client to show up. New registers
 // every tool this way.
 func TestRegisteringARefusedSchemaPanics(t *testing.T) {
-	s := New(":0", nil, &Config{})
+	s := New(nil, &Config{})
 	defer func() {
 		if reason := recover(); reason == nil {
 			t.Error("a tool whose schema is no object was registered")
@@ -140,7 +140,7 @@ func TestPanicBeforeToolIsAnError(t *testing.T) {
 	type args struct {
 		Value panickyArg `json:"value"`
 	}
-	s := New(":0", nil, &Config{})
+	s := New(nil, &Config{})
 	addTool(s, &sdk.Tool{Name: "unreached"}, func(context.Context, args) (any, error) { return statusOK, nil })
 	text, isError := callTool(t, connectClient(t, s), "unreached", map[string]any{"value": map[string]any{}})
 	if !isError || text != "Error: internal error" {

@@ -3,10 +3,6 @@ package mcp
 const (
 	serverName        = "fantasy-football-engine"
 	contentTypeJSON   = "application/json"
-	statusOK          = "ok"
-	toolStatus        = "status"
-	toolService       = "service"
-	toolsKey          = "tools"
 	jsonrpcVersion    = "2.0"
 	paramSuperflex    = "superflex"
 	paramUserID       = "user_id"

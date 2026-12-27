@@ -185,7 +185,7 @@ func TestGetLeagueTransactionsPages(t *testing.T) {
 
 func TestSleeperCreateTransactionIsGuarded(t *testing.T) {
 	// No GraphQL client is wired: nothing can leave the process in this test.
-	s := New(":0", query.New(nil, nil, nil), &Config{HasSleeperToken: true})
+	s := New(query.New(nil, nil, nil), &Config{HasSleeperToken: true})
 
 	// confirm is a required argument, so an agent cannot leave it out.
 	resp := postMCP(t, s, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"sleeper_create_transaction",
@@ -265,7 +265,7 @@ func TestToolAnnotationsAndCreateTransactionSchema(t *testing.T) {
 // half would drop a player for nothing, or add one without making room.
 func TestSleeperCreateTransactionRefusesHalfMoves(t *testing.T) {
 	// No GraphQL client is wired: nothing can leave the process in this test.
-	s := New(":0", query.New(nil, nil, nil), &Config{HasSleeperToken: true})
+	s := New(query.New(nil, nil, nil), &Config{HasSleeperToken: true})
 	for args, want := range map[string]string{
 		`"adds":[null],"drops":["5022"]`:  "invalid argument(s): adds must match ",
 		`"adds":"12502","drops":["5022"]`: "invalid argument(s): adds must match ",
@@ -282,7 +282,7 @@ func TestSleeperCreateTransactionRefusesHalfMoves(t *testing.T) {
 }
 
 func TestSleeperToolsReportMissingClient(t *testing.T) {
-	s := New(":0", query.New(nil, nil, nil), &Config{HasSleeperToken: true})
+	s := New(query.New(nil, nil, nil), &Config{HasSleeperToken: true})
 	for _, name := range []string{"sleeper_scores", "sleeper_my_leagues"} {
 		resp := postMCP(t, s, `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"`+name+`","arguments":{}}}`)
 		if text := toolErrorText(t, resp); !strings.Contains(text, "not configured") {
@@ -324,7 +324,7 @@ func newTransactionServer(t *testing.T) (*Server, func() []map[string]any) {
 	t.Cleanup(fake.Close)
 	svc := query.New(nil, nil, nil)
 	svc.SetSleeperGraphQL(sleeper.NewGraphQL(fake.URL, "tok"))
-	return New(":0", svc, &Config{HasSleeperToken: true}), func() []map[string]any {
+	return New(svc, &Config{HasSleeperToken: true}), func() []map[string]any {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(sent)

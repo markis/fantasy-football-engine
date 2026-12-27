@@ -4,13 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -21,6 +19,9 @@ const (
 	textType   = "text"
 	isErrorKey = "isError"
 )
+
+// statusOK is what a tool of a test answers.
+const statusOK = "ok"
 
 const initializeBody = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":` +
 	`{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`
@@ -43,7 +44,7 @@ func newTestServer(t *testing.T) *Server {
 // newConfiguredServer is newTestServer with a config.
 func newConfiguredServer(t *testing.T, cfg *Config) *Server {
 	t.Helper()
-	s := New(":0", nil, cfg)
+	s := New(nil, cfg)
 	addTool(s, &sdk.Tool{Name: "echo", Description: "echoes the message argument"}, func(_ context.Context, in echoArgs) (any, error) {
 		if in.Message == "fail" {
 			return nil, errEchoFailure
@@ -58,7 +59,7 @@ func postRaw(s *Server, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
 	req.Header.Set("Content-Type", contentTypeJSON)
 	rec := httptest.NewRecorder()
-	s.handleMCP(rec, req)
+	s.ServeHTTP(rec, req)
 	return rec
 }
 
@@ -98,7 +99,7 @@ func TestInitializeNamesTheBuild(t *testing.T) {
 		{"", "0123abc", "0123abc"},
 		{"v1.10.0", "", "v1.10.0"},
 	} {
-		s := New(":0", nil, &Config{Release: tt.release, Commit: tt.commit})
+		s := New(nil, &Config{Release: tt.release, Commit: tt.commit})
 		result, _ := postMCP(t, s, initializeBody)["result"].(map[string]any)
 		if info, _ := result["serverInfo"].(map[string]any); info["version"] != tt.want {
 			t.Errorf("release %q, commit %q: version = %v, want %s", tt.release, tt.commit, info["version"], tt.want)
@@ -180,7 +181,7 @@ func TestHandleMCPErrors(t *testing.T) {
 	for _, method := range []string{http.MethodGet, http.MethodOptions} {
 		req := httptest.NewRequest(method, "/mcp", http.NoBody)
 		rec := httptest.NewRecorder()
-		s.handleMCP(rec, req)
+		s.ServeHTTP(rec, req)
 		if rec.Code != http.StatusMethodNotAllowed {
 			t.Fatalf("%s must 405, got %d", method, rec.Code)
 		}
@@ -192,7 +193,7 @@ func TestHandleMCPErrors(t *testing.T) {
 	// GET is rejected with 405 and Allow: POST header.
 	req := httptest.NewRequest(http.MethodGet, "/mcp", http.NoBody)
 	rec := httptest.NewRecorder()
-	s.handleMCP(rec, req)
+	s.ServeHTTP(rec, req)
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("GET must 405, got %d", rec.Code)
 	}
@@ -205,7 +206,7 @@ func TestHandleMCPErrors(t *testing.T) {
 	req = httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(bigBody))
 	req.Header.Set("Content-Type", contentTypeJSON)
 	rec = httptest.NewRecorder()
-	s.handleMCP(rec, req)
+	s.ServeHTTP(rec, req)
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized body must 413, got %d", rec.Code)
 	}
@@ -243,7 +244,7 @@ func TestHandleMCPContentTypeValidation(t *testing.T) {
 				req.Header.Set("Content-Type", tc.contentType)
 			}
 			rec := httptest.NewRecorder()
-			s.handleMCP(rec, req)
+			s.ServeHTTP(rec, req)
 			if rec.Code != tc.wantCode {
 				t.Fatalf("Content-Type %q: got %d, want %d (body: %q)", tc.contentType, rec.Code, tc.wantCode, rec.Body.String())
 			}
@@ -286,7 +287,7 @@ func TestHandleMCPOriginValidation(t *testing.T) {
 				req.Header.Set("Origin", tc.origin)
 			}
 			rec := httptest.NewRecorder()
-			s.handleMCP(rec, req)
+			s.ServeHTTP(rec, req)
 			if rec.Code != tc.wantCode {
 				t.Fatalf("Origin %q: got %d, want %d (body: %q)", tc.origin, rec.Code, tc.wantCode, rec.Body.String())
 			}
@@ -307,7 +308,7 @@ func TestHandleMCPOriginValidation(t *testing.T) {
 		req.Header.Set("Content-Type", contentTypeJSON)
 		req.Header.Set("Origin", tc.origin)
 		rec := httptest.NewRecorder()
-		s.handleMCP(rec, req)
+		s.ServeHTTP(rec, req)
 		if rec.Code != tc.wantCode {
 			t.Fatalf("allowlist Origin %q: got %d, want %d", tc.origin, rec.Code, tc.wantCode)
 		}
@@ -324,7 +325,7 @@ func TestHandleMCPRefusesPreflightFromAllowedOrigins(t *testing.T) {
 		req.Header.Set("Access-Control-Request-Method", http.MethodPost)
 		req.Header.Set("Access-Control-Request-Headers", "content-type")
 		rec := httptest.NewRecorder()
-		s.handleMCP(rec, req)
+		s.ServeHTTP(rec, req)
 		if acao := rec.Header().Get("Access-Control-Allow-Origin"); rec.Code != http.StatusMethodNotAllowed || acao != "" {
 			t.Errorf("Origin %q: got %d with Access-Control-Allow-Origin %q, want 405 without it", origin, rec.Code, acao)
 		}
@@ -360,7 +361,7 @@ func TestAllowedOriginsAcceptCommonSpellings(t *testing.T) {
 		req.Header.Set("Content-Type", contentTypeJSON)
 		req.Header.Set("Origin", tc.origin)
 		rec := httptest.NewRecorder()
-		s.handleMCP(rec, req)
+		s.ServeHTTP(rec, req)
 		if rec.Code != tc.wantCode {
 			t.Errorf("entry %q, Origin %q: got %d, want %d", tc.entry, tc.origin, rec.Code, tc.wantCode)
 		}
@@ -391,7 +392,7 @@ func TestHandleMCPAuthToken(t *testing.T) {
 				req.Header.Set("Authorization", tc.auth)
 			}
 			rec := httptest.NewRecorder()
-			s.handleMCP(rec, req)
+			s.ServeHTTP(rec, req)
 			if rec.Code != tc.wantCode {
 				t.Fatalf("Authorization %q: got %d, want %d", tc.auth, rec.Code, tc.wantCode)
 			}
@@ -399,35 +400,6 @@ func TestHandleMCPAuthToken(t *testing.T) {
 				t.Fatal("401 response must include WWW-Authenticate header")
 			}
 		})
-	}
-}
-
-func TestHandleHTTPHealth(t *testing.T) {
-	s := newTestServer(t)
-	for _, path := range []string{"/", "/health", "/healthz"} {
-		req := httptest.NewRequest(http.MethodGet, path, http.NoBody)
-		rec := httptest.NewRecorder()
-		s.handleHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("%s: got %d", path, rec.Code)
-		}
-		var body map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-			t.Fatalf("%s: bad JSON %q", path, rec.Body.String())
-		}
-		if body["status"] != "ok" || body["service"] != "fantasy-football-engine" {
-			t.Fatalf("%s: body wrong: %v", path, body)
-		}
-		if n := s.toolCount; body[toolsKey] != any(float64(n)) {
-			t.Fatalf("%s: tool count wrong: %v", path, body[toolsKey])
-		}
-	}
-	// Unknown path 404s.
-	req := httptest.NewRequest(http.MethodGet, "/other", http.NoBody)
-	rec := httptest.NewRecorder()
-	s.handleHTTP(rec, req)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("unknown path: %d", rec.Code)
 	}
 }
 
@@ -450,7 +422,7 @@ func TestHandleMCPNotifications(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
 		req.Header.Set("Content-Type", contentTypeJSON)
 		rec := httptest.NewRecorder()
-		s.handleMCP(rec, req)
+		s.ServeHTTP(rec, req)
 		if rec.Code != http.StatusAccepted {
 			t.Errorf("body %s: got status %d, want %d", body, rec.Code, http.StatusAccepted)
 		}
@@ -528,7 +500,7 @@ func TestHandleMCPMarshalFailureReturnsIsError(t *testing.T) {
 
 // Without this, a tool would run with zero values for what the model left out.
 func TestAllRegisteredToolsRequiredValidation(t *testing.T) {
-	s := New(":0", nil, &Config{HasSleeperToken: true})
+	s := New(nil, &Config{HasSleeperToken: true})
 	checked := 0
 	for name, tool := range listTools(t, connectClient(t, s)) {
 		schema := inputSchema(t, tool)
@@ -560,282 +532,11 @@ func TestAllRegisteredToolsRequiredValidation(t *testing.T) {
 }
 
 func TestAllRegisteredToolsRefuseUnknownArguments(t *testing.T) {
-	s := New(":0", nil, &Config{HasSleeperToken: true})
+	s := New(nil, &Config{HasSleeperToken: true})
 	for name := range listTools(t, connectClient(t, s)) {
 		text, isError := callToolOverHTTP(t, s, name, `{"no_such_argument":1}`)
 		if !isError || !strings.HasSuffix(text, "invalid argument(s): no_such_argument is unknown") {
 			t.Errorf("%s: got %q (error: %v), want the argument refused", name, text, isError)
 		}
-	}
-}
-
-func TestServerServeAndShutdown(t *testing.T) {
-	s := newTestServer(t)
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	addr := ln.Addr().String()
-
-	serveErr := make(chan error, 1)
-	go func() {
-		serveErr <- s.Serve(ln)
-	}()
-
-	// Verify the server is serving requests.
-	resp, err := http.Get("http://" + addr + "/healthz")
-	if err != nil {
-		t.Fatalf("GET /healthz: %v", err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /healthz status = %d, want 200", resp.StatusCode)
-	}
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := s.Shutdown(shutdownCtx); err != nil {
-		t.Fatalf("Shutdown: %v", err)
-	}
-
-	select {
-	case err := <-serveErr:
-		if err != nil {
-			t.Fatalf("Serve returned error on clean shutdown: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Serve did not exit after Shutdown")
-	}
-}
-
-// waitHealthy returns once the server at addr answers requests.
-func waitHealthy(t *testing.T, addr string) {
-	t.Helper()
-	client := &http.Client{Timeout: 2 * time.Second}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		resp, err := client.Get("http://" + addr + "/healthz")
-		if err == nil {
-			resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				t.Fatalf("GET /healthz status = %d, want 200", resp.StatusCode)
-			}
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("server did not come up: %v", err)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-}
-
-func TestServerStartAndShutdown(t *testing.T) {
-	// Start binds the address itself, so pick a free port for it first.
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	addr := ln.Addr().String()
-	ln.Close()
-
-	s := New(addr, nil, &Config{})
-	startErr := make(chan error, 1)
-	go func() {
-		startErr <- s.Start()
-	}()
-	waitHealthy(t, addr)
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := s.Shutdown(shutdownCtx); err != nil {
-		t.Fatalf("Shutdown: %v", err)
-	}
-
-	select {
-	case err := <-startErr:
-		if err != nil {
-			t.Fatalf("Start returned error on clean shutdown: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Start did not exit after Shutdown")
-	}
-}
-
-func TestServerShutdownStopsEveryListener(t *testing.T) {
-	s := New("127.0.0.1:0", nil, &Config{})
-	serveErr := make(chan error, 2)
-	for range 2 {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatalf("listen: %v", err)
-		}
-		go func() { serveErr <- s.Serve(ln) }()
-		waitHealthy(t, ln.Addr().String())
-	}
-
-	if err := s.Shutdown(context.Background()); err != nil {
-		t.Fatalf("Shutdown: %v", err)
-	}
-	for range 2 {
-		select {
-		case err := <-serveErr:
-			if err != nil {
-				t.Errorf("Serve: %v", err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("a listener is still being served after Shutdown")
-		}
-	}
-}
-
-func TestServerStartBindFailure(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	defer ln.Close()
-
-	s := New(ln.Addr().String(), nil, &Config{})
-	if err := s.Start(); err == nil {
-		t.Fatal("expected bind error when address is already in use, got nil")
-	}
-}
-
-func TestServerShutdownBeforeStart(t *testing.T) {
-	s := New("127.0.0.1:0", nil, &Config{})
-
-	if err := s.Shutdown(context.Background()); err != nil {
-		t.Fatalf("Shutdown before Start: %v", err)
-	}
-	if err := s.Start(); err != nil {
-		t.Fatalf("Start after Shutdown: %v", err)
-	}
-}
-
-func TestServerShutdownDrainsInFlightRequest(t *testing.T) {
-	s := newTestServer(t)
-	inHandler := make(chan struct{})
-	releaseHandler := make(chan struct{})
-	addTool(s, &sdk.Tool{Name: "slow", Description: "blocks until released"}, func(context.Context, noArgs) (any, error) {
-		close(inHandler)
-		<-releaseHandler
-		return map[string]any{"done": true}, nil
-	})
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	addr := ln.Addr().String()
-
-	serveErr := make(chan error, 1)
-	go func() {
-		serveErr <- s.Serve(ln)
-	}()
-
-	reqDone := make(chan error, 1)
-	go func() {
-		resp, postErr := http.Post(
-			"http://"+addr+"/mcp",
-			contentTypeJSON,
-			strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"slow","arguments":{}}}`),
-		)
-		if postErr != nil {
-			reqDone <- postErr
-			return
-		}
-		resp.Body.Close()
-		reqDone <- nil
-	}()
-
-	<-inHandler
-
-	shutdownDone := make(chan error, 1)
-	go func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		shutdownDone <- s.Shutdown(shutdownCtx)
-	}()
-
-	// Shutdown must wait while the request is in flight.
-	select {
-	case err := <-shutdownDone:
-		t.Fatalf("Shutdown returned before in-flight request finished: %v", err)
-	case <-time.After(50 * time.Millisecond):
-	}
-
-	close(releaseHandler)
-
-	if err := <-reqDone; err != nil {
-		t.Fatalf("in-flight request failed: %v", err)
-	}
-	if err := <-shutdownDone; err != nil {
-		t.Fatalf("Shutdown: %v", err)
-	}
-	if err := <-serveErr; err != nil {
-		t.Fatalf("Serve: %v", err)
-	}
-}
-
-// TestServerShutdownTimeoutAbortsRequests covers the drain that runs out of
-// time. A request that is still running must lose its context, or it keeps its
-// database connection and blocks the pool.Close that follows, and its client
-// must be cut off. The padding leaves part of the body unread, in which case
-// net/http doesn't notice the closed connection and cancels nothing itself.
-func TestServerShutdownTimeoutAbortsRequests(t *testing.T) {
-	s := newTestServer(t)
-	inHandler := make(chan struct{})
-	canceled := make(chan struct{})
-	release := make(chan struct{})
-	defer close(release)
-	addTool(s, &sdk.Tool{Name: "stuck", Description: "blocks until released"}, func(ctx context.Context, _ noArgs) (any, error) {
-		close(inHandler)
-		select {
-		case <-ctx.Done():
-			close(canceled)
-		case <-release:
-		}
-		<-release
-		return map[string]any{}, nil
-	})
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	serveErr := make(chan error, 1)
-	go func() { serveErr <- s.Serve(ln) }()
-	clientErr := make(chan error, 1)
-	go func() {
-		body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"stuck","arguments":{}}}` + strings.Repeat(" ", 64<<10)
-		resp, postErr := http.Post("http://"+ln.Addr().String()+"/mcp", contentTypeJSON, strings.NewReader(body))
-		if postErr == nil {
-			resp.Body.Close()
-		}
-		clientErr <- postErr
-	}()
-	<-inHandler
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	if err := s.Shutdown(shutdownCtx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("Shutdown = %v, want context.DeadlineExceeded", err)
-	}
-	if err := <-serveErr; err != nil {
-		t.Errorf("Serve: %v", err)
-	}
-	select {
-	case <-canceled:
-	case <-time.After(5 * time.Second):
-		t.Error("request context still live after the drain timed out")
-	}
-	select {
-	case err := <-clientErr:
-		if err == nil {
-			t.Error("client got a response from a request that never finished")
-		}
-	case <-time.After(5 * time.Second):
-		t.Error("client connection still open after the drain timed out")
 	}
 }

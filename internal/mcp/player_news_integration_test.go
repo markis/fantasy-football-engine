@@ -17,7 +17,7 @@ func TestIntegration_PlayerNewsArguments(t *testing.T) {
 		INSERT INTO news_item (source_id, is_news, title, url, news_story, published_at)
 		SELECT source.id, true, 'Josh Allen on day ' || days, 'https://news.test/' || days, 'A story.', now() - make_interval(days => days)
 		FROM (SELECT id FROM source LIMIT 1) source, unnest(ARRAY[1, 2, 3, 4, 40]) AS days`)
-	s := New(":0", query.New(pool, nil, nil), &Config{})
+	s := New(query.New(pool, nil, nil), &Config{})
 	for args, want := range map[string]struct {
 		items int
 		story bool

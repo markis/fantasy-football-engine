@@ -40,11 +40,11 @@ func listedToolNames(t *testing.T, s *Server) []string {
 }
 
 func TestReadOnly_HidesOnlyTheToolsThatChangeSomething(t *testing.T) {
-	want := slices.DeleteFunc(listedToolNames(t, New(":0", nil, &Config{HasSleeperToken: true})), func(name string) bool {
+	want := slices.DeleteFunc(listedToolNames(t, New(nil, &Config{HasSleeperToken: true})), func(name string) bool {
 		return slices.Contains(stateChangingTools, name)
 	})
 
-	s := New(":0", nil, &Config{HasSleeperToken: true, ReadOnly: true})
+	s := New(nil, &Config{HasSleeperToken: true, ReadOnly: true})
 
 	if got := listedToolNames(t, s); !slices.Equal(got, want) {
 		t.Errorf("listed tools = %v, want %v", got, want)
@@ -54,11 +54,11 @@ func TestReadOnly_HidesOnlyTheToolsThatChangeSomething(t *testing.T) {
 // Without a token these tools can only fail, so a model must not get to choose them.
 func TestTokenToolsNeedAToken(t *testing.T) {
 	needToken := []string{"sleeper_create_transaction", "sleeper_league_transactions", "sleeper_my_leagues"}
-	want := slices.DeleteFunc(listedToolNames(t, New(":0", nil, &Config{HasSleeperToken: true})), func(name string) bool {
+	want := slices.DeleteFunc(listedToolNames(t, New(nil, &Config{HasSleeperToken: true})), func(name string) bool {
 		return slices.Contains(needToken, name)
 	})
 
-	s := New(":0", nil, &Config{})
+	s := New(nil, &Config{})
 
 	if got := listedToolNames(t, s); !slices.Equal(got, want) || !slices.Contains(got, "sleeper_weekly_stats") {
 		t.Errorf("listed tools = %v, want %v", got, want)
@@ -72,7 +72,7 @@ func TestTokenToolsNeedAToken(t *testing.T) {
 }
 
 func TestReadOnly_RefusesCallsToHiddenTools(t *testing.T) {
-	s := New(":0", nil, &Config{HasSleeperToken: true, ReadOnly: true})
+	s := New(nil, &Config{HasSleeperToken: true, ReadOnly: true})
 	called := false
 	addTool(s, &sdk.Tool{Name: "effect", Annotations: &sdk.ToolAnnotations{}}, func(context.Context, noArgs) (any, error) {
 		called = true
@@ -96,7 +96,7 @@ func TestReadOnly_RefusesCallsToHiddenTools(t *testing.T) {
 }
 
 func TestRegisteredToolsDeclareReadOnlyHint(t *testing.T) {
-	s := New(":0", nil, &Config{HasSleeperToken: true})
+	s := New(nil, &Config{HasSleeperToken: true})
 	result, ok := postMCP(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)["result"].(map[string]any)
 	if !ok {
 		t.Fatal("tools/list has no result")
@@ -118,7 +118,7 @@ func TestRegisteredToolsDeclareReadOnlyHint(t *testing.T) {
 }
 
 func TestReadOnly_HidesToolsThatDoNotSayWhatTheyAre(t *testing.T) {
-	s := New(":0", nil, &Config{ReadOnly: true})
+	s := New(nil, &Config{ReadOnly: true})
 	addTool(s, &sdk.Tool{Name: "silent"}, func(context.Context, noArgs) (any, error) { return statusOK, nil })
 
 	if slices.Contains(listedToolNames(t, s), "silent") {

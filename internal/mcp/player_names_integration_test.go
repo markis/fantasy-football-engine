@@ -34,7 +34,7 @@ func newNamesServer(t *testing.T) (*Server, func() string) {
 	t.Cleanup(stats.Close)
 	svc := query.New(pool, nil, nil)
 	svc.SetSleeperGraphQL(sleeper.NewGraphQL(stats.URL, ""))
-	return New(":0", svc, &Config{}), func() string { return asked }
+	return New(svc, &Config{}), func() string { return asked }
 }
 
 // The tools about one player take the name from the question, so nobody has to look

@@ -46,7 +46,7 @@ func newAuditServer(t *testing.T, userID string) *Server {
 		_, _ = io.WriteString(w, "["+strings.Join(rosters, ",")+"]")
 	}))
 	t.Cleanup(api.Close)
-	return New(":0", query.New(pool, nil, sleeper.New(api.URL)), &Config{DefaultUserID: userID})
+	return New(query.New(pool, nil, sleeper.New(api.URL)), &Config{DefaultUserID: userID})
 }
 
 // A contention audit takes one call: the zone, the value by position and the age

@@ -20,7 +20,7 @@ func TestIntegration_OverlapLimit(t *testing.T) {
 	} {
 		dbtest.Exec(t, pool, sql)
 	}
-	s := New(":0", query.New(pool, nil, nil), &Config{})
+	s := New(query.New(pool, nil, nil), &Config{})
 	for args, want := range map[string]int{
 		`{"player_id":"4984"}`:           20,
 		`{"player_id":"4984","limit":2}`: 2,

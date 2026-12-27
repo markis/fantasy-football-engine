@@ -12,6 +12,8 @@ import (
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"ff-engine/internal/httpserver"
 )
 
 const callBlocks = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"blocks","arguments":{}}}`
@@ -22,7 +24,7 @@ const callBlocks = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"nam
 func newBlockingServer(t *testing.T) (*Server, <-chan struct{}, <-chan bool) {
 	t.Helper()
 	started, canceled := make(chan struct{}, 1), make(chan bool, 1)
-	s := New(":0", nil, &Config{})
+	s := New(nil, &Config{})
 	addTool(s, &sdk.Tool{Name: "blocks"}, func(ctx context.Context, _ noArgs) (any, error) {
 		started <- struct{}{}
 		select {
@@ -68,7 +70,7 @@ func waitForStart(t *testing.T, started <-chan struct{}) {
 
 func TestDisconnectCancelsTool(t *testing.T) {
 	s, started, canceled := newBlockingServer(t)
-	web := httptest.NewServer(http.HandlerFunc(s.handleMCP))
+	web := httptest.NewServer(s)
 	defer web.Close()
 	ctx, disconnect := context.WithCancel(t.Context())
 	defer disconnect()
@@ -84,7 +86,8 @@ func TestDisconnectCancelsTool(t *testing.T) {
 
 // A tool that runs on would keep the database connection that pool.Close waits for.
 func TestForcedShutdownCancelsTool(t *testing.T) {
-	s, started, canceled := newBlockingServer(t)
+	tools, started, canceled := newBlockingServer(t)
+	s := httpserver.New("", tools, tools.ToolCount(), nil)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -118,7 +121,7 @@ func TestAcceptHeaderIsOptional(t *testing.T) {
 			req.Header.Set("Accept", accept)
 		}
 		rec := httptest.NewRecorder()
-		s.handleMCP(rec, req)
+		s.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK || !isJSONContentType(rec.Header().Get("Content-Type")) {
 			t.Errorf("Accept %q: got %d %s, want 200 with JSON", accept, rec.Code, rec.Header().Get("Content-Type"))
 		}
@@ -128,8 +131,7 @@ func TestAcceptHeaderIsOptional(t *testing.T) {
 // The endpoint is public, and one batch could start any number of tools.
 func TestBatchRunsNoTool(t *testing.T) {
 	s, calls := newGuardServer(t)
-	const call = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"effect"}}`
-	for _, body := range []string{"[" + call + "]", " \n[" + call + "," + call + "]"} {
+	for _, body := range []string{"[" + callEffect + "]", " \n[" + callEffect + "," + callEffect + "]"} {
 		rec := postGuardBody(s, body)
 		var resp struct {
 			Error struct {
@@ -153,7 +155,7 @@ func TestBatchRunsNoTool(t *testing.T) {
 
 // A reverse proxy on the same host connects over loopback with the public name.
 func TestForeignHostOverLoopback(t *testing.T) {
-	web := httptest.NewServer(http.HandlerFunc(newTestServer(t).handleMCP))
+	web := httptest.NewServer(newTestServer(t))
 	defer web.Close()
 	req := newRawRequest(t.Context(), t, web.URL, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
 	req.Host = "ff-engine.example"
@@ -170,7 +172,7 @@ func TestForeignHostOverLoopback(t *testing.T) {
 // Such a stream would stay open until the write timeout. On a public endpoint anybody
 // could hold any number of them, and each would delay a shutdown.
 func TestListeningForChangesEndsAtOnce(t *testing.T) {
-	web := httptest.NewServer(http.HandlerFunc(newTestServer(t).handleMCP))
+	web := httptest.NewServer(newTestServer(t))
 	defer web.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
@@ -196,7 +198,7 @@ func TestListeningForChangesEndsAtOnce(t *testing.T) {
 }
 
 func TestSDKClientOverHTTP(t *testing.T) {
-	web := httptest.NewServer(http.HandlerFunc(newTestServer(t).handleMCP))
+	web := httptest.NewServer(newTestServer(t))
 	defer web.Close()
 	client := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "1"}, nil)
 	session, err := client.Connect(t.Context(), &sdk.StreamableClientTransport{Endpoint: web.URL}, nil)

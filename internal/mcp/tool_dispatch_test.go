@@ -155,7 +155,7 @@ func TestSleeperRESTToolsRequestTheirResource(t *testing.T) {
 			log := &dispatchLog{}
 			url := newDispatchHTTP(t, log, func(string, string) string { return tt.reply })
 			players := newRowlessPool(t, func(string) {}) // names the trending players
-			s := New(":0", query.New(players, nil, sleeper.New(url)), &Config{})
+			s := New(query.New(players, nil, sleeper.New(url)), &Config{})
 			text, failed := callDispatchTool(t, s, tt.tool, tt.args)
 			if failed || !strings.Contains(text, tt.wantInResult) {
 				t.Errorf("result %q does not hold %s", text, tt.wantInResult)
@@ -214,7 +214,7 @@ func TestSleeperGraphQLToolsPassTheirArguments(t *testing.T) {
 			})
 			svc := query.New(nil, nil, nil)
 			svc.SetSleeperGraphQL(sleeper.NewGraphQL(url, "tok"))
-			text, failed := callDispatchTool(t, New(":0", svc, &Config{HasSleeperToken: true}), tt.tool, tt.args)
+			text, failed := callDispatchTool(t, New(svc, &Config{HasSleeperToken: true}), tt.tool, tt.args)
 			if failed {
 				t.Fatalf("tool error: %s", text)
 			}
@@ -266,7 +266,7 @@ func newDispatchServer(t *testing.T) (*Server, *dispatchLog) {
 		return `{"data":[{"embedding":[0.1,0.2]}]}`
 	})
 	service := query.New(newDispatchDB(t, log), embed.New(url, "test"), sleeper.New(url))
-	return New(":0", service, &Config{DefaultUserID: "100"}), log
+	return New(service, &Config{DefaultUserID: "100"}), log
 }
 
 // The arguments of the database-backed tools have to reach the statements they
