@@ -1,9 +1,11 @@
 package httpserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -138,15 +140,18 @@ func waitHealthy(t *testing.T, addr string) {
 }
 
 func TestStartAndShutdown(t *testing.T) {
-	// Start binds the address itself, so pick a free port for it first.
-	ln := listen(t)
-	addr := ln.Addr().String()
-	ln.Close()
-
-	s := New(addr, http.NotFoundHandler(), 0, nil)
+	s := New("127.0.0.1:0", http.NotFoundHandler(), 0, nil)
+	// Start opens the listener itself, and only this function gets to see its port. A free
+	// port that is picked beforehand could go to another process first.
+	addr := make(chan string, 1)
+	baseContext := s.http.BaseContext
+	s.http.BaseContext = func(ln net.Listener) context.Context {
+		addr <- ln.Addr().String()
+		return baseContext(ln)
+	}
 	started := make(chan error, 1)
 	go func() { started <- s.Start() }()
-	waitHealthy(t, addr)
+	waitHealthy(t, wait(t, "the address", addr))
 
 	if err := s.Shutdown(t.Context()); err != nil {
 		t.Errorf("Shutdown = %v", err)
@@ -193,6 +198,11 @@ func TestServeReportsListenerFailure(t *testing.T) {
 // The daemon can be told to stop before it has started to serve. A listener that is
 // handed over then has to be closed, not left accepting connections that nobody serves.
 func TestNothingIsServedAfterShutdown(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
 	s := New("127.0.0.1:0", http.NotFoundHandler(), 0, nil)
 	if err := s.Shutdown(t.Context()); err != nil {
 		t.Fatalf("Shutdown before Start = %v", err)
@@ -210,6 +220,9 @@ func TestNothingIsServedAfterShutdown(t *testing.T) {
 	// The same again with a listener that is closed already.
 	if err := s.Serve(ln); err != nil {
 		t.Errorf("Serve with a closed listener after Shutdown = %v, want nil", err)
+	}
+	if strings.Contains(logs.String(), "starting") {
+		t.Errorf("the log speaks of a server that never started: %s", logs.String())
 	}
 }
 

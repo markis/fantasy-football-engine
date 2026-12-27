@@ -35,7 +35,11 @@ func New(addr string, mcp http.Handler, toolCount int, checker *health.Checker) 
 			WriteTimeout:      120 * time.Second,
 			IdleTimeout:       30 * time.Second,
 			ReadHeaderTimeout: 2 * time.Second,
-			BaseContext:       func(net.Listener) context.Context { return requests },
+			// net/http calls this once it serves the listener, so never after Shutdown.
+			BaseContext: func(ln net.Listener) context.Context {
+				slog.Info("MCP server starting", "addr", ln.Addr().String())
+				return requests
+			},
 		},
 		cancelRequests: cancelRequests,
 	}
@@ -76,13 +80,11 @@ func newHandler(mcp http.Handler, toolCount int, checker *health.Checker) http.H
 // Start serves requests on the address of the server until Shutdown is called or an
 // error occurs. After Shutdown, it returns nil.
 func (s *Server) Start() error {
-	slog.Info("MCP server starting", "addr", s.http.Addr)
 	return serveError(s.http.ListenAndServe())
 }
 
 // Serve is Start for a listener that is open already.
 func (s *Server) Serve(ln net.Listener) error {
-	slog.Info("MCP server starting", "addr", ln.Addr().String())
 	return serveError(s.http.Serve(ln))
 }
 
