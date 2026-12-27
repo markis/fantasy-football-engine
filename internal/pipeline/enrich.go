@@ -108,13 +108,14 @@ type EnrichResult struct {
 	Status          string `json:"status"`
 }
 
-// EnrichBatch enriches news items that haven't been enriched yet.
+// EnrichBatch enriches news items that haven't been enriched yet, the newest first:
+// only a rated article gets facts and a summary.
 func (e *Enricher) EnrichBatch(ctx context.Context, limit int) (*EnrichResult, error) {
 	rows, err := e.pool.Query(ctx, `
 		SELECT id FROM news_item
 		WHERE quality_score IS NULL
 		  AND COALESCE(is_news, true) = true
-		ORDER BY created_at DESC
+		ORDER BY published_at DESC NULLS LAST, created_at DESC
 		LIMIT $1
 	`, limit)
 	if err != nil {

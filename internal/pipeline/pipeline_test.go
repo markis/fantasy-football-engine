@@ -80,17 +80,33 @@ func TestTokenize(t *testing.T) {
 
 func TestCanonicalizeURL(t *testing.T) {
 	cases := map[string]string{
-		"https://Example.com/path/":        "https://example.com/path",
-		"http://example.com":               "http://example.com/",
-		"https://example.com/a?b=1":        "https://example.com/a?b=1",
-		"":                                 "",
-		"://bad-url":                       "://bad-url", // unparseable passes through
-		"//example.com/x":                  "https://example.com/x",
-		"https://example.com/deep/path///": "https://example.com/deep/path",
+		"https://Example.com/path/":         "https://example.com/path",
+		"http://example.com":                "http://example.com/",
+		"https://example.com/a?b=1":         "https://example.com/a?b=1",
+		"":                                  "",
+		"://bad-url":                        "://bad-url", // unparseable passes through
+		"//example.com/x":                   "https://example.com/x",
+		"https://example.com/deep/path///":  "https://example.com/deep/path",
+		"https://example.com//a///b?q=1//2": "https://example.com/a/b?q=1//2",
 	}
 	for in, want := range cases {
 		if got := canonicalizeURL(in); got != want {
 			t.Errorf("canonicalizeURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestSingleSlashes(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://www.rotowire.com//football/player/josh-allen-12483": "https://www.rotowire.com/football/player/josh-allen-12483",
+		"https://Example.com/a//b///c/?next=//x#top//":               "https://Example.com/a/b/c/?next=//x#top//",
+		"https://archive.test/2026/https://example.com//a":           "https://archive.test/2026/https://example.com/a",
+		"https://example.com/a%2F%2Fb/":                              "https://example.com/a%2F%2Fb/", // not a path separator
+		"//example.com/a":                                            "//example.com/a",
+		"":                                                           "",
+	} {
+		if got := singleSlashes(in); got != want {
+			t.Errorf("singleSlashes(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
@@ -189,6 +205,12 @@ func TestNormalizeFeedItem(t *testing.T) {
 	}
 	if n.bodyStatus != "pending" {
 		t.Fatalf("short body with link must be pending: %q", n.bodyStatus)
+	}
+	// The link is stored with single slashes. As an id it stays as the feed has it:
+	// with another one, every article of such a feed would look new.
+	n = normalizeFeedItem(feedItem("https://example.com//player/1", "T", "", "Note.", nil))
+	if n.link != "https://example.com/player/1" || n.cURL != n.link || n.guid != "https://example.com//player/1" {
+		t.Fatalf("link %q, canonical %q, guid %q", n.link, n.cURL, n.guid)
 	}
 	// GUID falls back to link; long content marks fetched.
 	long := repeatChar('y', 2500)
