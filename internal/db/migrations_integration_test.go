@@ -1,6 +1,8 @@
 package db_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"math"
 	"slices"
 	"sync"
@@ -321,5 +323,42 @@ func TestIntegration_UpgradeRedoesSummariesWithoutContent(t *testing.T) {
 	}
 	if kept := dbtest.Rows[int](t, pool, "SELECT count(*)::int FROM news_item WHERE news_story_generated_at IS NOT NULL"); kept[0] != 2 {
 		t.Errorf("%d articles are unchanged, want 2", kept[0])
+	}
+}
+
+// Rotowire's feed has links such as https://www.rotowire.com//football/player/…,
+// which an article with a new id is looked up by.
+func TestIntegration_UpgradeCleansLinks(t *testing.T) {
+	pool := dbtest.Empty(t)
+	pool.RunFirstMigrations(t, slices.Index(db.MigrationVersions(t), "019_single_slashes"))
+	dbtest.Exec(t, pool, `
+		INSERT INTO news_item (source_id, title, url, canonical_url, canonical_url_hash)
+		SELECT source.id, a.title, a.url, a.canonical, 'old' FROM (SELECT id FROM source LIMIT 1) AS source, (VALUES
+			('note 1', 'https://A.test//player/b/', 'https://a.test//player/b'),
+			('note 2', 'https://A.test//player/b/', 'https://a.test//player/b'),
+			('clean', 'https://a.test/c?next=//d', 'https://a.test/c?next=//d'),
+			('query', 'https://a.test/x//y?next=//d#e//f', 'https://a.test/x//y?next=//d'),
+			('inner address', 'https://a.test/2026/https://b.test/', 'https://a.test/2026/https://b.test'),
+			('no link', NULL, NULL)
+		) AS a (title, url, canonical)`)
+	if err := pool.RunMigrations(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	hash := func(link string) string {
+		sum := sha256.Sum256([]byte(link))
+		return hex.EncodeToString(sum[:])
+	}
+	got := dbtest.Rows[string](t, pool, `
+		SELECT concat_ws(' | ', title, url, canonical_url, canonical_url_hash) FROM news_item ORDER BY title`)
+	want := []string{
+		"clean | https://a.test/c?next=//d | https://a.test/c?next=//d | old",
+		"inner address | https://a.test/2026/https://b.test/ | https://a.test/2026/https://b.test | old",
+		"no link | old",
+		"note 1 | https://A.test/player/b/ | https://a.test/player/b | " + hash("https://a.test/player/b"),
+		"note 2 | https://A.test/player/b/ | https://a.test/player/b | " + hash("https://a.test/player/b"),
+		"query | https://a.test/x/y?next=//d#e//f | https://a.test/x/y?next=//d | " + hash("https://a.test/x/y?next=//d"),
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("links\n got %q\nwant %q", got, want)
 	}
 }

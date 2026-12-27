@@ -62,16 +62,17 @@ type dedupItem struct {
 	createdAt time.Time
 }
 
-// loadDedupItems fetches unchecked items and closes the cursor before any
-// per-item follow-up queries run. Evergreen items (is_news = false) are left
-// out: EnrichBatch never scores them, so they would hold batch slots forever.
+// loadDedupItems fetches unchecked items, those that EnrichBatch rates next, and
+// closes the cursor before any per-item follow-up queries run. Evergreen items
+// (is_news = false) are left out: EnrichBatch never scores them, so they would
+// hold batch slots forever.
 func (d *DedupChecker) loadDedupItems(ctx context.Context, limit int) ([]dedupItem, error) {
 	rows, err := d.pool.Query(ctx, `
 		SELECT id, source_id, simhash, published_at, created_at
 		FROM news_item
 		WHERE quality_score IS NULL
 		  AND COALESCE(is_news, true)
-		ORDER BY created_at DESC LIMIT $1
+		ORDER BY published_at DESC NULLS LAST, created_at DESC LIMIT $1
 	`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query items for dedup: %w", err)
@@ -98,9 +99,10 @@ func (d *DedupChecker) CheckBatch(ctx context.Context, limit int) (*DedupResult,
 	if err != nil {
 		return nil, err
 	}
-	// Check the oldest item first. An item marked as a duplicate is hidden and
-	// must not hide others, so it has to be marked before later ones look at it.
-	slices.Reverse(items)
+	// Check the items in the order they were stored. An item marked as a duplicate is
+	// hidden and must not hide others, so it has to be marked before later ones look
+	// at it.
+	slices.SortStableFunc(items, func(a, b dedupItem) int { return a.createdAt.Compare(b.createdAt) })
 
 	result := &DedupResult{Checked: len(items), Status: "ok"}
 	var outcomes util.BatchErrors

@@ -11,14 +11,16 @@ import (
 	"ff-engine/internal/dbtest"
 )
 
-// article is a news item to store. Its chunks are embeddings in text form.
+// article is a news item to store. age is the time since it was stored, published
+// that since its publication, if known. Its chunks are embeddings in text form.
 type article struct {
-	title   string
-	source  string
-	age     string
-	simhash *int64
-	quality *float64
-	chunks  []string
+	title     string
+	source    string
+	age       string
+	published string
+	simhash   *int64
+	quality   *float64
+	chunks    []string
 }
 
 func storeArticle(t *testing.T, pool *db.Pool, a *article) uuid.UUID {
@@ -26,9 +28,9 @@ func storeArticle(t *testing.T, pool *db.Pool, a *article) uuid.UUID {
 	dbtest.Exec(t, pool, `
 		INSERT INTO source (name, url) VALUES ($1, 'https://example.com/' || $1) ON CONFLICT (name) DO NOTHING`, a.source)
 	id := dbtest.Rows[uuid.UUID](t, pool, `
-		INSERT INTO news_item (source_id, title, created_at, simhash, quality_score)
-		SELECT id, $2, now() - $3::interval, $4, $5 FROM source WHERE name = $1
-		RETURNING id`, a.source, a.title, a.age, a.simhash, a.quality)[0]
+		INSERT INTO news_item (source_id, title, created_at, simhash, quality_score, published_at)
+		SELECT id, $2, now() - $3::interval, $4, $5, now() - nullif($6, '')::interval FROM source WHERE name = $1
+		RETURNING id`, a.source, a.title, a.age, a.simhash, a.quality, a.published)[0]
 	for i, vec := range a.chunks {
 		dbtest.Exec(t, pool, `
 			INSERT INTO news_chunk (news_item_id, chunk_index, chunk_text, embedding)
@@ -120,6 +122,54 @@ func TestIntegration_NearDedupBySimhash(t *testing.T) {
 	checkRows(t, pool, `
 		SELECT title || ' of ' || extract(hour FROM now() - created_at) || ' hours ago: ' || quality_score
 		FROM news_item WHERE quality_score IS NOT NULL`, "report of 3 hours ago: -0.5")
+}
+
+// A feed has its newest article first, so that is stored first. After a change to
+// all articles of a feed, the oldest ones were rated first, hours before the news
+// of the day: only a rated article gets facts and a summary.
+func TestIntegration_NewestArticlesAreRatedFirst(t *testing.T) {
+	pool := dbtest.Migrated(t)
+	text := int64(-1)
+	for _, a := range []article{
+		{title: "today", source: "A", age: "26 hours", published: "26 hours", simhash: &text, quality: new(float64)},
+		{title: "today", source: "A", age: "3 minutes", published: "1 hour", simhash: &text}, // a repeated note
+		{title: "this morning", source: "A", age: "2 minutes", published: "5 hours"},
+		{title: "last week", source: "A", age: "1 minute", published: "7 days"},
+		{title: "no date", source: "A", age: "0 minutes"},
+	} {
+		storeArticle(t, pool, &a)
+	}
+	const rated = `SELECT title || ': ' || quality_score FROM news_item
+		WHERE created_at > now() - interval '1 day' AND quality_score IS NOT NULL`
+	if _, err := NewDedupChecker(pool).CheckBatch(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	checkRows(t, pool, rated, "today: -0.5") // checked before it can be rated
+	client, _ := newScriptedLLM(t, func(string) string { return "YES" })
+	if _, err := NewEnricher(pool, client, 1).EnrichBatch(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	checkRows(t, pool, rated+" AND quality_score > 0", "this morning: 0.1")
+}
+
+// A copy of a copy is hidden only if it also resembles the original. The article
+// stored first is checked first, whatever dates the feed gives.
+func TestIntegration_DedupChecksInTheOrderOfStoring(t *testing.T) {
+	pool := dbtest.Migrated(t)
+	first := int64(-1)
+	second := first ^ 0b111     // three bits from the first
+	third := second ^ 0b11_1000 // three from the second, six from the first
+	for _, a := range []article{
+		{title: "report", source: "A", age: "3 hours", published: "3 hours", simhash: &first},
+		{title: "report", source: "A", age: "2 hours", published: "1 hour", simhash: &second},
+		{title: "report", source: "A", age: "1 hour", published: "2 hours", simhash: &third},
+	} {
+		storeArticle(t, pool, &a)
+	}
+	if _, err := NewDedupChecker(pool).CheckBatch(t.Context(), 100); err != nil {
+		t.Fatal(err)
+	}
+	checkRows(t, pool, "SELECT extract(hour FROM now() - created_at)::text FROM news_item WHERE quality_score < 0", "2")
 }
 
 func TestIntegration_ChunkerReplacesChunksOfChangedArticle(t *testing.T) {

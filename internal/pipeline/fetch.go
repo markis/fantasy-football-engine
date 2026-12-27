@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -325,6 +326,20 @@ func (f *RSSFetcher) updateSourcePoll(ctx context.Context, sourceID uuid.UUID, e
 	}
 }
 
+// repeatedSlashesRe matches repeated slashes in a path, but not those of an address
+// inside it, as web archives have.
+var repeatedSlashesRe = regexp.MustCompile(`([^:/])/{2,}`)
+
+// singleSlashes returns a link without repeated slashes in its path. Rotowire's feed
+// has links such as https://www.rotowire.com//football/player/….
+func singleSlashes(rawURL string) string {
+	path := rawURL
+	if end := strings.IndexAny(rawURL, "?#"); end >= 0 {
+		path = rawURL[:end]
+	}
+	return repeatedSlashesRe.ReplaceAllString(path, "$1/") + rawURL[len(path):]
+}
+
 func canonicalizeURL(rawURL string) string {
 	if rawURL == "" {
 		return ""
@@ -341,11 +356,11 @@ func canonicalizeURL(rawURL string) string {
 	if scheme == "" {
 		scheme = "https"
 	}
-	netloc := strings.ToLower(parsed.Host)
+	canonical := singleSlashes(fmt.Sprintf("%s://%s%s", scheme, strings.ToLower(parsed.Host), path))
 	if parsed.RawQuery != "" {
-		return fmt.Sprintf("%s://%s%s?%s", scheme, netloc, path, parsed.RawQuery)
+		return canonical + "?" + parsed.RawQuery
 	}
-	return fmt.Sprintf("%s://%s%s", scheme, netloc, path)
+	return canonical
 }
 
 // urlHash hashes the canonical form of rawURL. It returns "" when there is no
@@ -442,8 +457,8 @@ func resolvePublished(item *gofeed.Item) *time.Time {
 // normalizeFeedItem converts a raw feed entry into a normalizedItem with all
 // derived fields (content, hashes, body status, simhash) computed.
 func normalizeFeedItem(item *gofeed.Item) normalizedItem {
-	link := item.Link
-	guid := link
+	link := singleSlashes(item.Link)
+	guid := item.Link // as the feed has it, or the stored articles would look new
 	if item.ID != "" {
 		guid = item.ID
 	}
