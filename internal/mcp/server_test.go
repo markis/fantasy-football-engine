@@ -471,15 +471,10 @@ func TestNumericIDsKeepTheirDigits(t *testing.T) {
 	}
 }
 
-func TestPositionArg(t *testing.T) {
-	for in, want := range map[string]string{"QB": "QB", "qb": "QB", "Wr\t": "WR"} {
-		if got := positionArg(map[string]any{paramPosition: in}); got == nil || *got != want {
-			t.Errorf("position %q: got %v, want %q", in, got, want)
-		}
-	}
-	for _, args := range []map[string]any{{}, {paramPosition: nil}, {paramPosition: ""}, {paramPosition: "  "}} {
-		if got := positionArg(args); got != nil {
-			t.Errorf("%v: got %q, want no filter", args, *got)
+func TestPositionCode(t *testing.T) {
+	for in, want := range map[string]string{"QB": "QB", "qb": "QB", "Wr\t": "WR", "": ""} {
+		if got := (positionArg{in}).positionCode(); *got != want {
+			t.Errorf("position %q: got %q, want %q", in, *got, want)
 		}
 	}
 }
