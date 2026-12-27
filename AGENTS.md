@@ -39,7 +39,7 @@ Migrations are embedded in **`internal/db/migrations/`** (via `go:embed`, run by
 - `internal/pipeline` — RSS fetch → enrich → embed → dedup (simhash) → cluster → facts → stories.
 - `internal/sync` — players/rankings/leaguemates/FantasyPros syncs.
 - `internal/fantasypros` — the FantasyPros API call shared by the news pipeline and the syncs.
-- `internal/mcp` — MCP tool server on `:3100` (compose maps host `3102`). `transport.go` handles HTTP and JSON-RPC, `args.go` reads tool arguments, and each `tools_*.go` registers the tools of one domain.
+- `internal/mcp` — MCP tool server on `:3100` (compose maps host `3102`). `transport.go` guards the HTTP requests, `protocol.go` connects the tools to the MCP Go SDK, `args.go` reads tool arguments, and each `tools_*.go` registers the tools of one domain.
 - `internal/llm`, `internal/embed` — AgentGateway + llama-server clients.
 - `internal/db` — pgx pool (max 20 conns, pgvector types registered, otel tracing).
 
