@@ -2,9 +2,11 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -42,15 +44,28 @@ func listTools(t *testing.T, session *sdk.ClientSession) map[string]*sdk.Tool {
 	return tools
 }
 
+// inputSchema returns the schema of a tool that a client got.
+func inputSchema(t *testing.T, tool *sdk.Tool) *jsonschema.Schema {
+	t.Helper()
+	raw, err := json.Marshal(tool.InputSchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := &jsonschema.Schema{}
+	if err := json.Unmarshal(raw, schema); err != nil {
+		t.Fatalf("schema of %s: %v", tool.Name, err)
+	}
+	return schema
+}
+
 // listedSchema returns the input schema of a tool as clients get it.
-func listedSchema(t *testing.T, s *Server, name string) map[string]any {
+func listedSchema(t *testing.T, s *Server, name string) *jsonschema.Schema {
 	t.Helper()
 	tool := listTools(t, connectClient(t, s))[name]
 	if tool == nil {
 		t.Fatalf("the tool %s is not listed", name)
 	}
-	schema, _ := tool.InputSchema.(map[string]any)
-	return schema
+	return inputSchema(t, tool)
 }
 
 // callTool calls a tool and returns the text of its result, and whether it is an error.
@@ -97,14 +112,15 @@ func TestRegisteringARefusedSchemaPanics(t *testing.T) {
 			t.Error("a tool whose schema is no object was registered")
 		}
 	}()
-	s.registerTool(Tool{Name: "bad", InputSchema: map[string]any{schemaType: schemaTypeString}})
+	addTool(s, &sdk.Tool{Name: "bad", InputSchema: &jsonschema.Schema{Type: "string"}},
+		func(context.Context, noArgs) (any, error) { return statusOK, nil })
 }
 
 // net/http does not see a panic of a tool, because the SDK runs tools in goroutines
 // of its own: there it would end the daemon.
 func TestToolPanicIsAnError(t *testing.T) {
 	s := newTestServer(t)
-	addTool(s, &sdk.Tool{Name: "panics"}, func(context.Context, struct{}) (any, error) { panic("boom") })
+	addTool(s, &sdk.Tool{Name: "panics"}, func(context.Context, noArgs) (any, error) { panic("boom") })
 	session := connectClient(t, s)
 
 	if text, isError := callTool(t, session, "panics", nil); !isError || text != "Error: internal error" {
@@ -115,12 +131,20 @@ func TestToolPanicIsAnError(t *testing.T) {
 	}
 }
 
+type panickyArg struct{}
+
+func (*panickyArg) UnmarshalJSON([]byte) error { panic("boom") }
+
 // The arguments are read in the same goroutine as the tool runs in.
 func TestPanicBeforeToolIsAnError(t *testing.T) {
-	tool := Tool{Name: "unreached", InputSchema: map[string]any{schemaType: schemaTypeObject}}
-	result, err := guarded(tool.Name, tool.call)(t.Context(), &sdk.CallToolRequest{}) // without params, reading the arguments panics
-	if err != nil || result == nil || !result.IsError {
-		t.Errorf("got %+v (err %v), want an error result", result, err)
+	type args struct {
+		Value panickyArg `json:"value"`
+	}
+	s := New(":0", nil, &Config{})
+	addTool(s, &sdk.Tool{Name: "unreached"}, func(context.Context, args) (any, error) { return statusOK, nil })
+	text, isError := callTool(t, connectClient(t, s), "unreached", map[string]any{"value": map[string]any{}})
+	if !isError || text != "Error: internal error" {
+		t.Errorf("got %q (isError=%v), want the error %q", text, isError, "Error: internal error")
 	}
 }
 

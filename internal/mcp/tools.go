@@ -1,24 +1,6 @@
 package mcp
 
 const (
-	// readOnlyHint is the MCP annotation that tells whether a tool changes nothing.
-	readOnlyHint = "readOnlyHint"
-
-	schemaTypeObject  = "object"
-	schemaProperties  = "properties"
-	schemaType        = "type"
-	schemaTypeString  = "string"
-	schemaTypeInteger = "integer"
-	schemaTypeNumber  = "number"
-	schemaTypeBoolean = "boolean"
-	schemaTypeArray   = "array"
-	schemaDescription = "description"
-	schemaDefault     = "default"
-	schemaEnum        = "enum"
-	schemaRequired    = "required"
-	schemaItems       = "items"
-	schemaMaxItems    = "maxItems"
-	schemaMinItems    = "minItems"
 	serverName        = "fantasy-football-engine"
 	contentTypeJSON   = "application/json"
 	statusOK          = "ok"
@@ -26,14 +8,9 @@ const (
 	toolService       = "service"
 	toolsKey          = "tools"
 	jsonrpcVersion    = "2.0"
-	paramPosition     = "position"
 	paramSuperflex    = "superflex"
-	paramLeagueID     = "league_id"
 	paramUserID       = "user_id"
 	paramUserIDs      = "user_ids"
-	paramWeek         = "week"
-	paramQuery        = "query"
-	paramPlayerID     = "player_id"
 	paramPlayerIDs    = "player_ids"
 	paramLimit        = "limit"
 	paramOffset       = "offset"
@@ -43,22 +20,15 @@ const (
 
 	paramIncludePlayers  = "include_players"
 	paramIncludeAllStats = "include_all_stats"
-	paramFull            = "full"
 
 	// Sleeper GraphQL tool arguments.
 	paramSport      = "sport"
-	paramSeason     = "season"
 	paramSeasonType = "season_type"
-	paramRosterID   = "roster_id"
-	paramStatus     = "status"
 	paramType       = "type"
 	paramOrderBy    = "order_by"
-	paramPositions  = "positions"
 	paramCategory   = "category"
-	paramGameID     = "game_id"
 	paramAdds       = "adds"
 	paramDrops      = "drops"
-	paramConfirm    = "confirm"
 
 	// Sleeper GraphQL defaults.
 	sportNFL          = "nfl"
@@ -80,14 +50,9 @@ const (
 	// has more teams than this.
 	maxLeagueUsers = 32
 
-	descCurrentSeason = "Defaults to the current season"
-
 	// descUnclearName goes with a tool that has an argument for a player.
 	descUnclearName = "A name that fits several active players returns them as candidates, the most valuable first."
 
-	descPageEnvelope    = "Return {items,total,offset,next_offset} instead of a bare list"
-	descLeagueSuperflex = "Whether the league can start two quarterbacks. Omit it to use the league's own format; " +
-		"without a league it is false. Ignored for a league with a configured FantasyCalc market, which decides the format"
 	// descValueSource goes with every tool that prices the players of a league.
 	descValueSource = "source, format (1QB or superflex) and as_of name the trade values used. "
 )

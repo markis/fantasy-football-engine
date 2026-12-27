@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // stateChangingTools are the tools that change something. They must declare
@@ -72,14 +74,9 @@ func TestTokenToolsNeedAToken(t *testing.T) {
 func TestReadOnly_RefusesCallsToHiddenTools(t *testing.T) {
 	s := New(":0", nil, &Config{HasSleeperToken: true, ReadOnly: true})
 	called := false
-	s.registerTool(Tool{
-		Name:        "effect",
-		InputSchema: map[string]any{schemaType: schemaTypeObject},
-		Annotations: map[string]any{readOnlyHint: false},
-		Handler: func(context.Context, map[string]any) (any, error) {
-			called = true
-			return statusOK, nil
-		},
+	addTool(s, &sdk.Tool{Name: "effect", Annotations: &sdk.ToolAnnotations{}}, func(context.Context, noArgs) (any, error) {
+		called = true
+		return statusOK, nil
 	})
 
 	for _, name := range []string{"effect", "sleeper_create_transaction"} {
@@ -113,16 +110,16 @@ func TestRegisteredToolsDeclareReadOnlyHint(t *testing.T) {
 		name, _ := tool["name"].(string)
 		ann, _ := tool["annotations"].(map[string]any)
 		want := !slices.Contains(stateChangingTools, name)
-		if got, has := ann[readOnlyHint].(bool); !has || got != want {
-			t.Errorf("%s: annotations.%s = %v (present=%v), want %v; a tool that changes something needs false and an entry in stateChangingTools",
-				name, readOnlyHint, ann[readOnlyHint], has, want)
+		if got, has := ann["readOnlyHint"].(bool); !has || got != want {
+			t.Errorf("%s: readOnlyHint = %v (present=%v), want %v; a tool that changes something needs false and an entry in stateChangingTools",
+				name, got, has, want)
 		}
 	}
 }
 
 func TestReadOnly_HidesToolsThatDoNotSayWhatTheyAre(t *testing.T) {
 	s := New(":0", nil, &Config{ReadOnly: true})
-	s.registerTool(Tool{Name: "silent", InputSchema: map[string]any{schemaType: schemaTypeObject}})
+	addTool(s, &sdk.Tool{Name: "silent"}, func(context.Context, noArgs) (any, error) { return statusOK, nil })
 
 	if slices.Contains(listedToolNames(t, s), "silent") {
 		t.Error("a tool without a readOnlyHint is listed")

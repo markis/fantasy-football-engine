@@ -76,15 +76,6 @@ type Server struct {
 	cancelRequests context.CancelFunc
 }
 
-// Tool is an MCP tool definition.
-type Tool struct {
-	Name        string
-	Description string
-	InputSchema map[string]any
-	Annotations map[string]any
-	Handler     func(ctx context.Context, args map[string]any) (any, error)
-}
-
 // New creates an MCP server with the tools that cfg allows, which stay the same from
 // then on. It panics if the SDK refuses one of them, such as for its schema.
 func New(addr string, queryService *query.Service, cfg *Config) *Server {
@@ -113,17 +104,6 @@ func (s *Server) registerTools() {
 	s.registerLeagueTools()
 	s.registerLeaguemateTools()
 	s.registerSleeperGraphQLTools()
-}
-
-// registerTool adds a tool that reads its arguments from a map, unless the config leaves
-// it out. New tools use addTool.
-func (s *Server) registerTool(tool Tool) {
-	s.add(&sdk.Tool{
-		Name:        tool.Name,
-		Description: tool.Description,
-		InputSchema: tool.InputSchema,
-		Annotations: tool.sdkAnnotations(),
-	}, tool.call)
 }
 
 func (s *Server) newHTTPServer() *http.Server {

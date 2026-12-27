@@ -35,6 +35,8 @@ func addTool[In any](s *Server, tool *sdk.Tool, run func(context.Context, In) (a
 	s.add(tool, func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
 		args, err := decodeArgs(req.Params.Arguments)
 		if err != nil {
+			// They are not even an object. That is a protocol error, which clients need not
+			// show the model. Any other mistake is a result, so that it can correct the call.
 			return nil, invalidParams("invalid params")
 		}
 		if refusal := checkArgs(args, resolved); refusal != "" {
