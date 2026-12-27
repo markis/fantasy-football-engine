@@ -65,7 +65,7 @@ not a release. A local build is `dev`.
 
 ### News & stories
 
-- `search_news` — semantic search over news items
+- `search_news` — semantic search over the news since the last Sunday, or of the last 30 days outside the season; `days` sets another period
 - `get_stories` — top story clusters by time window
 - `search_facts` — semantic search over extracted facts, ranked by similarity blended with recency; `days` and `min_similarity` filter, and each fact reports `age_days`
 - `get_recent_news` — latest N news items

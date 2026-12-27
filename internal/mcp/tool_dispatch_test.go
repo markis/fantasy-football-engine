@@ -277,7 +277,7 @@ func TestDatabaseToolsPassTheirArguments(t *testing.T) {
 		tool, args string
 		want       []string
 	}{
-		{"search_news", `{"query":"hamstring","limit":37,"days":53}`, []string{"hamstring", "37", "53"}},
+		{"search_news", `{"query":"hamstring","limit":37,"days":53}`, []string{"hamstring", "37", daysAgo(53)}},
 		{"search_facts", `{"query":"hamstring","limit":37}`, []string{"hamstring", "37"}},
 		{"get_stories", `{"hours":53,"limit":37}`, []string{"53", "37"}},
 		{"get_recent_news", `{"limit":37}`, []string{"37"}},

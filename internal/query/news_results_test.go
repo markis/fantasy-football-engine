@@ -39,7 +39,7 @@ func TestSearchNewsResults(t *testing.T) {
 			{newsTestID2, "NULL", "NULL", "NULL", "NULL", "0.5", ""},
 		},
 	}})
-	got, err := db.svc.SearchNews(t.Context(), "allen", 5, nil, false)
+	got, err := db.svc.SearchNews(t.Context(), "allen", 5, 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,18 +58,14 @@ func TestSearchNewsFilters(t *testing.T) {
 	for _, tt := range []struct {
 		name           string
 		limit          int
-		days           *int
 		relevantOnly   bool
 		want, unwanted []string
 	}{
-		{"no filter, default limit", 0, nil, false, []string{"'[0.1,0.2]'", "LIMIT '10'"}, []string{"make_interval", "is_relevant"}},
-		{"days", 3, new(7), false, []string{"make_interval(days => '7' )", "LIMIT '3'"}, []string{"is_relevant"}},
-		{"days never reach into the future", 3, new(-7), false, []string{"make_interval(days => '0' )"}, nil},
-		{"relevant only", 3, nil, true, []string{"is_relevant = true", "LIMIT '3'"}, []string{"make_interval"}},
-		{"both", 3, new(2), true, []string{"make_interval(days => '2' )", "is_relevant = true", "LIMIT '3'"}, nil},
+		{"default limit", 0, false, []string{"'[0.1,0.2]'", "LIMIT '10'"}, []string{"is_relevant"}},
+		{"relevant only", 3, true, []string{"is_relevant = true", "LIMIT '3'"}, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := db.svc.SearchNews(t.Context(), "q", tt.limit, tt.days, tt.relevantOnly); err != nil {
+			if _, err := db.svc.SearchNews(t.Context(), "q", tt.limit, 7, tt.relevantOnly); err != nil {
 				t.Fatal(err)
 			}
 			db.assertLastStatement(t, tt.want, tt.unwanted)
@@ -107,7 +103,7 @@ func TestSearchFactsResults(t *testing.T) {
 func TestSemanticSearchReportsEmbeddingFailure(t *testing.T) {
 	db := newStagedDB(t, "")
 	db.svc.embed = embed.New(newStubServer(t, "not JSON"), "test")
-	if got, err := db.svc.SearchNews(t.Context(), "q", 5, nil, false); err == nil || !strings.Contains(err.Error(), "embed query") {
+	if got, err := db.svc.SearchNews(t.Context(), "q", 5, 0, false); err == nil || !strings.Contains(err.Error(), "embed query") {
 		t.Errorf("SearchNews: got %v with error %v, want an embedding error", got, err)
 	}
 	if got, err := db.svc.SearchFacts(t.Context(), "q", 5, nil, nil); err == nil || !strings.Contains(err.Error(), "embed query") {

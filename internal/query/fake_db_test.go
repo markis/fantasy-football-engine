@@ -143,7 +143,7 @@ func newFakeService(t *testing.T, reply func(sql string) fakeResult) *Service {
 // most of them up to limit.
 func listQueries(ctx context.Context, svc *Service, limit int) map[string]func() (any, error) {
 	return map[string]func() (any, error){
-		"SearchNews":           func() (any, error) { return svc.SearchNews(ctx, "q", limit, nil, false) },
+		"SearchNews":           func() (any, error) { return svc.SearchNews(ctx, "q", limit, 0, false) },
 		"GetStories":           func() (any, error) { return svc.GetStories(ctx, 24, limit) },
 		"SearchFacts":          func() (any, error) { return svc.SearchFacts(ctx, "q", limit, nil, nil) },
 		"GetRecentNews":        func() (any, error) { return svc.GetRecentNews(ctx, limit, false) },
@@ -352,7 +352,7 @@ func TestSemanticSearchSkipsZeroEmbeddings(t *testing.T) {
 		t.Errorf("got %v (%v), want only the fact with an embedding", facts, err)
 	}
 
-	_, _ = svc.SearchNews(t.Context(), "q", 5, nil, false)
+	_, _ = svc.SearchNews(t.Context(), "q", 5, 0, false)
 	filter, limit := strings.Index(statement, "WHERE similarity <> 'NaN'"), strings.LastIndex(statement, "LIMIT")
 	if filter < 0 || limit < filter {
 		t.Errorf("zero embeddings must be left out before LIMIT:\n%s", statement)
@@ -360,7 +360,7 @@ func TestSemanticSearchSkipsZeroEmbeddings(t *testing.T) {
 
 	// Without an embedding of the question there is no answer: not even "nothing found".
 	svc.embed = embed.New(newStubServer(t, `{"data":[{"embedding":[0,0]}]}`), "test")
-	if got, err := svc.SearchNews(t.Context(), "q", 5, nil, false); !errors.Is(err, errEmptyEmbedding) {
+	if got, err := svc.SearchNews(t.Context(), "q", 5, 0, false); !errors.Is(err, errEmptyEmbedding) {
 		t.Errorf("SearchNews: got %v with error %v, want errEmptyEmbedding", got, err)
 	}
 	if got, err := svc.SearchFacts(t.Context(), "q", 5, nil, nil); !errors.Is(err, errEmptyEmbedding) {
