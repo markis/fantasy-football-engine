@@ -149,51 +149,40 @@ func (f *FPNewsFetcher) upsertNews(ctx context.Context, sourceID uuid.UUID, id s
 	cHash := contentHash(content)
 	sh := SimhashCompute(content)
 
-	// Check existing
-	var existingID *uuid.UUID
-	if err := f.pool.QueryRow(ctx,
-		"SELECT id FROM news_item WHERE source_id = $1 AND external_id = $2",
-		sourceID, id).Scan(&existingID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("query existing news item: %w", err)
-	}
-
-	// is_relevant/is_news/quality_score are deliberately left unset here (as
-	// the RSS path in fetch.go also does): leaving quality_score NULL keeps
-	// FantasyPros items in the same Enricher/DedupChecker work queue as
-	// every other source, so they get real relevance classification and
-	// entity/topic extraction instead of a blanket, always-relevant default.
-	if existingID != nil {
-		// FantasyPros adds to a note after publishing it. When the text changed,
-		// an item that gave no facts or no story from the old text is queued again.
-		_, err := f.pool.Exec(ctx, `
-			UPDATE news_item SET title = $1, summary_short = $2, content_text = $3,
-				content_hash = $4, simhash = $5, published_at = COALESCE($6, published_at, now()),
-				published_at_inferred = CASE WHEN $6 IS NULL THEN published_at_inferred ELSE false END,
-				body_fetch_status = 'fetched', fetched_at = now(),
-				facts_extracted_at = CASE
-					WHEN content_hash IS NOT DISTINCT FROM $4 THEN facts_extracted_at END,
-				news_story_generated_at = CASE
-					WHEN news_story IS NOT NULL OR content_hash IS NOT DISTINCT FROM $4 THEN news_story_generated_at END,
-				news_story_model = CASE
-					WHEN news_story IS NOT NULL OR content_hash IS NOT DISTINCT FROM $4 THEN news_story_model END
-			WHERE id = $7
-		`, title, desc, content, cHash, sh, published, *existingID)
-		if err != nil {
-			return fmt.Errorf("update news item: %w", err)
+	// is_news and quality_score are deliberately left unset here (as the RSS path
+	// in fetch.go also does): leaving quality_score NULL keeps FantasyPros items
+	// in the same Enricher/DedupChecker work queue as every other source, so they
+	// get real relevance classification and entity/topic extraction instead of a
+	// blanket, always-relevant default.
+	insert := func(w itemWriter, relevant bool) error {
+		if _, err := w.Exec(ctx, `
+			INSERT INTO news_item
+				(source_id, source_type, external_id, title, summary_short, content_text,
+				 content_hash, simhash, published_at, published_at_inferred, fetched_at, body_fetch_status, is_relevant)
+			VALUES ($1, 'api', $2, $3, $4, $5, $6, $7, COALESCE($8, now()), $8 IS NULL, now(), 'fetched', $9)
+		`, sourceID, id, title, desc, content, cHash, sh, published, relevant); err != nil {
+			return fmt.Errorf("insert news item: %w", err)
 		}
 		return nil
 	}
 
-	_, err := f.pool.Exec(ctx, `
-		INSERT INTO news_item
-			(source_id, source_type, external_id, title, summary_short, content_text,
-			 content_hash, simhash, published_at, published_at_inferred, fetched_at, body_fetch_status)
-		VALUES ($1, 'api', $2, $3, $4, $5, $6, $7, COALESCE($8, now()), $8 IS NULL, now(), 'fetched')
-	`, sourceID, id, title, desc, content, cHash, sh, published)
-	if err != nil {
-		return fmt.Errorf("insert news item: %w", err)
+	// FantasyPros adds to a note after publishing it.
+	var stored storedItem
+	err := f.pool.QueryRow(ctx, `
+		SELECT id, COALESCE(is_relevant, false),
+		       title IS DISTINCT FROM $3 OR content_hash IS DISTINCT FROM $4
+		       OR published_at IS DISTINCT FROM COALESCE($5::timestamptz, published_at)
+		FROM news_item WHERE source_id = $1 AND external_id = $2
+	`, sourceID, id, title, cHash, published).Scan(&stored.id, &stored.relevant, &stored.outdated)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return insert(f.pool, false)
+	case err != nil:
+		return fmt.Errorf("query existing news item: %w", err)
+	case !stored.outdated:
+		return nil
 	}
-	return nil
+	return replaceItem(ctx, f.pool, stored.id, func(w itemWriter) error { return insert(w, stored.relevant) })
 }
 
 func getStr(m map[string]any, key string) string {

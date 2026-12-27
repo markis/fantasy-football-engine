@@ -21,10 +21,9 @@ const (
 	feedRawMatch       = "INSERT INTO raw_document"
 	feedByGUIDMatch    = "AND external_id ="
 	feedByURLMatch     = "AND canonical_url_hash ="
-	feedLengthMatch    = "SELECT COALESCE(length(content_text), 0)"
 	feedInsertMatch    = "INSERT INTO news_item"
-	feedReplaceMatch   = "content_html = "
-	feedRefreshMatch   = "content_hash = CASE"
+	feedHideMatch      = "SET external_id = external_id ||"
+	feedRefreshMatch   = "raw_document_id = "
 	feedEvergreenMatch = "SET is_news = false"
 	feedPollMatch      = "UPDATE source SET etag ="
 )
@@ -43,8 +42,10 @@ func feedSource(etag, lastModified any) scriptedAnswer {
 	}
 }
 
-func feedTextLength(n int) scriptedAnswer {
-	return scriptedAnswer{oids: []uint32{pgtype.Int4OID}, rows: [][]any{{n}}}
+// feedStored answers a lookup with item n, which is relevant. outdated says
+// whether the feed has a newer version of it.
+func feedStored(n int, outdated bool) scriptedAnswer {
+	return scriptedAnswer{oids: []uint32{pgtype.UUIDOID, pgtype.BoolOID, pgtype.BoolOID}, rows: [][]any{{scriptedID(n), true, outdated}}}
 }
 
 func feedEntry(guid, path, title string, age time.Duration) string {
@@ -68,8 +69,8 @@ func TestFeedFetch_StoresEntries(t *testing.T) {
 	const month = 30 * 24 * time.Hour
 	document := feedDocument(
 		feedEntry("guid-new", "/new/", "Brand new", time.Hour),
-		feedEntry("guid-longer", "/longer", "Feed has more text", time.Hour),
-		feedEntry("guid-changed", "/moved", "Found by URL", time.Hour),
+		feedEntry("guid-changed", "/changed", "New version", time.Hour),
+		feedEntry("guid-renamed", "/moved", "Found by URL", time.Hour),
 		feedEntry("guid-tracker", "/tracker/1", "Known tracker", time.Hour),
 		feedEntry("guid-tracker-new", "/tracker/2", "New tracker", time.Hour),
 		feedEntry("guid-old", "/old", "Old news", 2*month),
@@ -87,18 +88,13 @@ func TestFeedFetch_StoresEntries(t *testing.T) {
 		t,
 		onSQL(feedSourceMatch, feedSource(`"v1"`, "")),
 		onSQL(feedRawMatch, scriptedIDs(80)),
-		onSQL(feedByGUIDMatch+" 'guid-longer'", scriptedIDs(1)),
-		onSQL(feedByGUIDMatch+" 'guid-tracker'", scriptedIDs(3)),
+		onSQL(feedByGUIDMatch+" 'guid-changed'", feedStored(1, true)),
+		onSQL(feedByGUIDMatch+" 'guid-tracker'", feedStored(3, true)),
 		onSQL(feedByGUIDMatch, scriptedOK),
-		onSQL(feedByURLMatch+" '"+urlHash("https://news.example/moved")+"'", scriptedIDs(2)),
+		onSQL(feedByURLMatch+" '"+urlHash("https://news.example/moved")+"'", feedStored(2, false)),
 		onSQL(feedByURLMatch, scriptedOK),
-		scriptedRule{feedLengthMatch, func(sql string) scriptedAnswer {
-			if strings.Contains(sql, scriptedID(1).String()) {
-				return feedTextLength(5)
-			}
-			return feedTextLength(5000)
-		}},
 		onSQL(feedInsertMatch, scriptedOK),
+		onSQL(feedHideMatch, scriptedOK),
 		onSQL("UPDATE news_item SET", scriptedOK),
 		onSQL(feedPollMatch, scriptedOK),
 	)
@@ -108,7 +104,7 @@ func TestFeedFetch_StoresEntries(t *testing.T) {
 	}
 	want := FetchResult{
 		SourceID: scriptedID(90).String(), URL: url,
-		ItemsFetched: 7, ItemsNew: 2, ItemsUpdated: 3, ItemsSkippedOld: 1, HTTPStatus: 200, Status: "ok",
+		ItemsFetched: 7, ItemsNew: 2, ItemsUpdated: 1, ItemsSkippedOld: 1, HTTPStatus: 200, Status: "ok",
 	}
 	if *got != want {
 		t.Errorf("result = %+v, want %+v", *got, want)
@@ -121,10 +117,12 @@ func TestFeedFetch_StoresEntries(t *testing.T) {
 		"'pending' , 't' , 'f' )")
 	script.wantCount(t, 1, feedInsertMatch, "'guid-tracker-new'", "'pending' , 'f' , 'f' )")
 
-	// Only longer text replaces the stored text.
-	script.wantCount(t, 1, "UPDATE news_item SET", feedReplaceMatch)
-	script.wantCount(t, 1, "UPDATE news_item SET", feedReplaceMatch, "'Feed has more text'", scriptedID(1).String())
-	script.wantCount(t, 1, feedRefreshMatch, "'Found by URL'", scriptedID(2).String())
+	// A new version is a new item, which is as relevant as the version before.
+	script.wantCount(t, 1, feedHideMatch)
+	script.wantCount(t, 1, feedHideMatch, scriptedID(1).String())
+	script.wantCount(t, 1, feedInsertMatch, "'guid-changed'", "'New version'", "'pending' , 't' , 't' )")
+	script.wantCount(t, 3, feedInsertMatch)
+	script.wantCount(t, 1, "UPDATE news_item SET", feedRefreshMatch, "'guid-renamed'", scriptedID(2).String())
 
 	// A known evergreen article is hidden again on every fetch, and no other one.
 	script.wantCount(t, 1, feedEvergreenMatch)
@@ -147,7 +145,8 @@ func TestFeedFetch_SkipsOldAtomEntryWithoutPublishedDate(t *testing.T) {
 		t,
 		onSQL(feedSourceMatch, feedSource(nil, nil)),
 		onSQL(feedRawMatch, scriptedIDs(80)),
-		onSQL("SELECT id FROM news_item", scriptedOK),
+		onSQL(feedByGUIDMatch, scriptedOK),
+		onSQL(feedByURLMatch, scriptedOK),
 		onSQL(feedInsertMatch, scriptedOK),
 		onSQL(feedPollMatch, scriptedOK),
 	)
@@ -165,7 +164,8 @@ func TestFeedFetch_SkipsOldAtomEntryWithoutPublishedDate(t *testing.T) {
 func TestFeedEntries_FailedOneDoesNotStopTheOthers(t *testing.T) {
 	pool, script := newScriptedDB(
 		t,
-		onSQL("SELECT id FROM news_item", scriptedOK),
+		onSQL(feedByGUIDMatch, scriptedOK),
+		onSQL(feedByURLMatch, scriptedOK),
 		scriptedRule{feedInsertMatch, func(sql string) scriptedAnswer {
 			return scriptedAnswer{fails: strings.Contains(sql, "'guid-broken'")}
 		}},
@@ -267,14 +267,16 @@ func TestFeedFetch_UnknownSource(t *testing.T) {
 }
 
 func TestFeedUpdate_ReportsDatabaseErrors(t *testing.T) {
-	for name, rules := range map[string][]scriptedRule{
-		"length":  {onSQL(feedLengthMatch, scriptedFailed)},
-		"replace": {onSQL(feedLengthMatch, feedTextLength(0)), onSQL(feedReplaceMatch, scriptedFailed)},
-		"refresh": {onSQL(feedLengthMatch, feedTextLength(5000)), onSQL(feedRefreshMatch, scriptedFailed)},
+	for name, tc := range map[string]struct {
+		outdated bool
+		failing  string
+	}{
+		"hide": {true, feedHideMatch}, "insert": {true, feedInsertMatch}, "commit": {true, "commit"}, "refresh": {false, feedRefreshMatch},
 	} {
 		t.Run(name, func(t *testing.T) {
-			pool, script := newScriptedDB(t, append(rules, onSQL(feedByGUIDMatch, scriptedIDs(1)))...)
-			item := feedItem("https://news.example/tracker/1", "Title", "Some text", "", nil)
+			pool, script := newScriptedDB(t, onSQL(feedByGUIDMatch, feedStored(1, tc.outdated)), onSQL(tc.failing, scriptedFailed),
+				onSQL(feedHideMatch, scriptedOK), onSQL(feedInsertMatch, scriptedOK))
+			item := feedItem("https://news.example/changed", "Title", "Some text", "", nil)
 			isNew, isUpdated, err := newFeedTestFetcher(pool).upsertNewsItem(t.Context(), scriptedID(90), "rss", item, scriptedID(80))
 			if err == nil || isNew || isUpdated {
 				t.Errorf("got new %v, updated %v, error %v, want only an error", isNew, isUpdated, err)

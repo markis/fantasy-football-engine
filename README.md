@@ -66,7 +66,7 @@ not a release. A local build is `dev`.
 ### News & stories
 
 - `search_news` — semantic search over the news since the last Sunday, or of the last 30 days outside the season; `days` sets another period
-- `get_stories` — top story clusters by time window
+- `get_stories` — most important stories of the last hours; a story holds similar articles of at most seven days
 - `search_facts` — semantic search over extracted facts, ranked by similarity blended with recency; `days` and `min_similarity` filter, and each fact reports `age_days`
 - `get_recent_news` — latest N news items
 - `get_player_news` — recent news for up to 20 players in one call, three items each with an excerpt and the generated story by default (`limit` / `include_story=false` shrink it)

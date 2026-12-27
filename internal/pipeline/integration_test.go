@@ -198,35 +198,3 @@ func TestIntegration_ReleaseStuckItems(t *testing.T) {
 		t.Errorf("statuses = %q, want %q", got, want)
 	}
 }
-
-// A feed entry whose text did not grow keeps the stored body and date, but a new
-// title has to lead to new chunks and another download of the page.
-func TestIntegration_FeedUpdateWithNewTitle(t *testing.T) {
-	pool := dbtest.Migrated(t)
-	id := storeArticle(t, pool, &article{title: "Old title", source: "A", age: "1 hour"})
-	rawDoc := dbtest.Rows[uuid.UUID](t, pool, `
-		INSERT INTO raw_document (source_id, url, fetch_status) SELECT source_id, 'u', 200 FROM news_item RETURNING id`)[0]
-	dbtest.Exec(t, pool, `
-		UPDATE news_item SET content_text = 'the long body', content_hash = 'old', summary_short = 'short',
-			published_at = '2026-09-13Z', body_fetch_status = 'fetched', body_fetch_attempts = 1`)
-
-	update := func(title string) string {
-		t.Helper()
-		entry := normalizedItem{
-			guid: "a", link: "https://example.com/a", cURL: "https://example.com/a", title: title,
-			contentHTML: "short", contentText: "short", summaryShort: "short", cHash: "new", simhash: 1, bodyStatus: "pending",
-		}
-		if _, err := (&RSSFetcher{pool: pool}).updateExistingItem(t.Context(), id, rawDoc, &entry); err != nil {
-			t.Fatal(err)
-		}
-		return dbtest.Rows[string](t, pool, `
-			SELECT concat_ws(' | ', content_text, content_hash, body_fetch_status, published_at AT TIME ZONE 'UTC') FROM news_item`)[0]
-	}
-	if got, want := update("Old title"), "the long body | old | fetched | 2026-09-13 00:00:00"; got != want {
-		t.Errorf("after an unchanged entry: %s, want %s", got, want)
-	}
-	newHash := dbtest.Rows[string](t, pool, "SELECT md5('New titlethe long body')")[0]
-	if got, want := update("New title"), "the long body | "+newHash+" | pending | 2026-09-13 00:00:00"; got != want {
-		t.Errorf("after a new title: %s, want %s", got, want)
-	}
-}

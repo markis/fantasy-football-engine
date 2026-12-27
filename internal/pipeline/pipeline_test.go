@@ -643,34 +643,6 @@ func TestValidateStory(t *testing.T) {
 	}
 }
 
-// --- cluster helpers ---
-
-func TestClusterKeyHash(t *testing.T) {
-	if len(clusterKeyHash("Some Title", "id")) != 16 {
-		t.Fatal("hash must be 16 hex chars")
-	}
-	once, twice := clusterKeyHash("", "item-1"), clusterKeyHash("", "item-1")
-	if once != twice {
-		t.Fatal("hash must be deterministic")
-	}
-	if clusterKeyHash("", "item-1") == clusterKeyHash("", "item-2") {
-		t.Fatal("distinct ids must hash differently")
-	}
-	// Empty title falls back to item id; non-empty title ignores it.
-	if clusterKeyHash("T", "a") != clusterKeyHash("T", "b") {
-		t.Fatal("same title must hash identically")
-	}
-}
-
-func TestRoundTo(t *testing.T) {
-	if got := roundTo(3.14159, 2); got != 3.14 {
-		t.Fatalf("roundTo: %v", got)
-	}
-	if got := roundTo(2.5, 0); got != 3 {
-		t.Fatalf("roundTo 0 places: %v", got)
-	}
-}
-
 // --- fp_news getStr ---
 
 func TestPipelineGetStr(t *testing.T) {
@@ -693,18 +665,6 @@ func TestPipelineGetStr(t *testing.T) {
 func TestURLHashEmpty(t *testing.T) {
 	if got := urlHash(""); got != "" {
 		t.Fatalf("urlHash(\"\") = %q, want empty string", got)
-	}
-}
-
-func TestIsLongerContent_MultiByteUTF8(t *testing.T) {
-	// 10 em-dashes are 30 UTF-8 bytes but only 10 runes; must NOT beat an
-	// existing 15-rune body (Postgres length() counts runes, not bytes).
-	tenRunes := strings.Repeat("—", 10)
-	if isLongerContent(15, tenRunes) {
-		t.Fatalf("10 runes (%d bytes) must not be treated as longer than 15 runes", len(tenRunes))
-	}
-	if !isLongerContent(9, tenRunes) {
-		t.Fatal("10 runes must be treated as longer than 9 runes")
 	}
 }
 

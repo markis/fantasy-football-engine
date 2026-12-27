@@ -232,3 +232,69 @@ func TestIntegration_HammingDistance(t *testing.T) {
 		}
 	}
 }
+
+// A feed that updated an article once changed only its headline, link and date.
+// Text, rating and summary of the first version stayed.
+func TestIntegration_UpgradeRedoesOutdatedArticles(t *testing.T) {
+	pool := dbtest.Empty(t)
+	pool.RunFirstMigrations(t, slices.Index(db.MigrationVersions(t), "016_outdated_articles"))
+	for _, row := range []struct {
+		id, published, processed string
+		shown                    bool
+	}{
+		{"updated yesterday", "1 day", "100 days", true},
+		{"updated last month", "30 days", "100 days", true},
+		{"up to date", "25 hours", "24.9 hours", true},
+		{"tracker", "1 day", "100 days", false},
+	} {
+		dbtest.Exec(t, pool, `
+			INSERT INTO news_item (source_id, external_id, url, title, summary_short, content_text, content_hash, chunked_content_hash,
+				published_at, created_at, body_fetch_status, body_fetched_at, is_news, is_relevant, quality_score,
+				facts_extracted_at, news_story, news_story_generated_at)
+			SELECT id, $1, 'https://example.com', $1, '<p>New text.</p>', 'Old text.', 'h', 'h', now() - $2::interval, now() - $3::interval,
+				'fetched', now() - $3::interval, $4, $4, 0.7, now(), 'Old summary.', now() - $3::interval
+			FROM source LIMIT 1`, row.id, row.published, row.processed, row.shown)
+	}
+	dbtest.Exec(t, pool, "INSERT INTO news_chunk (news_item_id, chunk_index, chunk_text) SELECT id, 0, 'Old text.' FROM news_item")
+	dbtest.Exec(t, pool, "INSERT INTO fact (news_item_id, fact_text, occurred_at) SELECT id, title, created_at FROM news_item")
+
+	if err := pool.RunMigrations(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got := dbtest.Rows[string](t, pool, `
+		SELECT concat_ws(' | ', external_id, trim(content_text), body_fetch_status, COALESCE(news_story, news_story_model, 'summary to do'),
+			CASE WHEN facts_extracted_at IS NULL THEN 'facts to do' ELSE 'facts done' END, COALESCE('rated ' || quality_score, 'not rated'),
+			(SELECT count(*) FROM news_chunk WHERE news_item_id = ni.id) || ' chunks', extract(day FROM now() - created_at) || ' days')
+		FROM news_item ni WHERE is_relevant ORDER BY published_at`)
+	want := []string{
+		"updated last month | New text. | skipped | skipped:outdated | facts done | rated 0.7 | 0 chunks | 30 days",
+		"up to date | Old text. | fetched | Old summary. | facts done | rated 0.7 | 1 chunks | 1 days",
+		"updated yesterday | New text. | pending | summary to do | facts to do | not rated | 0 chunks | 1 days",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("shown articles\n got %q\nwant %q", got, want)
+	}
+	hidden := dbtest.Rows[string](t, pool, `
+		SELECT concat_ws(' | ', fact_text, news_story, chunk_text) FROM news_item ni
+		JOIN fact ON fact.news_item_id = ni.id LEFT JOIN news_chunk nc ON nc.news_item_id = ni.id
+		WHERE NOT is_news ORDER BY fact_text`)
+	if want := []string{"tracker | Old summary. | Old text.", "updated last month", "updated yesterday"}; !slices.Equal(hidden, want) {
+		t.Errorf("facts, summaries and chunks of hidden articles = %q, want %q", hidden, want)
+	}
+}
+
+func TestIntegration_UpgradeRebuildsStories(t *testing.T) {
+	pool := dbtest.Empty(t)
+	pool.RunFirstMigrations(t, slices.Index(db.MigrationVersions(t), "017_story_rules"))
+	dbtest.Exec(t, pool, "INSERT INTO story_cluster (cluster_key) VALUES ('since August')")
+	dbtest.Exec(t, pool, `INSERT INTO news_item (source_id, title, cluster_id)
+		SELECT source.id, 'Article', story_cluster.id FROM source, story_cluster LIMIT 1`)
+	if err := pool.RunMigrations(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got := dbtest.Rows[string](t, pool, `
+		SELECT title || ', in a story: ' || (cluster_id IS NOT NULL) || ', stories: ' || (SELECT count(*) FROM story_cluster) FROM news_item`)
+	if want := []string{"Article, in a story: false, stories: 0"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

@@ -250,23 +250,37 @@ func (s *Service) queryNews(ctx context.Context, sql string, params []any) ([]ma
 	return result, nil
 }
 
-// GetStories returns top story clusters by time window.
+// GetStories returns the most important stories of the last hours. A story
+// counts for more the more articles and sources it had in that time, and the
+// newer its last article is, whose headline is its title.
 func (s *Service) GetStories(ctx context.Context, hours, limit int) ([]map[string]any, error) {
 	limit = rowLimit(limit, 5)
 	if hours <= 0 {
 		hours = 24
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT sc.id, sc.representative_title, sc.importance_score,
-		       sc.first_seen_at, sc.last_seen_at,
-		       count(ni.id) AS item_count
-		FROM story_cluster sc
-		JOIN news_item ni ON ni.cluster_id = sc.id
-		WHERE COALESCE(ni.published_at, ni.fetched_at) >= now() - make_interval(hours => $1)
-		  AND ni.is_relevant = true AND ni.is_news = true
-		GROUP BY sc.id, sc.representative_title, sc.importance_score,
-		         sc.first_seen_at, sc.last_seen_at
-		ORDER BY sc.importance_score DESC NULLS LAST, count(ni.id) DESC
+		WITH article AS (
+			SELECT cluster_id, title, source_id, published_at,
+			       published_at >= now() - make_interval(hours => $1) AS recent
+			FROM news_item
+			WHERE cluster_id IS NOT NULL AND is_relevant = true AND is_news = true
+		), story AS (
+			SELECT cluster_id,
+			       (array_agg(title ORDER BY published_at DESC))[1] AS title,
+			       min(published_at) AS first_seen_at, max(published_at) AS last_seen_at,
+			       count(*) FILTER (WHERE recent) AS items,
+			       count(DISTINCT source_id) FILTER (WHERE recent) AS sources
+			FROM article
+			GROUP BY cluster_id
+			HAVING bool_or(recent)
+		)
+		SELECT cluster_id, title,
+		       round(0.4 * least(1, 0.3 + 0.2 * log(2, items))
+		             + 0.3 * greatest(0, 1 - extract(epoch FROM now() - last_seen_at) / (7 * 86400))
+		             + 0.3 * least(1, 0.3 + 0.25 * log(2, sources)), 4)::float8 AS importance,
+		       first_seen_at, last_seen_at, items
+		FROM story
+		ORDER BY importance DESC, last_seen_at DESC
 		LIMIT $2
 	`, hours, limit)
 	if err != nil {

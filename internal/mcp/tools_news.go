@@ -54,8 +54,9 @@ func (s *Server) registerNewsTools() {
 	})
 
 	s.registerTool(Tool{
-		Name:        "get_stories",
-		Description: "Get top story clusters from a time window.",
+		Name: "get_stories",
+		Description: "Get the most important stories of the last hours. A story holds the articles about one subject, " +
+			"published within seven days. Its title is the newest headline.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{

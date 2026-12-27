@@ -33,7 +33,7 @@ func TestFPNewsFetch_StoresItems(t *testing.T) {
 		{"title":"No id"}]}`, &req)
 	pool, pg := newScriptedPostgres(t,
 		scriptedReply{match: "SELECT id FROM source", rows: [][]string{{fpNewsSourceID}}},
-		scriptedReply{match: "external_id = '102'", rows: [][]string{{rssItemID}}},
+		rssStored("external_id = '102'", false),
 	)
 
 	result, err := NewFPNewsFetcher(pool, fpNewsTestConfig(t, "fp-key")).Fetch(t.Context())
@@ -45,8 +45,9 @@ func TestFPNewsFetch_StoresItems(t *testing.T) {
 	}
 	pg.wantOne(t, "INSERT INTO news_item", fpNewsSourceID, "'101'", "'Barkley limited'", "2026-11-05 12:30:00",
 		contentHash("Knee issue.\n\nMonitor him."))
-	// An unreadable date is left out, so the stored one stays.
-	pg.wantOne(t, "UPDATE news_item SET title = 'Known item'", "published_at = COALESCE( null , published_at, now())", rssItemID)
+	// An unreadable date is left out, so it does not count as a change.
+	pg.wantOne(t, "SELECT id", "external_id = '102'", "published_at IS DISTINCT FROM COALESCE( null ::timestamptz, published_at)")
+	pg.wantNone(t, "UPDATE news_item")
 	if inserts := pg.containing("INSERT INTO news_item"); len(inserts) != 1 {
 		t.Errorf("inserted %q, want only item 101", inserts)
 	}
@@ -88,7 +89,7 @@ func TestFPNewsFetch_ContinuesAfterFailedWrites(t *testing.T) {
 		{"id":"3","title":"Third","desc":"C."}]}`, &req)
 	pool, pg := newScriptedPostgres(t,
 		scriptedReply{match: "SELECT id FROM source", rows: [][]string{{fpNewsSourceID}}},
-		scriptedReply{match: "external_id = '1'", rows: [][]string{{rssItemID}}},
+		rssStored("external_id = '1'", true),
 		scriptedReply{match: "'First'", fails: true},
 		scriptedReply{match: "'Second'", fails: true},
 	)

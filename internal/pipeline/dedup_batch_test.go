@@ -47,7 +47,7 @@ func TestDedupBatch_Stages(t *testing.T) {
 	}{
 		"simhash at the threshold": {
 			item: dedupRow(1, 0), near: simhashes(0b1111, 0b0111), vectors: vectors,
-			mark: "quality_score = -0.5 ", want: DedupResult{NearDups: 1},
+			mark: "quality_score = -0.5, ", want: DedupResult{NearDups: 1},
 		},
 		"simhash over the threshold": {
 			item: dedupRow(1, 0), near: simhashes(0b1111), vectors: noVectors,
@@ -56,7 +56,7 @@ func TestDedupBatch_Stages(t *testing.T) {
 		"half of the chunks match one article": {
 			item: dedupRow(1, nil), vectors: vectors,
 			similar: map[string]scriptedAnswer{"'[1]'": scriptedIDs(20, 20), "'[3]'": scriptedIDs(21, 20)},
-			mark:    "quality_score = -0.3 ", want: DedupResult{SemanticDups: 1},
+			mark:    "quality_score = -0.3, ", want: DedupResult{SemanticDups: 1},
 		},
 		"half of the chunks match, but different articles": {
 			item: dedupRow(1, nil), vectors: vectors,

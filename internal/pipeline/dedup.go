@@ -130,8 +130,8 @@ func (d *DedupChecker) checkItem(ctx context.Context, it *dedupItem, result *Ded
 		mark  string // sets the quality_score of a duplicate
 		count *int
 	}{
-		{d.isNearDup, "UPDATE news_item SET quality_score = -0.5 WHERE id = $1", &result.NearDups},
-		{d.isSemanticDup, "UPDATE news_item SET quality_score = -0.3 WHERE id = $1", &result.SemanticDups},
+		{d.isNearDup, "UPDATE news_item SET quality_score = -0.5, is_relevant = false WHERE id = $1", &result.NearDups},
+		{d.isSemanticDup, "UPDATE news_item SET quality_score = -0.3, is_relevant = false WHERE id = $1", &result.SemanticDups},
 	} {
 		isDup, err := stage.isDup(ctx, it)
 		if err != nil {
