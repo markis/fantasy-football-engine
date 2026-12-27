@@ -170,9 +170,12 @@ test('allow_tool_errors covers the errors of the tool, not a call that the serve
   assert.equal(run('MCP RPC error (-32602): invalid params', true).pass, false);
   // The engine refuses wrong arguments in a result, so that the model can read what is wrong.
   for (const refusal of ['missing required argument(s): league_id', 'invalid argument(s): superflex must be a boolean']) {
-    const result = run(refusal);
-    assert.equal(result.pass, false, refusal);
-    assert.match(result.reason, /evaluate_roster/);
+    // With PF_MULTI_TURN=0, promptfoo records the content of the result as JSON.
+    for (const output of [refusal, JSON.stringify([{ type: 'text', text: refusal }])]) {
+      const result = run(output);
+      assert.equal(result.pass, false, output);
+      assert.match(result.reason, /evaluate_roster/);
+    }
   }
 });
 

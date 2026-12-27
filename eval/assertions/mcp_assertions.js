@@ -133,8 +133,8 @@ function isTokenConfigError(errText) {
 }
 
 // Begins the result of a call whose arguments the engine refused (missingArgsText and invalidArgsText
-// in internal/mcp/protocol.go).
-const REFUSED_ARGUMENTS = /^(missing required|invalid) argument\(s\): /;
+// in internal/mcp/protocol.go). Promptfoo's own openai:chat provider records the result as JSON.
+const REFUSED_ARGUMENTS = /^(\[\{"type":"text","text":")?(missing required|invalid) argument\(s\): /;
 
 // allow_tool_errors covers a tool's own errors, not a call that the server refused: with a JSON-RPC
 // error, or because of its arguments.
