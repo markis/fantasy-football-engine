@@ -185,7 +185,7 @@ func (s *Server) registerSleeperAccountTools() {
 		Name: "sleeper_create_transaction",
 		Description: "Add and/or drop players on your roster in one of your Sleeper leagues. This changes the real " +
 			"roster at once: call it only when the user has clearly asked for the move, and pass confirm=true. " +
-			"Adds are free-agent pickups and always apply to your own roster in the league.",
+			"Adds are free-agent pickups. Adds and drops always apply to your own roster in the league, never to another team's.",
 		InputSchema: move,
 		Annotations: &sdk.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
 	}, func(ctx context.Context, in rosterMoveArgs) (any, error) {
