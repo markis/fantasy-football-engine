@@ -196,6 +196,10 @@ The time of the whole answer has no limit: it is turns × time per turn, and the
 turn is up to the gateway, which took 1 to 20 s (#138). The results show it next to the
 slowest tool call. Only a request to the model that takes 90 s ends the case, with an error.
 
+A tool call is also slow if something else uses the engine at the same time, such as another
+client or an hourly job. Compare the runs of the case first: a change to the engine slows
+down all of them.
+
 The audits need the most turns. On a full league, with one call per turn, they take:
 
 | Case | Turns | Prompt tokens |
