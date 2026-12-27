@@ -97,7 +97,7 @@ func (s *Server) registerSleeperGraphQLTools() {
 			if q.Sport != "" && q.Sport != sportNFL { // the player table has nobody else to give an id for
 				return stats(getStr(args, paramPlayerID))
 			}
-			return s.withPlayer(ctx, args, stats)
+			return s.withPlayer(ctx, getStr(args, paramPlayerID), stats)
 		},
 	})
 	positions := map[string]any{

@@ -20,10 +20,15 @@ func pageOrItems(page map[string]any, envelope bool) any {
 	return query.PageItems(page)
 }
 
+// playerArg is for a tool about one player, see withPlayer.
+type playerArg struct {
+	PlayerID string `json:"player_id" jsonschema:"Name or Sleeper player ID, e.g. \"Josh Allen\" or \"4984\""`
+}
+
 // withPlayer runs a tool for the player in its player_id argument, which can be a
 // name too. If that fits several players, the result lists them instead.
-func (s *Server) withPlayer(ctx context.Context, args map[string]any, run func(playerID string) (any, error)) (any, error) {
-	playerID, unclear, err := s.query.PlayerID(ctx, getStr(args, paramPlayerID))
+func (s *Server) withPlayer(ctx context.Context, player string, run func(playerID string) (any, error)) (any, error) {
+	playerID, unclear, err := s.query.PlayerID(ctx, player)
 	if err != nil {
 		return nil, err
 	}
