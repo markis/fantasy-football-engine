@@ -217,19 +217,6 @@ func getBoolDefault(m map[string]any, key string, def bool) bool {
 	return v
 }
 
-// optionalFloat returns a numeric argument, or nil when it is left out or is not
-// a number.
-func optionalFloat(m map[string]any, key string) *float64 {
-	if isMissingArg(m, key) {
-		return nil
-	}
-	f, ok := parseFloat(m[key])
-	if !ok {
-		return nil
-	}
-	return &f
-}
-
 // optionalSuperflex returns the superflex argument, or nil when the call leaves it
 // out and the league's own format should decide.
 func optionalSuperflex(m map[string]any) *bool {
