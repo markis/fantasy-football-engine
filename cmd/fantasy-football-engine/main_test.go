@@ -56,7 +56,7 @@ func TestServeAndWait_GracefulShutdown(t *testing.T) {
 		return ctx.Err()
 	})
 
-	mcpServer := httpserver.New("127.0.0.1:0", http.NotFoundHandler(), 0, nil)
+	mcpServer := httpserver.New("127.0.0.1:0", http.NotFoundHandler(), nil, 0, nil)
 	metricsServer := &http.Server{Addr: "127.0.0.1:0", ReadHeaderTimeout: time.Second}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -122,7 +122,7 @@ func TestServeAndWait_StopsSchedulerDuringMCPDrain(t *testing.T) {
 	defer sleeperAPI.Close()
 	defer release()
 	tools := mcp.New(query.New(nil, nil, sleeper.New(sleeperAPI.URL)), &mcp.Config{})
-	mcpServer := httpserver.New(addr, tools, tools.ToolCount(), nil)
+	mcpServer := httpserver.New(addr, tools, nil, tools.ToolCount(), nil)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -237,7 +237,7 @@ func TestServeAndWait_MCPBindFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("scheduler.New: %v", err)
 	}
-	mcpServer := httpserver.New(ln.Addr().String(), http.NotFoundHandler(), 0, nil)
+	mcpServer := httpserver.New(ln.Addr().String(), http.NotFoundHandler(), nil, 0, nil)
 
 	done := make(chan int, 1)
 	go func() {

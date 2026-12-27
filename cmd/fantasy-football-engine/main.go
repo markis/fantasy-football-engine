@@ -18,6 +18,7 @@ import (
 	"ff-engine/internal/config"
 	"ff-engine/internal/db"
 	"ff-engine/internal/embed"
+	"ff-engine/internal/googleauth"
 	"ff-engine/internal/health"
 	"ff-engine/internal/httpserver"
 	"ff-engine/internal/llm"
@@ -30,6 +31,9 @@ import (
 	"ff-engine/internal/telemetry"
 	"ff-engine/internal/util"
 )
+
+// googleAuthTimeout limits a request to Google about a token.
+const googleAuthTimeout = 5 * time.Second
 
 // The release and the commit of this build. The image build sets them, see the
 // Containerfile.
@@ -174,7 +178,7 @@ func run(args []string) int {
 	queryService.SetLeagueFormats(cfg.Sleeper.LeagueFormats())
 
 	// Initialize MCP server
-	mcpServer := mcp.New(queryService, &mcp.Config{
+	mcpConfig := &mcp.Config{
 		Release:         version,
 		Commit:          commit,
 		DefaultUserID:   cfg.Sleeper.UserID,
@@ -182,8 +186,13 @@ func run(args []string) int {
 		ReadOnly:        cfg.Server.MCPReadOnly,
 		AuthToken:       cfg.Server.MCPAuthToken,
 		AllowedOrigins:  cfg.Server.MCPAllowedOrigins,
-	})
-	server := httpserver.New(cfg.Server.MCPAddr, mcpServer, mcpServer.ToolCount(), healthChecker)
+		PublicURL:       cfg.Server.PublicURL,
+	}
+	if google := cfg.Server.GoogleAuth; google.Enabled() {
+		mcpConfig.Google = googleauth.New(google.ClientID, google.AllowedDomain, telemetry.NewHTTPClient(googleAuthTimeout))
+	}
+	mcpServer := mcp.New(queryService, mcpConfig)
+	server := httpserver.New(cfg.Server.MCPAddr, mcpServer, mcpServer.Discovery(), mcpServer.ToolCount(), healthChecker)
 
 	// Initialize scheduler
 	sched, err := scheduler.New(cfg.Scheduler.Timezone)

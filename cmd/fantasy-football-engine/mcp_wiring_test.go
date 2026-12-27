@@ -58,6 +58,23 @@ func TestDaemonAppliesMCPSecurityConfig(t *testing.T) {
 	}
 }
 
+// Nor may the Google sign-in get lost on the way to the server.
+func TestDaemonAppliesGoogleSignIn(t *testing.T) {
+	addr := startWiringDaemon(t, `
+  publicUrl: "https://ff.example"
+  googleAuth:
+    clientId: "client"
+    allowedDomain: "rkis.cc"
+`)
+	if got := postWiringRequest(t, addr, "", ""); got != http.StatusUnauthorized {
+		t.Errorf("without a token: status = %d, want 401", got)
+	}
+	_, document := pollDaemon(t, "http://"+addr+"/.well-known/oauth-protected-resource/mcp", nil)
+	if !strings.Contains(document, `"https://ff.example/mcp"`) {
+		t.Errorf("the discovery document is %q, want one for https://ff.example/mcp", document)
+	}
+}
+
 // A public /mcp must not offer the tools that change something, and without a token
 // some tools can only fail.
 func TestDaemonListsTheToolsThatItsConfigAllows(t *testing.T) {

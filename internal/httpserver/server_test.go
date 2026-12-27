@@ -27,7 +27,7 @@ func get(t *testing.T, checker *health.Checker, path string) (int, map[string]an
 	t.Helper()
 	mcp := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 	rec := httptest.NewRecorder()
-	New("", mcp, 7, checker).http.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, http.NoBody))
+	New("", mcp, nil, 7, checker).http.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, http.NoBody))
 	var body map[string]any
 	if rec.Header().Get("Content-Type") == "application/json" {
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
@@ -140,7 +140,7 @@ func waitHealthy(t *testing.T, addr string) {
 }
 
 func TestStartAndShutdown(t *testing.T) {
-	s := New("127.0.0.1:0", http.NotFoundHandler(), 0, nil)
+	s := New("127.0.0.1:0", http.NotFoundHandler(), nil, 0, nil)
 	// Start opens the listener itself, and only this function gets to see its port. A free
 	// port that is picked beforehand could go to another process first.
 	addr := make(chan string, 1)
@@ -162,7 +162,7 @@ func TestStartAndShutdown(t *testing.T) {
 }
 
 func TestShutdownStopsEveryListener(t *testing.T) {
-	s := New("", http.NotFoundHandler(), 0, nil)
+	s := New("", http.NotFoundHandler(), nil, 0, nil)
 	served := make(chan error, 2)
 	for range 2 {
 		ln := listen(t)
@@ -182,7 +182,7 @@ func TestShutdownStopsEveryListener(t *testing.T) {
 func TestStartReportsAddressInUse(t *testing.T) {
 	ln := listen(t)
 	defer ln.Close()
-	if err := New(ln.Addr().String(), http.NotFoundHandler(), 0, nil).Start(); !errors.Is(err, syscall.EADDRINUSE) {
+	if err := New(ln.Addr().String(), http.NotFoundHandler(), nil, 0, nil).Start(); !errors.Is(err, syscall.EADDRINUSE) {
 		t.Errorf("Start = %v, want the address reported as in use", err)
 	}
 }
@@ -190,7 +190,7 @@ func TestStartReportsAddressInUse(t *testing.T) {
 func TestServeReportsListenerFailure(t *testing.T) {
 	ln := listen(t)
 	ln.Close()
-	if err := New("", http.NotFoundHandler(), 0, nil).Serve(ln); !errors.Is(err, net.ErrClosed) {
+	if err := New("", http.NotFoundHandler(), nil, 0, nil).Serve(ln); !errors.Is(err, net.ErrClosed) {
 		t.Errorf("Serve = %v, want the listener's error", err)
 	}
 }
@@ -203,7 +203,7 @@ func TestNothingIsServedAfterShutdown(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
-	s := New("127.0.0.1:0", http.NotFoundHandler(), 0, nil)
+	s := New("127.0.0.1:0", http.NotFoundHandler(), nil, 0, nil)
 	if err := s.Shutdown(t.Context()); err != nil {
 		t.Fatalf("Shutdown before Start = %v", err)
 	}
@@ -232,7 +232,7 @@ func TestShutdownDrainsInFlightRequest(t *testing.T) {
 		close(inHandler)
 		<-release
 		w.WriteHeader(http.StatusNoContent)
-	}), 0, nil)
+	}), nil, 0, nil)
 	ln := listen(t)
 	served := make(chan error, 1)
 	go func() { served <- s.Serve(ln) }()
@@ -284,7 +284,7 @@ func TestShutdownOutOfTimeAbortsRequests(t *testing.T) {
 		case <-release:
 		}
 		<-release
-	}), 0, nil)
+	}), nil, 0, nil)
 	ln := listen(t)
 	served := make(chan error, 1)
 	go func() { served <- s.Serve(ln) }()
@@ -309,5 +309,18 @@ func TestShutdownOutOfTimeAbortsRequests(t *testing.T) {
 	wait(t, "the request to be canceled", canceled)
 	if err := wait(t, "the client to be cut off", answered); err == nil {
 		t.Error("the client got an answer from a request that never finished")
+	}
+}
+
+func TestDiscoveryRoutes(t *testing.T) {
+	teapot := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
+	for _, path := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"} {
+		for want, discovery := range map[int]http.Handler{http.StatusTeapot: teapot, http.StatusNotFound: nil} {
+			rec := httptest.NewRecorder()
+			New("", http.NotFoundHandler(), discovery, 0, nil).http.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, http.NoBody))
+			if rec.Code != want {
+				t.Errorf("%s: got %d, want %d", path, rec.Code, want)
+			}
+		}
 	}
 }
