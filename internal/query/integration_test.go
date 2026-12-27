@@ -437,6 +437,12 @@ func TestIntegration_GetPlayerNews(t *testing.T) {
 	news("Marvin Harrison is back", "", "1 day")
 	news("Bills win", "The Buffalo Bills won.", "1 day")
 	news("Old: Ja'Marr Chase", "", "40 days")
+	// These two don't count, and an article without a date has the date of its download.
+	news("Marvin Harrison, first version", "", "1 hour")
+	dbtest.Exec(t, pool, "UPDATE news_item SET quality_score = -1 WHERE title = 'Marvin Harrison, first version'")
+	news("Marvin Harrison player page", "", "1 hour")
+	dbtest.Exec(t, pool, "UPDATE news_item SET is_news = false WHERE title = 'Marvin Harrison player page'")
+	dbtest.Exec(t, pool, "UPDATE news_item SET published_at = NULL, fetched_at = now() - interval '1 day' WHERE title = 'Bills win'")
 
 	s := New(pool, nil, nil)
 	get := func(days, limit int, ids ...string) []map[string]any {
@@ -482,5 +488,33 @@ func TestIntegration_GetPlayerNews(t *testing.T) {
 	}
 	if got := titles(get(60, 0, "2")[0]); len(got) != 2 {
 		t.Errorf("60 days: got %q, want the old item too", got)
+	}
+}
+
+// Searching the text of an article is the slow part, and it happens for each
+// player. So the query must not read the texts outside the period.
+func TestIntegration_GetPlayerNewsReadsOnlyThePeriod(t *testing.T) {
+	pool := dbtest.Migrated(t)
+	// Hashes hardly compress, so this text fills hundreds of pages.
+	dbtest.Exec(t, pool, `INSERT INTO news_item (source_id, title, content_text, published_at)
+		SELECT (SELECT id FROM source LIMIT 1), 'Old', string_agg(md5(i::text), ' '), now() - interval '40 days'
+		FROM generate_series(1, 50000) AS i`)
+
+	type explained struct {
+		Plan struct {
+			//nolint:tagliatelle // Postgres chose these names.
+			Hit int `json:"Shared Hit Blocks"`
+			//nolint:tagliatelle // Postgres chose these names.
+			Read int `json:"Shared Read Blocks"`
+		}
+	}
+	pages := func(days int) int {
+		t.Helper()
+		plans := dbtest.Rows[[]explained](t, pool, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+playerNewsSQL,
+			[]string{namePattern("Josh Allen")}, days, defaultPlayerNews)
+		return plans[0][0].Plan.Hit + plans[0][0].Plan.Read
+	}
+	if month, year := pages(30), pages(365); month*10 > year {
+		t.Errorf("a search over 30 days read %d pages, over 365 days %d, want the old text left out", month, year)
 	}
 }

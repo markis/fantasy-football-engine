@@ -28,19 +28,27 @@ const (
 // likeness, so it misses articles that name a player and returns ones that don't.
 // The excerpt shows what the article says about the player, which its title and
 // story can leave out.
+//
+// Searching the texts is the slow part, so recent first picks the articles of the
+// period. With the date and the name in one WHERE, Postgres searches every stored
+// article before it looks at the date. MATERIALIZED prevents that, and it reads
+// each text once instead of once per player.
 const playerNewsSQL = `
-	SELECT wanted.n, ni.id, ni.title, ni.url, ni.published_at, ni.source_name, ni.news_story,
-	       substring(ni.body FROM '(?i).{0,120}' || wanted.pattern || '.{0,200}') AS excerpt
-	FROM unnest($1::text[]) WITH ORDINALITY AS wanted (pattern, n)
-	CROSS JOIN LATERAL (
+	WITH recent AS MATERIALIZED (
 		SELECT ni.id, ni.title, ni.url, COALESCE(ni.published_at, ni.fetched_at) AS published_at,
 		       ni.news_story, s.name AS source_name,
 		       concat_ws(E'\n', ni.content_text, ni.news_story, ni.title) AS body
 		FROM news_item ni JOIN source s ON s.id = ni.source_id
 		WHERE COALESCE(ni.is_news, true) AND COALESCE(ni.quality_score, 0) >= 0
 		  AND COALESCE(ni.published_at, ni.fetched_at) >= now() - make_interval(days => $2)
-		  AND concat_ws(E'\n', ni.content_text, ni.news_story, ni.title) ~* wanted.pattern
-		ORDER BY COALESCE(ni.published_at, ni.fetched_at) DESC NULLS LAST
+	)
+	SELECT wanted.n, ni.id, ni.title, ni.url, ni.published_at, ni.source_name, ni.news_story,
+	       substring(ni.body FROM '(?i).{0,120}' || wanted.pattern || '.{0,200}') AS excerpt
+	FROM unnest($1::text[]) WITH ORDINALITY AS wanted (pattern, n)
+	CROSS JOIN LATERAL (
+		SELECT * FROM recent
+		WHERE recent.body ~* wanted.pattern
+		ORDER BY recent.published_at DESC NULLS LAST
 		LIMIT $3
 	) AS ni
 	ORDER BY wanted.n, ni.published_at DESC NULLS LAST`
