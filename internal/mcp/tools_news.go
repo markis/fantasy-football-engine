@@ -3,12 +3,14 @@ package mcp
 import "context"
 
 // newsSearchFunc is the signature shared by SearchNews.
-type newsSearchFunc func(ctx context.Context, query string, limit int, days *int, relevantOnly bool) ([]map[string]any, error)
+type newsSearchFunc func(ctx context.Context, query string, limit, days int, relevantOnly bool) ([]map[string]any, error)
 
 // registerNewsTools registers the news, story and fact tools.
 func (s *Server) registerNewsTools() {
 	s.registerNewsSearchTool("search_news",
-		"Semantic search over fantasy football news items using chunked embeddings, returning unique news items.",
+		"Semantic search over fantasy football news items using chunked embeddings, returning unique news items. "+
+			"Without days it covers the news since the last Sunday or, outside the season, of the last 30 days. "+
+			"Set days to look further back.",
 		s.query.SearchNews)
 
 	s.registerTool(Tool{
@@ -157,10 +159,8 @@ func (s *Server) registerNewsSearchTool(name, description string, search newsSea
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			q := getStr(args, paramQuery)
 			limit := getInt(args, paramLimit, 10)
-			var days *int // nil: any age. Like limit, 0 counts as omitted.
-			if n := getInt(args, paramDays, 0); n > 0 {
-				days = &n
-			}
+			// The query applies the default: like limit, 0 days counts as omitted.
+			days := getInt(args, paramDays, 0)
 			relevant := getBool(args, paramRelevantOnly)
 			return search(ctx, q, limit, days, relevant)
 		},

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pgvector/pgvector-go"
 
@@ -158,9 +159,17 @@ func assertIntParam(t *testing.T, params []any, idx, want int) {
 	}
 }
 
+func assertTimeParam(t *testing.T, params []any, idx int, want time.Time) {
+	t.Helper()
+	if got, ok := params[idx].(time.Time); !ok || !got.Equal(want) {
+		t.Fatalf("params[%d] = %#v, want %s", idx, params[idx], want)
+	}
+}
+
 func TestBuildSearchNewsQuery_DefaultsUseInnerHNSWKNN(t *testing.T) {
 	vec := pgvector.NewVector([]float32{0.1, 0.2, 0.3})
-	sql, params := buildSearchNewsQuery(vec, 0, nil, false, false)
+	since := time.Date(2026, time.December, 20, 0, 0, 0, 0, time.UTC)
+	sql, params := buildSearchNewsQuery(vec, 0, since, false, false)
 
 	assertSQLContains(t, sql,
 		"WITH nearest_chunks AS",
@@ -168,29 +177,28 @@ func TestBuildSearchNewsQuery_DefaultsUseInnerHNSWKNN(t *testing.T) {
 		"ORDER BY nc.embedding <=> $1::vector ASC",
 		"LIMIT $2",
 		"SELECT DISTINCT ON (ni.id)",
+		"COALESCE(ni.published_at, ni.fetched_at) >= $3",
 		"ORDER BY ni.id, nc.distance ASC",
-		"ORDER BY similarity DESC LIMIT $3",
+		"ORDER BY similarity DESC LIMIT $4",
 	)
-	if strings.Contains(sql, "make_interval") {
-		t.Fatalf("unexpected days filter when days is nil:\n%s", sql)
-	}
 	if strings.Contains(sql, "ni.is_relevant = true") {
 		t.Fatalf("unexpected relevant filter when relevantOnly is false:\n%s", sql)
 	}
-	if len(params) != 3 {
-		t.Fatalf("want 3 params, got %d: %v", len(params), params)
+	if len(params) != 4 {
+		t.Fatalf("want 4 params, got %d: %v", len(params), params)
 	}
 	assertIntParam(t, params, 1, searchNewsMinOverfetchRows)
-	assertIntParam(t, params, 2, searchNewsDefaultLimit)
+	assertTimeParam(t, params, 2, since)
+	assertIntParam(t, params, 3, searchNewsDefaultLimit)
 }
 
 func TestBuildSearchNewsQuery_ScalesOverfetchAndAppliesFilters(t *testing.T) {
 	vec := pgvector.NewVector([]float32{0.1, 0.2, 0.3})
-	days := 7
-	sql, params := buildSearchNewsQuery(vec, 25, &days, true, false)
+	since := time.Date(2026, time.December, 20, 0, 0, 0, 0, time.UTC)
+	sql, params := buildSearchNewsQuery(vec, 25, since, true, false)
 
 	assertSQLContains(t, sql,
-		"make_interval(days => $3)",
+		"COALESCE(ni.published_at, ni.fetched_at) >= $3",
 		"AND ni.is_relevant = true",
 		"ORDER BY similarity DESC LIMIT $4",
 	)
@@ -198,25 +206,18 @@ func TestBuildSearchNewsQuery_ScalesOverfetchAndAppliesFilters(t *testing.T) {
 		t.Fatalf("want 4 params, got %d: %v", len(params), params)
 	}
 	assertIntParam(t, params, 1, 150)
-	assertIntParam(t, params, 2, 7)
+	assertTimeParam(t, params, 2, since)
 	assertIntParam(t, params, 3, 25)
-}
-
-func TestBuildSearchNewsQuery_ClampsNegativeDays(t *testing.T) {
-	vec := pgvector.NewVector([]float32{0.1, 0.2, 0.3})
-	days := -3
-	_, params := buildSearchNewsQuery(vec, 5, &days, false, false)
-	assertIntParam(t, params, 2, 0)
 }
 
 func TestBuildSearchNewsQuery_ExactCoversEveryChunk(t *testing.T) {
 	vec := pgvector.NewVector([]float32{0.1, 0.2, 0.3})
-	days := 7
-	sql, params := buildSearchNewsQuery(vec, 25, &days, true, true)
+	since := time.Date(2026, time.December, 20, 0, 0, 0, 0, time.UTC)
+	sql, params := buildSearchNewsQuery(vec, 25, since, true, true)
 
 	assertSQLContains(t, sql,
 		"WITH nearest_chunks AS",
-		"make_interval(days => $2)",
+		"COALESCE(ni.published_at, ni.fetched_at) >= $2",
 		"AND ni.is_relevant = true",
 		"ORDER BY similarity DESC LIMIT $3",
 	)
@@ -226,7 +227,7 @@ func TestBuildSearchNewsQuery_ExactCoversEveryChunk(t *testing.T) {
 	if len(params) != 3 {
 		t.Fatalf("want 3 params, got %d: %v", len(params), params)
 	}
-	assertIntParam(t, params, 1, 7)
+	assertTimeParam(t, params, 1, since)
 	assertIntParam(t, params, 2, 25)
 }
 

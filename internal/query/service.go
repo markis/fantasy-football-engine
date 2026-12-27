@@ -136,7 +136,7 @@ func rowLimit(limit, def int) int {
 // LIMIT $2. The filters then see just those chunks, so the query can return
 // fewer than limit articles although more match. With exact set the CTE covers
 // every chunk: slower, but complete.
-func buildSearchNewsQuery(v pgvector.Vector, limit int, days *int, relevantOnly, exact bool) (string, []any) {
+func buildSearchNewsQuery(v pgvector.Vector, limit int, since time.Time, relevantOnly, exact bool) (string, []any) {
 	limit = rowLimit(limit, searchNewsDefaultLimit)
 
 	params := []any{v}
@@ -163,11 +163,8 @@ func buildSearchNewsQuery(v pgvector.Vector, limit int, days *int, relevantOnly,
 		JOIN source s ON s.id = ni.source_id
 		WHERE COALESCE(ni.is_news, true) AND COALESCE(ni.quality_score, 0) >= 0`)
 
-	if days != nil {
-		d := max(*days, 0)
-		params = append(params, d)
-		fmt.Fprintf(&sb, " AND COALESCE(ni.published_at, ni.fetched_at) >= now() - make_interval(days => $%d)", len(params))
-	}
+	params = append(params, since)
+	fmt.Fprintf(&sb, " AND COALESCE(ni.published_at, ni.fetched_at) >= $%d", len(params))
 	if relevantOnly {
 		sb.WriteString(colRelevantFilter)
 	}
@@ -186,7 +183,8 @@ func buildSearchNewsQuery(v pgvector.Vector, limit int, days *int, relevantOnly,
 // SearchNews performs semantic search over news_chunk embeddings, grouping
 // results by parent news_item so an article appears once even if multiple
 // chunks match. The highest-similarity chunk is used as the article's score.
-func (s *Service) SearchNews(ctx context.Context, query string, limit int, days *int, relevantOnly bool) ([]map[string]any, error) {
+// Without a positive days it searches the default period, see newsSince.
+func (s *Service) SearchNews(ctx context.Context, query string, limit, days int, relevantOnly bool) ([]map[string]any, error) {
 	limit = rowLimit(limit, searchNewsDefaultLimit)
 	// Embed the query
 	v, err := s.embedQuery(ctx, query)
@@ -194,8 +192,9 @@ func (s *Service) SearchNews(ctx context.Context, query string, limit int, days 
 		return nil, err
 	}
 
+	since := s.newsSince(ctx, time.Now(), days)
 	return searchIndexThenExact(limit, func(exact bool) ([]map[string]any, error) {
-		sql, params := buildSearchNewsQuery(v, limit, days, relevantOnly, exact)
+		sql, params := buildSearchNewsQuery(v, limit, since, relevantOnly, exact)
 		return s.queryNews(ctx, sql, params)
 	})
 }

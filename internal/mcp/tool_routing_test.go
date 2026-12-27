@@ -100,10 +100,10 @@ func TestToolDispatch_Database(t *testing.T) {
 		tool, arguments string
 		want, avoid     []string
 	}{
-		{"search_news", `{"query":"q"}`, []string{"[0.25,0.5]", "LIMIT 10 "}, []string{"make_interval", relevant}},
+		{"search_news", `{"query":"q"}`, []string{"[0.25,0.5]", "LIMIT 10 "}, []string{relevant}},
 		{
 			"search_news", `{"query":"q","limit":4,"days":3,"relevant_only":true}`,
-			[]string{"make_interval(days => 3 )", relevant, "LIMIT 4 "},
+			[]string{daysAgo(3), relevant, "LIMIT 4 "},
 			nil,
 		},
 		{"get_stories", `{}`, []string{"make_interval(hours => 24 )", "LIMIT 5 "}, nil},

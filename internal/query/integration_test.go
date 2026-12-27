@@ -8,16 +8,18 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pgvector/pgvector-go"
 
 	"ff-engine/internal/db"
 	"ff-engine/internal/dbtest"
 	"ff-engine/internal/embed"
+	"ff-engine/internal/sleeper"
 )
 
 // newSearchService returns a service whose every search text has the embedding
-// (1, 0, 0, …).
+// (1, 0, 0, …). It is not the season, so a news search covers 30 days by default.
 func newSearchService(t *testing.T, pool *db.Pool) *Service {
 	t.Helper()
 	vec := make([]float32, 768)
@@ -28,7 +30,7 @@ func newSearchService(t *testing.T, pool *db.Pool) *Service {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	return New(pool, embed.New(srv.URL, "test"), nil)
+	return New(pool, embed.New(srv.URL, "test"), sleeper.New(newStubServer(t, `{"week":0,"season_type":"off"}`)))
 }
 
 // storeNews stores an article with one chunk per embedding.
@@ -64,8 +66,7 @@ func TestIntegration_SearchNews(t *testing.T) {
 	storeNews(t, pool, "duplicate", "1 hour", true, -0.3, dbtest.Vector("1"))
 	storeNews(t, pool, "no direction", "1 hour", true, 0.5, dbtest.Vector("0"))
 
-	days := 7
-	check := func(name string, limit int, days *int, relevantOnly bool, want ...string) {
+	check := func(name string, limit, days int, relevantOnly bool, want ...string) {
 		t.Helper()
 		rows, err := s.SearchNews(t.Context(), "q", limit, days, relevantOnly)
 		if err != nil {
@@ -75,16 +76,16 @@ func TestIntegration_SearchNews(t *testing.T) {
 			t.Errorf("%s: found %q, want %q", name, got, want)
 		}
 	}
-	check("all", 10, nil, false, "closest", "second", "old", "irrelevant")
-	check("relevant", 10, nil, true, "closest", "second", "old")
-	check("recent and relevant", 10, &days, true, "closest", "second")
-	check("limit", 1, nil, false, "closest")
+	check("all", 10, 0, false, "closest", "second", "old", "irrelevant")
+	check("relevant", 10, 0, true, "closest", "second", "old")
+	check("recent and relevant", 10, 7, true, "closest", "second")
+	check("limit", 1, 0, false, "closest")
 
 	// Hidden chunks now fill everything that the index scan returns, so only
 	// the exact search still reaches the visible articles.
 	hidden := slices.Repeat([]string{dbtest.Vector("1")}, 2*searchNewsMinOverfetchRows)
 	storeNews(t, pool, "long duplicate", "1 hour", true, -0.3, hidden...)
-	check("behind hidden chunks", 2, nil, true, "closest", "second")
+	check("behind hidden chunks", 2, 0, true, "closest", "second")
 }
 
 // An item whose feed gave no date is stored with a NULL published_at (until the
@@ -103,8 +104,7 @@ func TestIntegration_SearchNewsFindsItemsDatedFromFetch(t *testing.T) {
 		SELECT item.id, 0, 'text', $1::vector FROM item
 	`, dbtest.Vector("1"))
 
-	days := 7
-	rows, err := s.SearchNews(t.Context(), "q", 5, &days, false)
+	rows, err := s.SearchNews(t.Context(), "q", 5, 7, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func TestIntegration_SearchPlans(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, exact := range []bool{false, true} {
-		newsSQL, newsArgs := buildSearchNewsQuery(v, 10, nil, false, exact)
+		newsSQL, newsArgs := buildSearchNewsQuery(v, 10, time.Now().AddDate(0, 0, -30), false, exact)
 		got := plan(newsSQL, newsArgs...)
 		if ordered := strings.Contains(got, "news_chunk_embedding_idx") && strings.Contains(got, "Order By: (embedding <=>"); ordered == exact {
 			t.Errorf("exact = %v, but the plan uses news_chunk_embedding_idx ordering = %v:\n%s", exact, ordered, got)

@@ -15,7 +15,7 @@ func TestIntegration_SearchNewsLeavesOutEvergreenArticles(t *testing.T) {
 	storeNews(t, pool, "evergreen", "1 hour", true, 0.5, dbtest.Vector("1"))
 	dbtest.Exec(t, pool, "UPDATE news_item SET is_news = CASE title WHEN 'news' THEN true WHEN 'evergreen' THEN false END")
 
-	rows, err := s.SearchNews(t.Context(), "q", 10, nil, false)
+	rows, err := s.SearchNews(t.Context(), "q", 10, 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}

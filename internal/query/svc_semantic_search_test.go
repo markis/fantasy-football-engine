@@ -54,7 +54,7 @@ func svcSemanticSearches() []svcSemanticSearch {
 				return r
 			},
 			run: func(s *Service, limit int) ([]map[string]any, error) {
-				return s.SearchNews(context.Background(), "injury", limit, nil, false)
+				return s.SearchNews(context.Background(), "injury", limit, 7, false)
 			},
 		},
 	}
@@ -190,8 +190,7 @@ func TestServiceSearchNewsResultFields(t *testing.T) {
 			},
 		}
 	})
-	days := 7
-	got, err := newSvcWireService(t, wire, "").SearchNews(context.Background(), "q", 2, &days, true)
+	got, err := newSvcWireService(t, wire, "").SearchNews(context.Background(), "q", 2, 7, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +202,7 @@ func TestServiceSearchNewsResultFields(t *testing.T) {
 		{"id": ids[1], "title": "", "url": "", "source": "", "similarity": 0.5},
 	})
 	query := wire.statements("")[0]
-	if !strings.Contains(query.sql, "ni.is_relevant = true") || strings.Join(query.args[1:], ",") != "100,7,2" {
+	if !strings.Contains(query.sql, "ni.is_relevant = true") || len(query.args) != 4 || query.args[1] != "100" || query.args[3] != "2" {
 		t.Errorf("filters are missing: arguments %q in\n%s", query.args, query.sql)
 	}
 }

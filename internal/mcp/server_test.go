@@ -777,49 +777,29 @@ func TestAllRegisteredToolsRequiredValidation(t *testing.T) {
 	}
 }
 
-func TestSearchNewsDaysNull(t *testing.T) {
+func TestSearchNewsDays(t *testing.T) {
 	s := New(":0", nil)
-	var gotDays *int
+	var gotDays int
 	called := false
 	s.registerNewsSearchTool("test_search_news", "test",
-		func(_ context.Context, _ string, _ int, days *int, _ bool) ([]map[string]any, error) {
+		func(_ context.Context, _ string, _, days int, _ bool) ([]map[string]any, error) {
 			called = true
 			gotDays = days
 			return []map[string]any{}, nil
 		})
 
-	// Explicit days: null must leave days == nil (no day filter), not &0.
-	resp := postMCP(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call",`+
-		`"params":{"name":"test_search_news","arguments":{"query":"mahomes","days":null}}}`)
-	if resp["error"] != nil || !called {
-		t.Fatalf("unexpected response: %v (called=%v)", resp, called)
-	}
-	if gotDays != nil {
-		t.Fatalf("days: null must pass nil, got %d", *gotDays)
-	}
-
-	// Explicit numeric days must pass pointer to that value.
-	called = false
-	resp = postMCP(t, s, `{"jsonrpc":"2.0","id":2,"method":"tools/call",`+
-		`"params":{"name":"test_search_news","arguments":{"query":"mahomes","days":7}}}`)
-	if resp["error"] != nil || !called {
-		t.Fatalf("unexpected response: %v (called=%v)", resp, called)
-	}
-	if gotDays == nil || *gotDays != 7 {
-		t.Fatalf("days: 7 must pass &7, got %v", gotDays)
-	}
-
-	// A blank value counts as omitted, as it does for required arguments, and so
-	// does 0, as it does for limit: "from the last 0 days" would match nothing.
-	for _, days := range []string{`""`, "0", "-3"} {
+	// Null and a blank value count as omitted, as they do for required arguments,
+	// and so does 0, as it does for limit: "from the last 0 days" would match
+	// nothing. The query applies the default to a number that is not positive.
+	for days, want := range map[string]int{"7": 7, "null": 0, `""`: 0, "0": 0, "-3": -3} {
 		called = false
-		resp = postMCP(t, s, `{"jsonrpc":"2.0","id":3,"method":"tools/call",`+
+		resp := postMCP(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call",`+
 			`"params":{"name":"test_search_news","arguments":{"query":"mahomes","days":`+days+`}}}`)
 		if resp["error"] != nil || !called {
 			t.Fatalf("days: %s: unexpected response: %v (called=%v)", days, resp, called)
 		}
-		if gotDays != nil {
-			t.Fatalf("days: %s must pass nil, got %d", days, *gotDays)
+		if gotDays != want {
+			t.Errorf("days: %s must pass %d, got %d", days, want, gotDays)
 		}
 	}
 }

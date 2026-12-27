@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // toolCallCase is one tool call and what it has to send to the backends.
@@ -44,6 +45,12 @@ func runToolCallCases(t *testing.T, restBody string, cases []toolCallCase) {
 	}
 }
 
+// daysAgo returns the date on which a news search of the last n days starts, in
+// UTC as the database gets it.
+func daysAgo(n int) string {
+	return time.Now().AddDate(0, 0, -n).UTC().Format(time.DateOnly)
+}
+
 // Each tool has to pass its arguments on, and the defaults its schema promises.
 func TestDatabaseToolArguments(t *testing.T) {
 	const superflexColumn = "r.sf_trade_value"
@@ -51,9 +58,10 @@ func TestDatabaseToolArguments(t *testing.T) {
 		[]toolCallCase{
 			{
 				tool: "search_news", args: `{"query":"allen","limit":3,"days":2,"relevant_only":true}`,
-				want: []string{"FROM news_chunk", "LIMIT '3'", "days => '2'", "is_relevant = true"},
+				want: []string{"FROM news_chunk", "LIMIT '3'", daysAgo(2), "is_relevant = true"},
 			},
-			{tool: "search_news", args: `{"query":"allen"}`, want: []string{"LIMIT '10'"}, unwanted: []string{"make_interval", "is_relevant"}},
+			// This Sleeper API does not say whether it is the season.
+			{tool: "search_news", args: `{"query":"allen"}`, want: []string{"LIMIT '10'", daysAgo(30)}, unwanted: []string{"is_relevant"}},
 			{tool: "get_stories", args: `{"hours":6,"limit":2}`, want: []string{"hours => '6'", "LIMIT '2'"}},
 			{tool: "get_stories", args: `{}`, want: []string{"hours => '24'", "LIMIT '5'"}},
 			{tool: "search_facts", args: `{"query":"allen","limit":4}`, want: []string{"FROM fact f", "LIMIT '4'"}},
@@ -127,7 +135,7 @@ func TestStudyMaterialToolPassesHours(t *testing.T) {
 func TestSemanticSearchToolsEmbedTheQuery(t *testing.T) {
 	backends := newToolBackends(t, "")
 	for tool, wantLen := range map[string]int{"search_news": 3, "search_facts": 2} {
-		callToolOverHTTP(t, backends.server, tool, `{"query":"is allen hurt"}`)
+		callToolOverHTTP(t, backends.server, tool, `{"query":"is allen hurt","days":7}`)
 		sent := backends.take()
 		if len(sent) != wantLen || sent[0] != "embed is allen hurt" {
 			t.Errorf("%s: got requests %q, want %d, starting with the embedded query", tool, sent, wantLen)

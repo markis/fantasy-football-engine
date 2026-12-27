@@ -37,6 +37,7 @@ var (
 const (
 	sportNFL          = "nfl"
 	seasonTypeRegular = "regular"
+	seasonTypePost    = "post"
 	statCategory      = "stat"
 	txnTypeFreeAgent  = "free_agent"
 
@@ -323,7 +324,7 @@ func resolveSeason(
 	when seasonWeek,
 	wantWeek bool,
 ) (seasonWeek, error) {
-	if sport == sportNFL && !slices.Contains([]string{"", "pre", seasonTypeRegular, "post"}, when.seasonType) {
+	if sport == sportNFL && !slices.Contains([]string{"", "pre", seasonTypeRegular, seasonTypePost}, when.seasonType) {
 		return seasonWeek{}, fmt.Errorf("%w, not %q", errGraphQLSeasonType, when.seasonType)
 	}
 	if when.season != "" && (when.week > 0 || !wantWeek) {
