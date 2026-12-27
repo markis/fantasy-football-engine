@@ -349,8 +349,7 @@ func canonicalizeURL(rawURL string) string {
 }
 
 // urlHash hashes the canonical form of rawURL. It returns "" when there is no
-// URL; store that as NULL, because "" takes part in the unique index on
-// (source_id, canonical_url_hash) and would allow one such item per source.
+// URL; store that as NULL, so that such items do not seem to share a link.
 func urlHash(rawURL string) string {
 	c := canonicalizeURL(rawURL)
 	if c == "" {
@@ -488,22 +487,25 @@ func normalizeFeedItem(item *gofeed.Item) normalizedItem {
 	}
 }
 
-// findExistingItem looks up an existing news item by GUID, falling back to
-// canonical URL hash when the GUID doesn't match anything (e.g. a feed
-// changed its GUID format for an already-ingested URL).
-func (f *RSSFetcher) findExistingItem(ctx context.Context, sourceID uuid.UUID, guid, cURLHash string) (*uuid.UUID, error) {
+// findExistingItem looks up the stored article of a feed entry by the entry's GUID.
+// A feed may change the format of its GUIDs, so an unknown one also finds an
+// article with the same link, title and date. The link alone does not tell
+// articles apart: Rotowire links all notes about a player to the player's page.
+func (f *RSSFetcher) findExistingItem(ctx context.Context, sourceID uuid.UUID, n *normalizedItem) (*uuid.UUID, error) {
 	var existingID *uuid.UUID
 	if err := f.pool.QueryRow(ctx,
 		"SELECT id FROM news_item WHERE source_id = $1 AND external_id = $2",
-		sourceID, guid,
+		sourceID, n.guid,
 	).Scan(&existingID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("look up item by guid: %w", err)
 	}
-	if existingID == nil && cURLHash != "" {
-		if err := f.pool.QueryRow(ctx,
-			"SELECT id FROM news_item WHERE source_id = $1 AND canonical_url_hash = $2",
-			sourceID, cURLHash,
-		).Scan(&existingID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if existingID == nil && n.cURLHash != "" {
+		if err := f.pool.QueryRow(ctx, `
+			SELECT id FROM news_item
+			WHERE source_id = $1 AND canonical_url_hash = $2 AND title = $3
+			  AND ($4::timestamptz IS NULL OR published_at = $4)
+			LIMIT 1
+		`, sourceID, n.cURLHash, n.title, n.published).Scan(&existingID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, fmt.Errorf("look up item by canonical url hash: %w", err)
 		}
 	}
@@ -558,14 +560,12 @@ func (f *RSSFetcher) upsertNewsItem(
 ) (bool, bool, error) {
 	n := normalizeFeedItem(item)
 
-	existingID, err := f.findExistingItem(ctx, sourceID, n.guid, n.cURLHash)
+	existingID, err := f.findExistingItem(ctx, sourceID, &n)
 	if err != nil {
 		return false, false, err
 	}
 	if existingID != nil {
-		changed, uerr := f.updateExistingItem(ctx, existingID, &n.link, &n.cURL, util.NilIfEmpty(&n.cURLHash),
-			&n.title, &n.author, n.published, n.publishedInferred, &n.contentHTML, &n.contentText,
-			&n.summaryShort, &n.cHash, &n.simhash, rawDocID, n.bodyStatus)
+		changed, uerr := f.updateExistingItem(ctx, *existingID, rawDocID, &n)
 		// Evergreen items must stay retired even on re-ingest (a fresh pubDate
 		// update would otherwise leave a previously-de-flagged row flagged again
 		// if it was ever re-enriched). Force de-flag.
@@ -591,19 +591,17 @@ func isLongerContent(existingRuneLen int, newText string) bool {
 	return utf8.RuneCountInString(newText) > existingRuneLen
 }
 
-// updateExistingItem updates an existing news item if new content is longer.
-func (f *RSSFetcher) updateExistingItem(ctx context.Context, existingID *uuid.UUID,
-	link, cURL, cURLHash, title, author *string, published any, publishedInferred bool,
-	contentHTML, contentText, summaryShort, cHash *string, sh *int64, rawDocID uuid.UUID, bodyStatus string,
-) (bool, error) {
+// updateExistingItem stores what the feed says now about a known item. Its text
+// replaces the stored one only if it is longer.
+func (f *RSSFetcher) updateExistingItem(ctx context.Context, id, rawDocID uuid.UUID, n *normalizedItem) (bool, error) {
 	// Query existing content length (Postgres length() returns rune count).
 	var existingTextLen int
 	q := "SELECT COALESCE(length(content_text), 0) FROM news_item WHERE id = $1"
-	if err := f.pool.QueryRow(ctx, q, *existingID).Scan(&existingTextLen); err != nil {
-		return false, fmt.Errorf("query content length of news item %s: %w", *existingID, err)
+	if err := f.pool.QueryRow(ctx, q, id).Scan(&existingTextLen); err != nil {
+		return false, fmt.Errorf("query content length of news item %s: %w", id, err)
 	}
 
-	if isLongerContent(existingTextLen, *contentText) {
+	if isLongerContent(existingTextLen, n.contentText) {
 		// Update with longer content and its derived hashes/fetch status. An
 		// item that gave no facts or no story from the old text is queued again.
 		_, err := f.pool.Exec(ctx, `
@@ -614,14 +612,15 @@ func (f *RSSFetcher) updateExistingItem(ctx context.Context, existingID *uuid.UU
 				content_html = $8, content_text = $9, content_markdown = $10,
 				summary_short = $11, content_hash = $12, simhash = $13,
 				raw_document_id = $14, body_fetch_status = $15, fetched_at = now(),
+				external_id = $17,
 				facts_extracted_at = NULL,
 				news_story_generated_at = CASE WHEN news_story IS NOT NULL THEN news_story_generated_at END,
 				news_story_model = CASE WHEN news_story IS NOT NULL THEN news_story_model END
 			WHERE id = $16
-		`, link, cURL, cURLHash, title, author, published, publishedInferred,
-			contentHTML, contentText, contentHTML, summaryShort, cHash, sh, rawDocID, bodyStatus, *existingID)
+		`, n.link, n.cURL, util.NilIfEmpty(&n.cURLHash), n.title, n.author, n.published, n.publishedInferred,
+			n.contentHTML, n.contentText, n.contentHTML, n.summaryShort, n.cHash, n.simhash, rawDocID, n.bodyStatus, id, n.guid)
 		if err != nil {
-			return false, fmt.Errorf("update news item %s: %w", *existingID, err)
+			return false, fmt.Errorf("update news item %s: %w", id, err)
 		}
 	} else {
 		// Preserve existing full-body content; only refresh feed metadata. Every
@@ -634,6 +633,7 @@ func (f *RSSFetcher) updateExistingItem(ctx context.Context, existingID *uuid.UU
 				title = $4, author = $5, published_at = COALESCE($6, published_at),
 				published_at_inferred = CASE WHEN $6 IS NULL THEN published_at_inferred ELSE $7 END,
 				summary_short = $8, raw_document_id = $9, fetched_at = now(),
+				external_id = $13,
 				content_hash = CASE WHEN title IS DISTINCT FROM $4
 					THEN md5($4 || COALESCE(content_text, '')) ELSE content_hash END,
 				body_fetch_status = CASE
@@ -641,10 +641,10 @@ func (f *RSSFetcher) updateExistingItem(ctx context.Context, existingID *uuid.UU
 					 AND (title IS DISTINCT FROM $4 OR summary_short IS DISTINCT FROM $8)
 					THEN 'pending' ELSE body_fetch_status END
 			WHERE id = $10
-		`, link, cURL, cURLHash, title, author, published, publishedInferred,
-			summaryShort, rawDocID, *existingID, bodyStatus, maxBodyAttempts)
+		`, n.link, n.cURL, util.NilIfEmpty(&n.cURLHash), n.title, n.author, n.published, n.publishedInferred,
+			n.summaryShort, rawDocID, id, n.bodyStatus, maxBodyAttempts, n.guid)
 		if err != nil {
-			return false, fmt.Errorf("update news item %s: %w", *existingID, err)
+			return false, fmt.Errorf("update news item %s: %w", id, err)
 		}
 	}
 	return true, nil

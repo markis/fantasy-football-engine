@@ -24,7 +24,7 @@ import (
 	"ff-engine/internal/util"
 )
 
-var errBotBlockedHost = errors.New("bot-blocked host")
+var errSkippedHost = errors.New("pages of this host are not downloaded")
 
 // BodyFetcher downloads full article bodies for news items.
 type BodyFetcher struct {
@@ -47,16 +47,16 @@ func (b *BodyFetcher) httpClient() *http.Client {
 	return telemetry.NewSafeHTTPClient(20*time.Second, checkBodyFetchURL)
 }
 
-func isBotBlockedHost(u *url.URL) bool {
+func isSkippedHost(u *url.URL) bool {
 	if u == nil {
 		return false
 	}
-	return botBlockedHosts[strings.ToLower(u.Hostname())]
+	return skippedHosts[strings.ToLower(u.Hostname())]
 }
 
 func checkBodyFetchURL(u *url.URL) error {
-	if isBotBlockedHost(u) {
-		return fmt.Errorf("%w: %s", errBotBlockedHost, u.Hostname())
+	if isSkippedHost(u) {
+		return fmt.Errorf("%w: %s", errSkippedHost, u.Hostname())
 	}
 	return nil
 }
@@ -74,8 +74,11 @@ const (
 	maxBodyFetchBytes = 5 << 20 // 5 MiB
 )
 
-var botBlockedHosts = map[string]bool{
-	"www.espn.com": true,
+// skippedHosts are sites whose articles keep the text of the feed. ESPN refuses
+// bots. Rotowire's feed holds the whole note, and links to the player's profile.
+var skippedHosts = map[string]bool{
+	"www.espn.com":     true,
+	"www.rotowire.com": true,
 }
 
 // errBodyUnavailable is a failure that may be gone on the next try.
@@ -127,7 +130,7 @@ func classifyBodyHTTPStatus(statusCode int) bodyFetchOutcome {
 // anything else is a network failure.
 func classifyBodyFetchError(err error) bodyFetchOutcome {
 	for _, refused := range []error{
-		errBotBlockedHost, telemetry.ErrBlockedAddress, telemetry.ErrDisallowedScheme,
+		errSkippedHost, telemetry.ErrBlockedAddress, telemetry.ErrDisallowedScheme,
 		telemetry.ErrMissingHost, telemetry.ErrTooManyRedirects,
 	} {
 		if errors.Is(err, refused) {
@@ -273,14 +276,14 @@ func (b *BodyFetcher) loadPendingItems(ctx context.Context, limit int) ([]pendin
 }
 
 // mayRequest reports whether an article may be requested at all: its URL is not
-// an internal one, and its site does not refuse every bot.
+// an internal one, and its site is not one of the skipped hosts.
 func mayRequest(rawURL string) bool {
 	parsed, err := telemetry.ValidateExternalURL(rawURL)
-	return err == nil && !isBotBlockedHost(parsed)
+	return err == nil && !isSkippedHost(parsed)
 }
 
 // fetchArticleHTML downloads raw HTML for a single URL, distinguishing
-// transient HTTP/network failures from permanent ones (4xx, bot-blocked hosts,
+// transient HTTP/network failures from permanent ones (4xx, skipped hosts,
 // non-HTML Content-Type, or stub bodies).
 func (b *BodyFetcher) fetchArticleHTML(ctx context.Context, rawURL string) (string, bodyFetchOutcome) {
 	if !mayRequest(rawURL) {
