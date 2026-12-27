@@ -10,7 +10,7 @@ This is the project's only evaluation suite (`make eval`). It is deliberately LL
 eval/
 ├── promptfooconfig.yaml        # Canonical Promptfoo config (native openai:chat + google:gemini-3.8-flash MCP)
 ├── promptfooconfig.agent.yaml  # Multi-turn MCP agent loop config (default for make eval, up to 10 turns)
-├── promptfooconfig.ci.yaml     # Gateway-only copy the GitHub Actions workflow runs
+├── baseline-rates.json         # Recorded pass rates that later runs are compared with
 ├── .env.example                # Environment template (endpoints, gateway, Gemini, judge)
 ├── prompts/
 │   ├── mcp_assistant.json      # Minimal neutral system + user prompt (no skill workarounds)
@@ -107,16 +107,15 @@ Notes for gateway-only runs:
 
 ## GitHub Actions
 
-`.github/workflows/eval.yml` runs the suite with
-[`promptfoo/promptfoo-action@v1`](https://github.com/promptfoo/promptfoo-action)
-on manual dispatch. The action calls
-`promptfoo eval` directly, so it does not load `eval/.env`, run
-`scripts/run-eval.mjs`'s MCP preflight or league discovery, or apply
-`--filter-providers`. It therefore runs
-[`promptfooconfig.ci.yaml`](promptfooconfig.ci.yaml): a copy of the agent
-config with the Gemini provider only. The deployed MCP server is driven by
-Gemini through `GEMINI_API_KEY`, with no LLM gateway in the path, and the judge
-is `gemini-3.5-flash-lite` on the same OpenAI-compatible endpoint.
+`.github/workflows/eval.yml` runs `make eval` on manual dispatch, with the same rules as
+a local run: every case runs three times and unclear ones up to ten times, and the job
+fails if a case is worse than its [baseline](#baseline). Gemini drives the deployed MCP
+server through `GEMINI_API_KEY`, with no LLM gateway in the path, and the judge is
+`gemini-3.5-flash-lite` on the OpenAI-compatible endpoint of the same API.
+
+```bash
+gh workflow run eval.yml               # -f runs=10 for ten runs of every case
+```
 
 Configure the workflow under **Settings → Secrets and variables → Actions**:
 
@@ -126,25 +125,22 @@ Configure the workflow under **Settings → Secrets and variables → Actions**:
 | `EVAL_MCP_AUTH_TOKEN` | secret | Bearer token when `server.mcpAuthToken` is enabled (optional) |
 | `GEMINI_API_KEY` | secret | Candidate and judge key |
 | `EVAL_GEMINI_MODEL` | variable | Candidate model (default `gemini-3.8-flash`; the judge stays `gemini-3.5-flash-lite`) |
-| `EVAL_SLEEPER_USER_ID`, `EVAL_LEAGUE_ID`, `EVAL_SUPERFLEX_LEAGUE_ID`, `EVAL_LEAGUEMATE_USERNAME` | variables | Test context the action cannot discover |
+| `EVAL_SLEEPER_USER_ID`, `EVAL_LEAGUE_ID`, `EVAL_SUPERFLEX_LEAGUE_ID`, `EVAL_LEAGUEMATE_USERNAME` | variables | Test context. Without them the runner picks one from the live server, and another league can change the rates |
 | `EVAL_RUNNER` | variable | Runner label (default `ubuntu-latest`) |
 
 Runs on `ubuntu-latest` by default; set `EVAL_RUNNER` to use a self-hosted
 runner instead. A `preflight` job fails fast when the configuration is missing
 or the endpoint is unreachable, so a misconfiguration cannot look like a pass.
-Runs use `repeat: 3` + `repeat-min-pass: 1` and `--no-cache`: a 2/3 flake is
-reported, only 0/3 fails, and a run against the deployed server never replays a
-cached completion. The action does not compare with the [baseline](#baseline); only
-`make eval` does.
 
-Every run uploads a `promptfoo-<run id>` artifact: the eval database from
-`PROMPTFOO_CONFIG_DIR`. It holds the per-case JSON (tool calls, outputs,
-assertion reasons, latency) that the action's console table omits, which is what
-you need when the repeat check fails. Download it and open it with:
+The log shows the pass rates. A run also uploads two artifacts:
 
-```bash
-PROMPTFOO_CONFIG_DIR=<downloaded dir> npx --yes promptfoo@0.128.0 view
-```
+- `rates-<run id>`: the rates, turns and prompt tokens of each case, without the answers.
+- `promptfoo-<run id>`: the eval database from `PROMPTFOO_CONFIG_DIR`, with the tool calls,
+  answers and assertion reasons. That is what you need when a case fails:
+
+  ```bash
+  PROMPTFOO_CONFIG_DIR=<downloaded dir> npx --yes promptfoo@0.128.0 view
+  ```
 
 ## Environment Variables
 
@@ -235,8 +231,7 @@ measured is the running engine: `engineVersion` is the version that it reports, 
 `gitSha`, because a change that is not deployed cannot show in the results, and when the
 engine names no commit, as a local build (`dev`) does.
 
-Every answer has the version too, as `metadata.engineVersion`. The GitHub workflow does
-not use the runner, so in its artifact this is the only record of the engine.
+Every answer has the version too, as `metadata.engineVersion`.
 
 `PF_RUNS=3 make eval` runs every case three times and writes a `*-rates.json`
 summary with a `passes/runs` rate per case and provider, and the `turns` and
@@ -259,6 +254,15 @@ Promptfoo UI.
 ```bash
 PF_RUNS=3 make eval   # every case three times, unclear ones ten times
 make eval-baseline    # record these rates in eval/baseline-rates.json, then commit it
+```
+
+The committed baseline was recorded by the GitHub workflow, so it holds for runs with
+Gemini and its judge. To record a new one there:
+
+```bash
+gh workflow run eval.yml -f runs=10
+gh run download <run id> -n rates-<run id> -D eval/results   # once it has finished
+make eval-baseline RATES=eval/results/<name>-rates.json
 ```
 
 The baseline has the pass rate, turns and prompt tokens of each case, and names the
