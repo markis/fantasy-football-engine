@@ -84,8 +84,8 @@ func argSchema[In any](defaults map[string]any) *jsonschema.Schema {
 	return schema
 }
 
-// decodeArgs decodes the arguments of a call. Numbers stay as they are written, because
-// a float64 does not tell whether it has all of their digits.
+// decodeArgs decodes the arguments of a call. Numbers stay as they are written: one that is
+// too large for a float64 would fail here, where nothing names the argument.
 func decodeArgs(raw json.RawMessage) (map[string]any, error) {
 	var args map[string]any
 	if len(raw) > 0 {
@@ -104,9 +104,10 @@ func decodeArgs(raw json.RawMessage) (map[string]any, error) {
 // checkArgs fits the arguments of a call to the schema and adds the defaults. If they
 // cannot fit, it returns what the model has to know to correct the call.
 //
-// An argument that is null counts as left out, and so does a blank string, except for a
-// list or an unknown argument: there the model may have failed to fill in a value, and a
-// call that adds and drops players must not become one that only drops some.
+// An argument that is null counts as left out, because clients send it for those that they
+// do not set. So does a blank string, except for a list or an unknown argument: there the
+// model may have failed to fill in a value, and a call that adds and drops players must
+// not become one that only drops some.
 func checkArgs(args map[string]any, resolved *jsonschema.Resolved) string {
 	schema := resolved.Schema()
 	for name, value := range args {
@@ -130,16 +131,18 @@ func checkArgs(args map[string]any, resolved *jsonschema.Resolved) string {
 	return ""
 }
 
-// maxExactInt bounds the integers that a JSON number can carry: from 2^53 on, a client
-// that keeps numbers as float64, as JavaScript does, may have sent a neighbor.
+// maxExactInt bounds the integers that a call can carry. From 2^53 on, a client that keeps
+// numbers as float64, as JavaScript does, may have sent a neighbor. The bound also holds for
+// an integer in a string, so that the tools can add two of them without an overflow.
 const maxExactInt = 1 << 53
 
-// inexactNumber stands for a number that may have lost digits. It fits no schema.
+// inexactNumber stands for a number that is too large to be exact. It fits no schema.
 type inexactNumber struct{}
 
 // fitArg returns value in the type that the schema wants, if it can only mean one thing:
-// an id that is a whole number becomes a string, and a string of digits an integer.
-// Anything else stays as it is, for the validator to refuse.
+// an id that is a whole number becomes a string, and a string of digits an integer. A
+// number is read as a float64, which drops a fraction that is too small for it. Anything
+// else stays as it is, for the validator to refuse.
 func fitArg(value any, want *jsonschema.Schema) any {
 	switch value := value.(type) {
 	case json.Number:
@@ -153,7 +156,8 @@ func fitArg(value any, want *jsonschema.Schema) any {
 		}
 		return number
 	case string:
-		if number, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64); err == nil && want.Type == "integer" {
+		number, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+		if err == nil && want.Type == "integer" && math.Abs(float64(number)) < maxExactInt {
 			return number
 		}
 	case []any:

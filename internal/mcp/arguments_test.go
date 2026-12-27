@@ -50,6 +50,7 @@ func TestArgumentsAreFittedToTheSchema(t *testing.T) {
 		`{"count":"7"}`:                `{"count":7}`,
 		`{"count":" -7 "}`:             `{"count":-7}`,
 		`{"count":9007199254740991}`:   `{"count":9007199254740991}`,
+		`{"count":"9007199254740991"}`: `{"count":9007199254740991}`,
 		`{"id":42}`:                    `{"id":"42","count":3}`,
 		`{"id":4.2e1}`:                 `{"id":"42","count":3}`,
 		`{"id":"42"}`:                  `{"id":"42","count":3}`,
@@ -85,8 +86,12 @@ func TestArgumentsThatDoNotFitAreRefused(t *testing.T) {
 	s := newArgsServer(t)
 	for arg, values := range map[string][]string{
 		// A number from 2^53 on may have lost digits on its way.
-		"count": {`7.5`, `"7.5"`, `"7.0"`, `"x"`, `true`, `[7]`, `{}`, `1e30`, `9007199254740992`, `1e400`, `"9223372036854775808"`},
-		"id":    {`7.5`, `true`, `["42"]`, `{}`, `1048273645182734336`, `9007199254740992`, `-1e30`, `1e400`},
+		"count": {
+			`7.5`, `"7.5"`, `"7.0"`, `"x"`, `true`, `[7]`, `{}`, `1e30`, `9007199254740992`, `1e400`,
+			// The bound also holds for an integer in a string: a tool could overflow with more.
+			`"9007199254740992"`, `"-9007199254740992"`, `"9223372036854775808"`,
+		},
+		"id": {`7.5`, `true`, `["42"]`, `{}`, `1048273645182734336`, `9007199254740992`, `-1e30`, `1e400`},
 		"ids": {
 			`"1"`, `1`, `{}`, `[null]`, `["1",null]`, `[7.5]`, `[true]`, `[["1"]]`, `[1048273645182734336]`, `[1e400]`, `["1","2","3"]`,
 			// Blank could stand for a value that the model did not find. Without the list,
