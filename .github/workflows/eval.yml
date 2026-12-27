@@ -7,18 +7,22 @@ name: "eval"
 # unreachable endpoint so a misconfiguration cannot look green.
 on:
   workflow_dispatch:
+    inputs:
+      runs:
+        description: "Runs of each case (10 to record a baseline)"
+        type: number
+        default: 3
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
-# Passed through to promptfoo: the action forwards every workflow env var to
-# the CLI, and the configs read these through Nunjucks/env lookups.
+# What eval/.env holds for a local `make eval`.
 env:
   MCP_ENDPOINT: ${{ vars.MCP_ENDPOINT }}
   MCP_AUTH_TOKEN: ${{ secrets.EVAL_MCP_AUTH_TOKEN }}
-  # No AGENT_GATEWAY_* here on purpose: promptfooconfig.ci.yaml selects the
-  # Gemini provider, and the judge uses the same OpenAI-compatible endpoint.
+  # No AGENT_GATEWAY_* here on purpose: with only this key, the runner selects the
+  # Gemini provider. The judge uses the OpenAI-compatible endpoint of the same API.
   GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
   GEMINI_MODEL: ${{ vars.EVAL_GEMINI_MODEL || 'gemini-3.8-flash' }}
   # Fixed, like eval/.env.example pins its judge: keep the grader constant when
@@ -33,8 +37,11 @@ env:
   PF_JUDGE_MAX_PER_CALL_CHARS: "6000"
   PF_JUDGE_MAX_TOTAL_CHARS: "40000"
   PF_MAX_TURNS: "10"
-  # promptfoo/promptfoo-action runs promptfoo directly, so run-eval.mjs cannot
-  # discover these from the live server: they must be set explicitly.
+  PF_RUNS: ${{ inputs.runs }}
+  # The log of a public repository is public: it gets the pass rates, not the answers.
+  PF_ARGS: "--no-table --no-progress-bar --no-share"
+  # Unset, the runner picks these from the live server. Set, every run asks about the
+  # same leagues, so that its rates can be compared with the baseline.
   SLEEPER_USER_ID: ${{ vars.EVAL_SLEEPER_USER_ID }}
   EVAL_LEAGUE_ID: ${{ vars.EVAL_LEAGUE_ID }}
   EVAL_SUPERFLEX_LEAGUE_ID: ${{ vars.EVAL_SUPERFLEX_LEAGUE_ID }}
@@ -88,30 +95,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Run Promptfoo evaluation
-        # promptfoo stores the eval record (per-case JSON with every assertion
-        # reason) in promptfoo.db here. The action deletes its own -o file, so
-        # this directory is what makes a failed run diagnosable; it is uploaded
-        # as an artifact below.
+      - name: Run the suite
+        # Fails if a case is worse than in eval/baseline-rates.json, as on any machine.
         env:
+          # promptfoo stores the eval record (per-case JSON with every assertion
+          # reason) in promptfoo.db here. That makes a failed run diagnosable, so
+          # it is uploaded as an artifact below.
           PROMPTFOO_CONFIG_DIR: ${{ runner.temp }}/promptfoo
-        # Same promptfoo release as Makefile PROMPTFOO_VERSION: the configs
-        # target that schema, and `latest` drifts.
-        uses: promptfoo/promptfoo-action@f995424d723495ad12bea6d34d30be3070ff0d48 # v1.3.5
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          config: eval/promptfooconfig.ci.yaml
-          promptfoo-version: "0.128.0"
-          # The suite measures the deployed server, not this checkout: a cached
-          # completion would replay an old server's answers and hide a regression.
-          no-cache: "true"
-          # 3 runs per case, 1 required. This is the rule PF_RUNS=3 make eval
-          # applies without a baseline: a 2/3 flake is reported, only a case that
-          # passes none of its runs fails the job. The action cannot compare with
-          # eval/baseline-rates.json.
-          repeat: "3"
-          repeat-min-pass: "1"
-          no-progress-bar: "true"
+        run: make eval
 
       - name: Upload promptfoo results
         # always(): the run that needs diagnosing is the one that failed.
@@ -120,4 +111,13 @@ jobs:
         with:
           name: promptfoo-${{ github.run_id }}
           path: ${{ runner.temp }}/promptfoo
+          if-no-files-found: ignore
+
+      - name: Upload pass rates
+        # Without the answers, so this one can stay when the other is deleted.
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rates-${{ github.run_id }}
+          path: eval/results/*-rates.json
           if-no-files-found: ignore

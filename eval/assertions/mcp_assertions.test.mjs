@@ -605,7 +605,7 @@ test('every config gives the model and the assertions the date', () => {
 
   const read = (name) => fs.readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
   assert.match(read('prompts/mcp_assistant.json'), /\{\{ today \}\}/);
-  for (const config of ['promptfooconfig.yaml', 'promptfooconfig.agent.yaml', 'promptfooconfig.ci.yaml']) {
+  for (const config of ['promptfooconfig.yaml', 'promptfooconfig.agent.yaml']) {
     assert.match(read(config), /^defaultTest:\n  vars:\n    today: file:\/\/prompts\/today\.js$/m, config);
   }
 });

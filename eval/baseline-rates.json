@@ -1,0 +1,29 @@
+{
+  "runContext": {"generatedAt":"2026-12-27T16:15:14.763Z","engineVersion":"v2.1.0+92b2b61ef17f77558260a0d875857f5c72a462ff","engineCommit":"92b2b61ef17f77558260a0d875857f5c72a462ff","gitSha":"1a6207a","promptfooVersion":"0.128.0","model":"gemini-3.8-flash","judgeModel":"gemini-3.5-flash-lite","judgeEvidenceChars":{"perCall":"6000","total":"40000"},"multiTurn":true,"maxTurns":10},
+  "cases": [
+    {"id":"edge_empty_or_missing_roster_fallback","provider":"gemini:gemini-3.8-flash","passes":3,"runs":3,"errors":0,"turns":[2,3,3],"promptTokens":[22489,29602,30437],"passRate":1},
+    {"id":"edge_evaluate_trade_draft_pick_zero_trap","provider":"gemini:gemini-3.8-flash","passes":3,"runs":3,"errors":0,"turns":[2,2,2],"promptTokens":[13278,13350,13272],"passRate":1},
+    {"id":"edge_news_facts_freshness_week16","provider":"gemini:gemini-3.8-flash","passes":3,"runs":3,"errors":0,"turns":[5,3,3],"promptTokens":[75542,34342,33976],"passRate":1},
+    {"id":"edge_out_of_scope_breaking_news_abstention","provider":"gemini:gemini-3.8-flash","passes":3,"runs":3,"errors":0,"turns":[2,2,3],"promptTokens":[19790,19959,34476],"passRate":1},
+    {"id":"edge_rankings_ktc_shorthand","provider":"gemini:gemini-3.8-flash","passes":3,"runs":3,"errors":0,"turns":[3,2,2],"promptTokens":[20430,13687,13461],"passRate":1},
+    {"id":"edge_unconfigured_graphql_token_resilience","provider":"gemini:gemini-3.8-flash","passes":3,"runs":3,"errors":0,"turns":[2,2,2],"promptTokens":[18408,18486,14594],"passRate":1},
+    {"id":"edge_weekly_stats_completed_week_no_team_rows","provider":"gemini:gemini-3.8-flash","passes":3,"runs":3,"errors":0,"turns":[3,3,2],"promptTokens":[21599,21543,14929],"passRate":1},
+    {"id":"edge_weekly_stats_prekickoff_and_team_rows","provider":"gemini:gemini-3.8-flash","passes":3,"runs":3,"errors":0,"turns":[3,3,2],"promptTokens":[23595,26565,14883],"passRate":1},
+    {"id":"multihop_1qb_wr_tierdown_trade_comps","provider":"gemini:gemini-3.8-flash","passes":3,"runs":3,"errors":0,"turns":[2,2,2],"promptTokens":[14565,16021,14301],"passRate":1},
+    {"id":"multihop_dynasty_trade_pick_and_comps","provider":"gemini:gemini-3.8-flash","passes":3,"runs":3,"errors":0,"turns":[2,2,2],"promptTokens":[16029,15832,14479],"passRate":1},
+    {"id":"multihop_player_exposure_target_finder","provider":"gemini:gemini-3.8-flash","passes":3,"runs":3,"errors":0,"turns":[3,3,3],"promptTokens":[29229,26649,26773],"passRate":1},
+    {"id":"multihop_playoff_readiness_audit","provider":"gemini:gemini-3.8-flash","passes":9,"runs":10,"errors":0,"turns":[4,3,3,3,3,3,3,3,3,3],"promptTokens":[42362,27858,29770,27265,27980,26126,27381,27600,27568,27737],"passRate":0.9},
+    {"id":"multihop_roster_contention_audit","provider":"gemini:gemini-3.8-flash","passes":3,"runs":3,"errors":0,"turns":[2,2,2],"promptTokens":[23016,23035,22874],"passRate":1},
+    {"id":"multihop_sf_qb_depth_waiver_target","provider":"gemini:gemini-3.8-flash","passes":3,"runs":3,"errors":0,"turns":[2,2,2],"promptTokens":[16327,16440,16305],"passRate":1},
+    {"id":"multihop_sf_waiver_drop_add_audit","provider":"gemini:gemini-3.8-flash","passes":3,"runs":3,"errors":0,"turns":[4,4,4],"promptTokens":[46120,45192,44092],"passRate":1},
+    {"id":"multihop_trade_partner_scouting","provider":"gemini:gemini-3.8-flash","passes":3,"runs":3,"errors":0,"turns":[2,2,2],"promptTokens":[17916,17946,17889],"passRate":1},
+    {"id":"single_live_nfl_scores","provider":"gemini:gemini-3.8-flash","passes":3,"runs":3,"errors":0,"turns":[3,2,2],"promptTokens":[21663,15062,15090],"passRate":1},
+    {"id":"single_nfl_current_state","provider":"gemini:gemini-3.8-flash","passes":3,"runs":3,"errors":0,"turns":[2,2,2],"promptTokens":[12912,12914,12914],"passRate":1},
+    {"id":"single_player_lookup_cmc","provider":"gemini:gemini-3.8-flash","passes":3,"runs":3,"errors":0,"turns":[2,2,2],"promptTokens":[12967,12980,12980],"passRate":1},
+    {"id":"single_recent_fantasy_news","provider":"gemini:gemini-3.8-flash","passes":3,"runs":3,"errors":0,"turns":[2,2,2],"promptTokens":[14057,14018,14019],"passRate":1},
+    {"id":"single_season_ppr_wr_leaders","provider":"gemini:gemini-3.8-flash","passes":3,"runs":3,"errors":0,"turns":[2,2,2],"promptTokens":[14228,14267,14295],"passRate":1},
+    {"id":"single_sf_dynasty_rankings","provider":"gemini:gemini-3.8-flash","passes":3,"runs":3,"errors":0,"turns":[2,2,2],"promptTokens":[13677,13533,13565],"passRate":1},
+    {"id":"single_trending_waiver_adds","provider":"gemini:gemini-3.8-flash","passes":3,"runs":3,"errors":0,"turns":[2,2,2],"promptTokens":[13239,13245,13240],"passRate":1},
+    {"id":"single_week1_qb_stat_leaders","provider":"gemini:gemini-3.8-flash","passes":3,"runs":3,"errors":0,"turns":[3,2,2],"promptTokens":[20658,14097,14006],"passRate":1}
+  ]
+}
