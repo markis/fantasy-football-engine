@@ -3,27 +3,64 @@ package mcp
 import (
 	"context"
 
+	"github.com/google/jsonschema-go/jsonschema"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"ff-engine/internal/query"
 )
 
-// teamUser returns the user whose team a call is about.
-func (s *Server) teamUser(args map[string]any) string {
-	if userID := getStr(args, paramUserID); userID != "" {
-		return userID
+// teamArgs name a team of a league by its manager, see teamSchema.
+type teamArgs struct {
+	LeagueID string `json:"league_id"`
+	UserID   string `json:"user_id,omitempty"`
+}
+
+// superflexArg is for a tool that prices the players of a league.
+type superflexArg struct {
+	Superflex *bool `json:"superflex,omitempty" jsonschema:"Whether the league can start two quarterbacks. Omit it to use the league's own format; without a league it is false. Ignored for a league with a configured FantasyCalc market, which decides the format"`
+}
+
+type lineupArgs struct {
+	teamArgs
+
+	Week int `json:"week,omitempty" jsonschema:"NFL week; omit it for the current one. For a past week, taxi and reserve are still those of today"`
+}
+
+type rosterValueArgs struct {
+	teamArgs
+	superflexArg
+}
+
+type tradeArgs struct {
+	Give     []string `json:"give"                jsonschema:"Players, by name or Sleeper player ID, and draft picks, one per item. A pick is \"2027 1st\", or \"2027 early 1st\" (early, mid or late) if its place in the round is known"`
+	Get      []string `json:"get"`
+	LeagueID string   `json:"league_id,omitempty"`
+	superflexArg
+}
+
+type leagueValueArgs struct {
+	LeagueID       string   `json:"league_id"`
+	UserIDs        []string `json:"user_ids,omitempty"        jsonschema:"Sleeper user IDs to price; omit for every team in the league"`
+	RosterID       int      `json:"roster_id,omitempty"       jsonschema:"Price only this roster; cannot be combined with user_ids"`
+	IncludePlayers bool     `json:"include_players,omitempty" jsonschema:"Return each team's full roster instead of its top_players, about 3 KB per team"`
+	TopPlayers     int      `json:"top_players,omitempty"     jsonschema:"Players per team without include_players, at most 10"`
+	superflexArg
+}
+
+// teamSchema returns the schema for a tool that takes teamArgs. Without a configured
+// user, a call has to name one.
+func teamSchema[In any](s *Server) *jsonschema.Schema {
+	if s.cfg.DefaultUserID != "" {
+		return argSchema[In](map[string]any{paramUserID: s.cfg.DefaultUserID})
 	}
-	return s.cfg.DefaultUserID
+	schema := argSchema[In](nil)
+	schema.Required = append(schema.Required, paramUserID)
+	return schema
 }
 
 // registerTeamTools registers the lineup, roster and trade assessment tools.
 func (s *Server) registerTeamTools() {
-	userIDProp := map[string]any{schemaType: schemaTypeString}
-	required := []string{paramLeagueID}
-	if s.cfg.DefaultUserID != "" {
-		userIDProp[schemaDefault] = s.cfg.DefaultUserID
-	} else {
-		required = append(required, paramUserID)
-	}
-	s.registerTool(Tool{
+	addTool(s, &sdk.Tool{
 		Name: "get_lineup",
 		Description: "Get a fantasy team's week in one call: who starts, who sits, who is hurt and who the opponent is. " +
 			"Every player has a name, position, NFL team, slot, injury_status and points, and both teams have their " +
@@ -31,52 +68,27 @@ func (s *Server) registerTeamTools() {
 			"slot (starter, bench, taxi or reserve) is where the manager put the player, and only injury_status is an " +
 			"NFL designation. empty_starter_slots counts lineup spots without a player. opponent is null in a week " +
 			"without a matchup; pass its user_id for that team's players.",
-		InputSchema: map[string]any{
-			schemaType: schemaTypeObject,
-			schemaProperties: map[string]any{
-				paramLeagueID: map[string]any{schemaType: schemaTypeString},
-				paramUserID:   userIDProp,
-				paramWeek: map[string]any{
-					schemaType: schemaTypeInteger,
-					schemaDescription: "NFL week; omit it for the current one. For a past week, taxi and reserve are " +
-						"still those of today",
-				},
-			},
-			schemaRequired: required,
-		},
-		Annotations: map[string]any{readOnlyHint: true},
-		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			return s.query.GetLineup(ctx, getStr(args, paramLeagueID), s.teamUser(args), getInt(args, paramWeek, 0))
-		},
+		InputSchema: teamSchema[lineupArgs](s),
+		Annotations: readOnly,
+	}, func(ctx context.Context, in lineupArgs) (any, error) {
+		return s.query.GetLineup(ctx, in.LeagueID, in.UserID, in.Week)
 	})
-	s.registerTool(Tool{
+	addTool(s, &sdk.Tool{
 		Name: "evaluate_roster",
 		Description: "Get a user's roster in a league with trade values, and what it adds up to: value_by_position, " +
 			"age_bands, win_now (the value today) and future (what is left of it as the players age). zone is the " +
 			"team's place among all teams of the league by those two: CONTENDER, WIN-NOW-AGING, FRINGE/RETOOL (the " +
 			"middle), REBUILDING or TANKING. Quote these instead of adding up players. " + descValueSource +
 			"Returns data only — the agent does the reasoning.",
-		InputSchema: map[string]any{
-			schemaType: schemaTypeObject,
-			schemaProperties: map[string]any{
-				paramLeagueID:  map[string]any{schemaType: schemaTypeString},
-				paramUserID:    userIDProp,
-				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDescription: descLeagueSuperflex},
-			},
-			schemaRequired: required,
-		},
-		Annotations: map[string]any{readOnlyHint: true},
-		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			return s.query.EvaluateRoster(ctx, getStr(args, paramLeagueID), s.teamUser(args), optionalSuperflex(args))
-		},
+		InputSchema: teamSchema[rosterValueArgs](s),
+		Annotations: readOnly,
+	}, func(ctx context.Context, in rosterValueArgs) (any, error) {
+		return s.query.EvaluateRoster(ctx, in.LeagueID, in.UserID, in.Superflex)
 	})
 
-	tradeItems := map[string]any{
-		schemaType: schemaTypeArray, schemaItems: map[string]any{schemaType: schemaTypeString},
-		schemaDescription: "Players, by name or Sleeper player ID, and draft picks, one per item. A pick is \"2027 1st\", " +
-			"or \"2027 early 1st\" (early, mid or late) if its place in the round is known",
-	}
-	s.registerTool(Tool{
+	trade := argSchema[tradeArgs](nil)
+	trade.Properties["get"].Description = trade.Properties["give"].Description
+	addTool(s, &sdk.Tool{
 		Name: "evaluate_trade",
 		Description: "Evaluate a dynasty trade proposal. Returns structured data: both sides' players and draft " +
 			"picks with trade values, totals, value_delta, and a recommendation. " + descValueSource +
@@ -84,27 +96,18 @@ func (s *Server) registerTeamTools() {
 			"any is one price for the whole round. A name that fits several players with a trade value returns them " +
 			"as candidates. If an item has no trade value, there is no value_delta and the recommendation is " +
 			"incomplete. The agent does the reasoning.",
-		InputSchema: map[string]any{
-			schemaType: schemaTypeObject,
-			schemaProperties: map[string]any{
-				"give":         tradeItems,
-				"get":          tradeItems,
-				paramLeagueID:  map[string]any{schemaType: schemaTypeString},
-				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDescription: descLeagueSuperflex},
-			},
-			schemaRequired: []string{"give", "get"},
-		},
-		Annotations: map[string]any{readOnlyHint: true},
-		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			give := toStrSlice(args["give"])
-			get := toStrSlice(args["get"])
-			leagueID := getStr(args, paramLeagueID)
-			superflex := optionalSuperflex(args)
-			return s.query.EvaluateTrade(ctx, give, get, leagueID, superflex)
-		},
+		InputSchema: trade,
+		Annotations: readOnly,
+	}, func(ctx context.Context, in tradeArgs) (any, error) {
+		return s.query.EvaluateTrade(ctx, in.Give, in.Get, in.LeagueID, in.Superflex)
 	})
 
-	s.registerTool(Tool{
+	league := argSchema[leagueValueArgs](map[string]any{
+		paramIncludePlayers: false,
+		"top_players":       query.DefaultTopPlayers,
+	})
+	league.Properties[paramUserIDs].MaxItems = new(maxLeagueUsers)
+	addTool(s, &sdk.Tool{
 		Name: "evaluate_league",
 		Description: "Evaluate several teams in a league with trade values in one call, instead of calling " +
 			"evaluate_roster once per team. Each entry has the roster_id, the totals, the zone and the " +
@@ -112,43 +115,15 @@ func (s *Server) registerTeamTools() {
 			"Pass user_ids for only those managers; a manager without a roster reports found=false. roster_id " +
 			"returns only that team; it cannot be combined with user_ids. The zone always compares with every " +
 			"team of the league.",
-		InputSchema: map[string]any{
-			schemaType: schemaTypeObject,
-			schemaProperties: map[string]any{
-				paramLeagueID: map[string]any{schemaType: schemaTypeString},
-				paramUserIDs: map[string]any{
-					schemaType:        schemaTypeArray,
-					schemaItems:       map[string]any{schemaType: schemaTypeString},
-					schemaDescription: "Sleeper user IDs to price; omit for every team in the league",
-					schemaMaxItems:    maxLeagueUsers,
-				},
-				paramRosterID: map[string]any{
-					schemaType:        schemaTypeInteger,
-					schemaDescription: "Price only this roster; cannot be combined with user_ids",
-				},
-				paramIncludePlayers: map[string]any{
-					schemaType:        schemaTypeBoolean,
-					schemaDefault:     false,
-					schemaDescription: "Return each team's full roster instead of its top_players, about 3 KB per team",
-				},
-				"top_players": map[string]any{
-					schemaType:        schemaTypeInteger,
-					schemaDefault:     query.DefaultTopPlayers,
-					schemaDescription: "Players per team without include_players, at most 10",
-				},
-				paramSuperflex: map[string]any{schemaType: schemaTypeBoolean, schemaDescription: descLeagueSuperflex},
-			},
-			schemaRequired: []string{paramLeagueID},
-		},
-		Annotations: map[string]any{readOnlyHint: true},
-		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			return s.query.EvaluateLeague(ctx, getStr(args, paramLeagueID), query.LeagueEvaluationOptions{
-				UserIDs:        toStrSlice(args[paramUserIDs]),
-				RosterID:       getInt(args, paramRosterID, 0),
-				IncludePlayers: getBool(args, paramIncludePlayers),
-				TopPlayers:     getInt(args, "top_players", query.DefaultTopPlayers),
-				Superflex:      optionalSuperflex(args),
-			})
-		},
+		InputSchema: league,
+		Annotations: readOnly,
+	}, func(ctx context.Context, in leagueValueArgs) (any, error) {
+		return s.query.EvaluateLeague(ctx, in.LeagueID, query.LeagueEvaluationOptions{
+			UserIDs:        in.UserIDs,
+			RosterID:       in.RosterID,
+			IncludePlayers: in.IncludePlayers,
+			TopPlayers:     in.TopPlayers,
+			Superflex:      in.Superflex,
+		})
 	})
 }

@@ -114,6 +114,32 @@ func TestIntegration_LeagueResultsAreSmallByDefault(t *testing.T) {
 	}
 }
 
+func TestIntegration_EvaluateLeagueForOneTeamOrFewerPlayers(t *testing.T) {
+	server := newFullLeagueServer(t)
+	for args, want := range map[string]struct {
+		teams, players int
+		first          float64
+	}{
+		``:                               {12, 5, 1},
+		`,"top_players":2`:               {12, 2, 1},
+		`,"roster_id":7,"top_players":3`: {1, 3, 7},
+	} {
+		text, failed := callToolOverHTTP(t, server, "evaluate_league", `{"league_id":"lg","superflex":true`+args+`}`)
+		var teams []struct {
+			RosterID   float64 `json:"roster_id"`
+			TopPlayers []any   `json:"top_players"`
+		}
+		if err := json.Unmarshal([]byte(text), &teams); err != nil || failed || len(teams) != want.teams {
+			t.Errorf("%s: %.200s (%v), want %d teams", args, text, err, want.teams)
+			continue
+		}
+		if teams[0].RosterID != want.first || len(teams[0].TopPlayers) != want.players {
+			t.Errorf("%s: roster %v with %d players comes first, want %v with %d",
+				args, teams[0].RosterID, len(teams[0].TopPlayers), want.first, want.players)
+		}
+	}
+}
+
 // Rosters with their players come in pages, which say how many teams there are: a
 // list of the first two would look like the whole league.
 func TestIntegration_LeagueRostersWithPlayersComeInPages(t *testing.T) {

@@ -44,6 +44,7 @@ func serveBigTeam(t *testing.T) string {
 		"/league/lg/matchups/16": `[{"roster_id":1,"matchup_id":1,"points":45,"players":` + jsonIDs(0, bigTeam) +
 			`,"starters":` + jsonIDs(0, 10) + `,"players_points":{` + strings.Join(points, ",") + `}},
 			{"roster_id":2,"matchup_id":1,"points":40.5,"players":["9"]}]`,
+		"/league/lg/matchups/3": `[{"roster_id":2,"points":77,"players":["9"]}]`,
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, ok := answers[r.URL.Path]
@@ -87,6 +88,18 @@ func TestIntegration_LineupTakesOneCall(t *testing.T) {
 		t.Errorf("team = %v, want %v", lineup, want)
 	}
 	checkBigTeam(t, players)
+}
+
+func TestIntegration_LineupOfAnotherUserAndWeek(t *testing.T) {
+	server := New(":0", query.New(dbtest.Migrated(t), nil, sleeper.New(serveBigTeam(t))), &Config{DefaultUserID: "me"})
+	text, failed := callToolOverHTTP(t, server, "get_lineup", `{"league_id":"lg","user_id":"bob","week":3}`)
+	var lineup map[string]any
+	if err := json.Unmarshal([]byte(text), &lineup); err != nil || failed {
+		t.Fatalf("%s (%v)", text, err)
+	}
+	if lineup["user_id"] != "bob" || lineup["week"] != 3.0 || lineup["points"] != 77.0 {
+		t.Errorf("got %s, want the 77 points of bob in week 3", text)
+	}
 }
 
 // checkBigTeam checks that every player of the big team has a name, a slot and
