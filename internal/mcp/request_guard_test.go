@@ -2,22 +2,23 @@ package mcp
 
 import (
 	"context"
-	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
-
-	"ff-engine/internal/health"
 )
+
+const callEffect = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"effect"}}`
 
 // newGuardServer returns a server that needs a token and counts the calls of its
 // tool "effect".
 func newGuardServer(t *testing.T) (*Server, *int) {
 	t.Helper()
-	s := New(":0", nil, &Config{AuthToken: "s3cret", HealthChecker: health.New(nil)}) // no pool: the database check fails
+	s := New(nil, &Config{AuthToken: "s3cret"})
 	calls := new(int)
 	addTool(s, &sdk.Tool{Name: "effect"}, func(context.Context, noArgs) (any, error) {
 		*calls++
@@ -29,7 +30,7 @@ func newGuardServer(t *testing.T) (*Server, *int) {
 // postGuardCall calls "effect" with the headers of an accepted request, changed
 // by edit.
 func postGuardCall(s *Server, edit func(h http.Header)) *httptest.ResponseRecorder {
-	return postGuard(s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"effect"}}`, edit)
+	return postGuard(s, callEffect, edit)
 }
 
 // postGuardBody sends body with the headers of an accepted request.
@@ -43,7 +44,7 @@ func postGuard(s *Server, body string, edit func(h http.Header)) *httptest.Respo
 	req.Header.Set("Authorization", "Bearer s3cret")
 	edit(req.Header)
 	rec := httptest.NewRecorder()
-	s.handleMCP(rec, req)
+	s.ServeHTTP(rec, req)
 	return rec
 }
 
@@ -83,27 +84,47 @@ func TestRefusedRequestsRunNoTool(t *testing.T) {
 	}
 }
 
-// Probes send no token, so readiness must answer without one.
-func TestReadyzReportsMissingDatabase(t *testing.T) {
-	s, _ := newGuardServer(t)
-	rec := httptest.NewRecorder()
-	s.handleReady(rec, httptest.NewRequest(http.MethodGet, "/readyz", http.NoBody))
-	var body map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("body %q: %v", rec.Body, err)
+// A request that is wrong in several ways is refused for the first of them. Nobody
+// without a token learns more, nor makes the server read a body.
+func TestRefusalsComeInOrder(t *testing.T) {
+	s, calls := newGuardServer(t)
+	method, header, body := http.MethodPut, http.Header{}, strings.Repeat(" ", maxRequestBodyBytes+1)
+	header.Set("Origin", "https://evil.example")
+	for _, step := range []struct {
+		want int
+		fix  func()
+	}{
+		{http.StatusMethodNotAllowed, func() { method = http.MethodPost }},
+		{http.StatusForbidden, func() { header.Del("Origin") }},
+		{http.StatusUnauthorized, func() { header.Set("Authorization", "Bearer s3cret") }},
+		{http.StatusUnsupportedMediaType, func() { header.Set("Content-Type", contentTypeJSON) }},
+		{http.StatusRequestEntityTooLarge, func() { body = "[" + callEffect + "]" }},
+		{http.StatusBadRequest, func() { body = callEffect }},
+		{http.StatusOK, func() {}},
+	} {
+		req := httptest.NewRequest(method, "/mcp", strings.NewReader(body))
+		req.Header = header.Clone()
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		if rec.Code != step.want {
+			t.Errorf("got %d %s, want %d", rec.Code, rec.Body, step.want)
+		}
+		step.fix()
 	}
-	if rec.Code != http.StatusServiceUnavailable || body["status"] != "degraded" {
-		t.Errorf("got %d %v", rec.Code, body)
-	}
-	if tools, ok := body[toolsKey].(float64); !ok || int(tools) != s.toolCount {
-		t.Errorf("tools = %v, want %d", body[toolsKey], s.toolCount)
+	if *calls != 1 {
+		t.Errorf("the tool ran %d times, want only for the last request", *calls)
 	}
 }
 
-func TestLivenessUnknownPath(t *testing.T) {
+// What arrived of a body can be a message of its own.
+func TestBodyThatBreaksOffRunsNoTool(t *testing.T) {
+	s, calls := newGuardServer(t)
+	req := httptest.NewRequest(http.MethodPost, "/mcp", io.MultiReader(strings.NewReader(callEffect), iotest.ErrReader(io.ErrUnexpectedEOF)))
+	req.Header.Set("Content-Type", contentTypeJSON)
+	req.Header.Set("Authorization", "Bearer s3cret")
 	rec := httptest.NewRecorder()
-	New(":0", nil, &Config{}).handleHTTP(rec, httptest.NewRequest(http.MethodGet, "/nope", http.NoBody))
-	if rec.Code != http.StatusNotFound {
-		t.Errorf("status = %d, want 404", rec.Code)
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || *calls != 0 {
+		t.Errorf("got %d %s after %d calls, want 400 without a call", rec.Code, rec.Body, *calls)
 	}
 }

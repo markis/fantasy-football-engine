@@ -1,3 +1,2 @@
-// Package mcp implements an MCP server that exposes the query service tools
-// over HTTP.
+// Package mcp answers MCP requests over HTTP with the tools of the query service.
 package mcp

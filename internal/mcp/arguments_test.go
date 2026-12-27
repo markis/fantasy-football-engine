@@ -29,7 +29,7 @@ type needsBoth struct {
 // got: "kinds" takes everyKind, "needs" takes needsBoth.
 func newArgsServer(t *testing.T) *Server {
 	t.Helper()
-	s := New(":0", nil, &Config{})
+	s := New(nil, &Config{})
 	schema := argSchema[everyKind](map[string]any{"count": 3})
 	schema.Properties["format"].Enum = []any{"long", "short"}
 	schema.Properties["ids"].MaxItems = new(2)
@@ -137,7 +137,7 @@ func TestRefusalNamesEverythingThatIsWrong(t *testing.T) {
 
 // A rule about the arguments as a whole belongs to none of them.
 func TestRefusalByARuleOfNoArgument(t *testing.T) {
-	s := New(":0", nil, &Config{})
+	s := New(nil, &Config{})
 	schema := argSchema[everyKind](nil)
 	schema.MinProperties = new(1)
 	addTool(s, &sdk.Tool{Name: "any", InputSchema: schema}, func(_ context.Context, in everyKind) (any, error) { return in, nil })
@@ -198,7 +198,7 @@ func TestTypedToolPanicsOnAWrongDefault(t *testing.T) {
 					t.Errorf("%s: the tool was registered", name)
 				}
 			}()
-			addTool(New(":0", nil, &Config{}), &sdk.Tool{Name: "bad", InputSchema: argSchema[everyKind](defaults)},
+			addTool(New(nil, &Config{}), &sdk.Tool{Name: "bad", InputSchema: argSchema[everyKind](defaults)},
 				func(_ context.Context, in everyKind) (any, error) { return in, nil })
 		}()
 	}

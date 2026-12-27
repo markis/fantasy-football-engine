@@ -61,7 +61,7 @@ func newStudyServer(t *testing.T) *Server {
 			('Sean Tucker: Will start Sunday', 'He is the lead back.', interval '1 hour'),
 			('Bucky Irving: Ruled out', 'He has a sore ankle.', interval '2 hours'),
 			('An older article', 'It is from last week.', interval '7 days')) AS a (title, summary, age)`)
-	return New(":0", query.New(pool, nil, sleeper.New(serveStudyLeague(t))), &Config{DefaultUserID: "me"})
+	return New(query.New(pool, nil, sleeper.New(serveStudyLeague(t))), &Config{DefaultUserID: "me"})
 }
 
 func callStudyTool(t *testing.T, server *Server, args string) map[string]any {

@@ -1,10 +1,6 @@
 package mcp
 
 import (
-	"errors"
-	"net"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -193,63 +189,5 @@ func TestToolDispatch_StudyMaterialHours(t *testing.T) {
 	text, failed := backends.callTool(t, "get_study_material", `{"hours":6}`)
 	if failed || !strings.Contains(text, "last 6 hours") {
 		t.Errorf("got %s", text)
-	}
-}
-
-func TestReadyEndpointFollowsDatabase(t *testing.T) {
-	backends := newDispatchBackends(t)
-	get := func(path string) (int, string) {
-		recorder := httptest.NewRecorder()
-		backends.server.newHTTPServer().Handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, http.NoBody))
-		return recorder.Code, recorder.Body.String()
-	}
-	code, body := get("/readyz")
-	if code != http.StatusOK || !strings.Contains(body, `"postgres":"ok"`) || strings.Contains(body, `"tools":0`) {
-		t.Errorf("with a database: %d %s", code, body)
-	}
-	backends.pool.Close()
-	if code, body := get("/readyz"); code != http.StatusServiceUnavailable {
-		t.Errorf("without its database: %d %s, want 503", code, body)
-	}
-	// Liveness must not depend on the database, or a restart loop follows.
-	if code, _ := get("/healthz"); code != http.StatusOK {
-		t.Errorf("/healthz without a database: %d, want 200", code)
-	}
-	if code, _ := get("/no/such/page"); code != http.StatusNotFound {
-		t.Errorf("unknown path: %d, want 404", code)
-	}
-}
-
-// A listener handed over after Shutdown has to be closed, not left accepting
-// connections that nobody serves.
-func TestServeAfterShutdownClosesListener(t *testing.T) {
-	s := New(":0", nil, &Config{})
-	if err := s.Shutdown(t.Context()); err != nil {
-		t.Fatalf("Shutdown: %v", err)
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	if err := s.Serve(listener); err != nil {
-		t.Errorf("Serve after Shutdown = %v, want nil", err)
-	}
-	if err := listener.Close(); !errors.Is(err, net.ErrClosed) {
-		t.Errorf("Serve left the listener open")
-	}
-	// The same again with a listener that is closed already.
-	if err := s.Serve(listener); err != nil {
-		t.Errorf("Serve with a closed listener after Shutdown = %v, want nil", err)
-	}
-}
-
-func TestServeReportsListenerFailure(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	listener.Close()
-	if err := New(":0", nil, &Config{}).Serve(listener); !errors.Is(err, net.ErrClosed) {
-		t.Errorf("Serve = %v, want the listener's error", err)
 	}
 }

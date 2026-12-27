@@ -26,7 +26,7 @@ func TestDefaultUserID(t *testing.T) {
 	defer sleeperAPI.Close()
 
 	service := query.New(newRowlessPool(t, func(string) {}), nil, sleeper.New(sleeperAPI.URL))
-	s := New(":0", service, &Config{})
+	s := New(service, &Config{})
 	schema := listedSchema(t, s, "evaluate_roster")
 	if got := schema.Properties[paramUserID].Default; got != nil {
 		t.Fatalf("default user_id = %s, want none without a default user", got)
@@ -35,7 +35,7 @@ func TestDefaultUserID(t *testing.T) {
 		t.Fatalf("required = %v, want %s required when no default user is configured", schema.Required, paramUserID)
 	}
 
-	s = New(":0", service, &Config{DefaultUserID: "42"})
+	s = New(service, &Config{DefaultUserID: "42"})
 	schema = listedSchema(t, s, "evaluate_roster")
 	if got := schema.Properties[paramUserID].Default; string(got) != `"42"` {
 		t.Errorf("schema default user_id = %s, want 42", got)

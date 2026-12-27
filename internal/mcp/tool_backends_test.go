@@ -94,7 +94,7 @@ func newToolBackends(t *testing.T, restBody string) *toolBackends {
 	svc := query.New(newRowlessPool(t, b.record), embed.New(embedServer.URL, "test"), sleeper.New(restServer.URL))
 	svc.SetSleeperGraphQL(sleeper.NewGraphQL(gqlServer.URL, "tok"))
 	svc.SetLeagueFormats(map[string]models.LeagueFormat{"lg-fc": {Market: new(2), NumQbs: 2}})
-	b.server = New(":0", svc, &Config{DefaultUserID: "u2", HasSleeperToken: true})
+	b.server = New(svc, &Config{DefaultUserID: "u2", HasSleeperToken: true})
 	return b
 }
 

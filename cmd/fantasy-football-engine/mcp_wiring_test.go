@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"math/rand/v2"
 	"net"
@@ -87,6 +88,10 @@ func TestDaemonListsTheToolsThatItsConfigAllows(t *testing.T) {
 		}
 		if !strings.Contains(string(body), `"get_rankings"`) {
 			t.Errorf("%s: get_rankings is not listed", tt.name)
+		}
+		count := fmt.Sprintf(`"tools":%d,`, strings.Count(string(body), `"inputSchema"`))
+		if _, report := pollDaemon(t, "http://"+addr+"/readyz", nil); !strings.Contains(report, count) {
+			t.Errorf("%s: /readyz answers %s, want the listed %s", tt.name, report, count)
 		}
 		hidden := slices.DeleteFunc(slices.Clone(account), func(tool string) bool { return strings.Contains(string(body), `"`+tool+`"`) })
 		if !slices.Equal(hidden, tt.wantHidden) {

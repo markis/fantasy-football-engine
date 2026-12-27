@@ -19,6 +19,7 @@ import (
 	"ff-engine/internal/db"
 	"ff-engine/internal/embed"
 	"ff-engine/internal/health"
+	"ff-engine/internal/httpserver"
 	"ff-engine/internal/llm"
 	"ff-engine/internal/mcp"
 	"ff-engine/internal/pipeline"
@@ -173,7 +174,7 @@ func run(args []string) int {
 	queryService.SetLeagueFormats(cfg.Sleeper.LeagueFormats())
 
 	// Initialize MCP server
-	mcpServer := mcp.New(cfg.Server.MCPAddr, queryService, &mcp.Config{
+	mcpServer := mcp.New(queryService, &mcp.Config{
 		Release:         version,
 		Commit:          commit,
 		DefaultUserID:   cfg.Sleeper.UserID,
@@ -181,8 +182,8 @@ func run(args []string) int {
 		ReadOnly:        cfg.Server.MCPReadOnly,
 		AuthToken:       cfg.Server.MCPAuthToken,
 		AllowedOrigins:  cfg.Server.MCPAllowedOrigins,
-		HealthChecker:   healthChecker,
 	})
+	server := httpserver.New(cfg.Server.MCPAddr, mcpServer, mcpServer.ToolCount(), healthChecker)
 
 	// Initialize scheduler
 	sched, err := scheduler.New(cfg.Scheduler.Timezone)
@@ -221,7 +222,7 @@ func run(args []string) int {
 
 	slog.Info("fantasy-football-engine running", "mcp_addr", cfg.Server.MCPAddr, "jobs", len(cfg.Scheduler.Jobs))
 
-	return serveAndWait(ctx, mcpServer, sched, metricsServer)
+	return serveAndWait(ctx, server, sched, metricsServer)
 }
 
 // nameRanking fills in the ranking that a sync.rankings job without a source or
@@ -250,7 +251,7 @@ func startupFailed(ctx context.Context, step string, err error) int {
 // subsystems cleanly before returning the exit code.
 func serveAndWait(
 	ctx context.Context,
-	mcpServer *mcp.Server,
+	mcpServer *httpserver.Server,
 	sched *scheduler.Scheduler,
 	metricsServer *http.Server,
 ) int {

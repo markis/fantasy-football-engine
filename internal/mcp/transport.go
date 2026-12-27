@@ -23,81 +23,115 @@ import (
 // parsed.
 const maxRequestBodyBytes = 1 << 20 // 1 MiB
 
+// newEndpoint returns the handler for /mcp: the checks of a request, from the first to
+// the last, and behind them the SDK.
+func newEndpoint(server *sdk.Server, cfg *Config) http.Handler {
+	return requirePost(
+		checkOrigin(canonicalOrigins(cfg.AllowedOrigins),
+			requireToken(strings.TrimSpace(cfg.AuthToken),
+				requireJSON(
+					requireSingleMessage(
+						newProtocolHandler(server))))))
+}
+
+// requirePost refuses every other method. That includes the CORS preflight, whose answer
+// has no Access-Control-Allow-Origin, so that no page on another origin gets to send JSON.
+func requirePost(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// checkOrigin refuses pages whose origin is neither a loopback one nor among allowed.
+// Browsers send the Origin with every POST, even with those that DNS rebinding makes look
+// like requests to the same origin; http.CrossOriginProtection would accept these, as
+// their Origin matches the Host. Other clients send none.
+func checkOrigin(allowed []string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if origin := r.Header.Get("Origin"); origin != "" && !isAllowedOrigin(origin, allowed) {
+			http.Error(w, "forbidden origin", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// requireToken refuses requests without the Bearer token, if there is one to require.
+func requireToken(token string, next http.Handler) http.Handler {
+	if token == "" {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !hasValidBearerToken(r.Header.Get("Authorization"), token) {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="mcp"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// requireJSON refuses the content types that a page may send without a CORS preflight,
+// such as text/plain and those of forms, with every other one that is not JSON.
+func requireJSON(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isJSONContentType(r.Header.Get("Content-Type")) {
+			http.Error(w, "unsupported media type: expected application/json", http.StatusUnsupportedMediaType)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// requireSingleMessage reads the body and refuses one that is too large or a JSON-RPC
+// batch. The SDK would carry out a batch, and on a public endpoint one request could then
+// start any number of tools.
+func requireSingleMessage(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes))
+		if err != nil {
+			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+				http.Error(w, "request entity too large", http.StatusRequestEntityTooLarge)
+				return
+			}
+			http.Error(w, "cannot read the request body", http.StatusBadRequest)
+			return
+		}
+		if bytes.HasPrefix(bytes.TrimSpace(body), []byte("[")) {
+			writeBatchRefusal(w)
+			return
+		}
+		accepted := *r
+		accepted.Body = io.NopCloser(bytes.NewReader(body))
+		next.ServeHTTP(w, &accepted)
+	})
+}
+
 // newProtocolHandler returns the handler that speaks MCP over Streamable HTTP, for
-// requests that handleMCP has accepted. It keeps no sessions and answers with plain
-// JSON, except for subscriptions/listen, whose event stream ends at once.
+// requests that passed the checks. It keeps no sessions and answers with plain JSON,
+// except for subscriptions/listen, whose event stream ends at once.
 func newProtocolHandler(server *sdk.Server) http.Handler {
-	return sdk.NewStreamableHTTPHandler(
+	handler := sdk.NewStreamableHTTPHandler(
 		func(*http.Request) *sdk.Server { return server },
 		&sdk.StreamableHTTPOptions{
 			Stateless:    true,
 			JSONResponse: true,
-			// It would refuse a reverse proxy on the same host. validateMCPRequest
-			// checks the Origin, which stops DNS rebinding too.
+			// It would refuse a reverse proxy on the same host. checkOrigin stops DNS
+			// rebinding too.
 			DisableLocalhostProtection: true,
 		},
 	)
-}
-
-// handleMCP guards the MCP endpoint and passes the requests that it accepts to the
-// SDK. It refuses JSON-RPC batches: the SDK would carry them out, and on a public
-// endpoint one request could then start any number of tools.
-func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
-	if !s.validateMCPRequest(w, r) {
-		return
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes))
-	if err != nil {
-		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			http.Error(w, "request entity too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		http.Error(w, "cannot read the request body", http.StatusBadRequest)
-		return
-	}
-	if bytes.HasPrefix(bytes.TrimSpace(body), []byte("[")) {
-		writeBatchRefusal(w)
-		return
-	}
-
-	accepted := r.Clone(context.WithValue(r.Context(), requestContextKey{}, r.Context()))
-	accepted.Body = io.NopCloser(bytes.NewReader(body))
-	// The SDK refuses clients that do not accept event streams, even for plain JSON.
-	accepted.Header.Set("Accept", contentTypeJSON+", text/event-stream")
-	s.protocolHandler.ServeHTTP(w, accepted)
-}
-
-// validateMCPRequest enforces Streamable HTTP transport security per the MCP
-// 2025-03-26 specification:
-//   - Only POST is accepted (405); CORS preflight OPTIONS receives 405 with no
-//     Access-Control-Allow-Origin header.
-//   - If an Origin header is present, it must be a loopback origin or in the
-//     configured allowlist (403). Browsers always include Origin on POST
-//     requests (both cross-origin and same-origin DNS-rebinding requests),
-//     whereas non-browser CLI and Docker service-to-service clients omit it.
-//   - If an auth token is configured, a matching Bearer token is required (401).
-//   - Content-Type must parse as application/json (415), blocking CORS-simple
-//     text/plain or form-encoded browser POST requests without preflight.
-func (s *Server) validateMCPRequest(w http.ResponseWriter, r *http.Request) bool {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return false
-	}
-	if origin := r.Header.Get("Origin"); origin != "" && !isAllowedOrigin(origin, s.cfg.AllowedOrigins) {
-		http.Error(w, "forbidden origin", http.StatusForbidden)
-		return false
-	}
-	if s.cfg.AuthToken != "" && !hasValidBearerToken(r.Header.Get("Authorization"), s.cfg.AuthToken) {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="mcp"`)
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return false
-	}
-	if !isJSONContentType(r.Header.Get("Content-Type")) {
-		http.Error(w, "unsupported media type: expected application/json", http.StatusUnsupportedMediaType)
-		return false
-	}
-	return true
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.Clone(context.WithValue(r.Context(), requestContextKey{}, r.Context()))
+		// The SDK refuses clients that do not accept event streams, even for plain JSON.
+		r.Header.Set("Accept", contentTypeJSON+", text/event-stream")
+		handler.ServeHTTP(w, r)
+	})
 }
 
 // isJSONContentType returns true when the Content-Type header's media type is

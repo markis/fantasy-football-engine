@@ -65,7 +65,7 @@ func TestIntegration_LineupTakesOneCall(t *testing.T) {
 		INSERT INTO player (sleeper_player_id, full_name, position, team_abbr, injury_status, active)
 		SELECT (4000 + n)::text, 'Christopher Longlastname-' || n, 'WR', 'SEA', CASE WHEN n % 3 = 0 THEN 'Questionable' END, true
 		FROM generate_series(0, $1) AS n`, bigTeam-1)
-	server := New(":0", query.New(pool, nil, sleeper.New(serveBigTeam(t))), &Config{DefaultUserID: "me"})
+	server := New(query.New(pool, nil, sleeper.New(serveBigTeam(t))), &Config{DefaultUserID: "me"})
 
 	text, failed := callToolOverHTTP(t, server, "get_lineup", `{"league_id":"lg"}`)
 	if failed {
@@ -91,7 +91,7 @@ func TestIntegration_LineupTakesOneCall(t *testing.T) {
 }
 
 func TestIntegration_LineupOfAnotherUserAndWeek(t *testing.T) {
-	server := New(":0", query.New(dbtest.Migrated(t), nil, sleeper.New(serveBigTeam(t))), &Config{DefaultUserID: "me"})
+	server := New(query.New(dbtest.Migrated(t), nil, sleeper.New(serveBigTeam(t))), &Config{DefaultUserID: "me"})
 	text, failed := callToolOverHTTP(t, server, "get_lineup", `{"league_id":"lg","user_id":"bob","week":3}`)
 	var lineup map[string]any
 	if err := json.Unmarshal([]byte(text), &lineup); err != nil || failed {
