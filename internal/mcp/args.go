@@ -128,10 +128,6 @@ func isStringListArg(val any) bool {
 	return ok && !slices.ContainsFunc(items, func(item any) bool { return !isStringArg(item) })
 }
 
-// maxExactInt bounds the integers a JSON number can carry: from 2^53 on,
-// decoding to float64 may have rounded the value to a neighbor.
-const maxExactInt = 1 << 53
-
 func parseInt(v any) (int, bool) {
 	switch val := v.(type) {
 	case int:

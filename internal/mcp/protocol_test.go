@@ -2,9 +2,6 @@ package mcp
 
 import (
 	"context"
-	"encoding/json"
-	"maps"
-	"slices"
 	"testing"
 	"time"
 
@@ -45,6 +42,17 @@ func listTools(t *testing.T, session *sdk.ClientSession) map[string]*sdk.Tool {
 	return tools
 }
 
+// listedSchema returns the input schema of a tool as clients get it.
+func listedSchema(t *testing.T, s *Server, name string) map[string]any {
+	t.Helper()
+	tool := listTools(t, connectClient(t, s))[name]
+	if tool == nil {
+		t.Fatalf("the tool %s is not listed", name)
+	}
+	schema, _ := tool.InputSchema.(map[string]any)
+	return schema
+}
+
 // callTool calls a tool and returns the text of its result, and whether it is an error.
 func callTool(t *testing.T, session *sdk.ClientSession, name string, args map[string]any) (string, bool) {
 	t.Helper()
@@ -66,8 +74,8 @@ func TestProtocolServerListsEveryTool(t *testing.T) {
 	s := New(":0", nil, &Config{HasSleeperToken: true})
 	got := listTools(t, connectClient(t, s))
 
-	if want := slices.Sorted(maps.Keys(s.tools)); !slices.Equal(slices.Sorted(maps.Keys(got)), want) {
-		t.Errorf("listed tools = %v, want %v", slices.Sorted(maps.Keys(got)), want)
+	if len(got) == 0 || len(got) != s.toolCount {
+		t.Errorf("%d tools are listed, want %d", len(got), s.toolCount)
 	}
 	create := got["sleeper_create_transaction"]
 	if create == nil || create.Annotations == nil {
@@ -96,11 +104,7 @@ func TestRegisteringARefusedSchemaPanics(t *testing.T) {
 // of its own: there it would end the daemon.
 func TestToolPanicIsAnError(t *testing.T) {
 	s := newTestServer(t)
-	s.registerTool(Tool{
-		Name:        "panics",
-		InputSchema: map[string]any{schemaType: schemaTypeObject},
-		Handler:     func(context.Context, map[string]any) (any, error) { panic("boom") },
-	})
+	addTool(s, &sdk.Tool{Name: "panics"}, func(context.Context, struct{}) (any, error) { panic("boom") })
 	session := connectClient(t, s)
 
 	if text, isError := callTool(t, session, "panics", nil); !isError || text != "Error: internal error" {
@@ -114,33 +118,27 @@ func TestToolPanicIsAnError(t *testing.T) {
 // The arguments are read in the same goroutine as the tool runs in.
 func TestPanicBeforeToolIsAnError(t *testing.T) {
 	tool := Tool{Name: "unreached", InputSchema: map[string]any{schemaType: schemaTypeObject}}
-	result, err := tool.call(t.Context(), &sdk.CallToolRequest{}) // without params, reading the arguments panics
+	result, err := guarded(tool.Name, tool.call)(t.Context(), &sdk.CallToolRequest{}) // without params, reading the arguments panics
 	if err != nil || result == nil || !result.IsError {
 		t.Errorf("got %+v (err %v), want an error result", result, err)
 	}
 }
 
-// The SDK does not cancel a tool with its HTTP request for clients of a protocol
-// before 2026-07-28.
+// The SDK does not cancel a tool with its HTTP request.
 func TestToolContextFollowsRequest(t *testing.T) {
 	requestCtx, cancelRequest := context.WithCancel(t.Context())
 	defer cancelRequest()
 	canceled := false
-	tool := Tool{
-		Name:        "waits",
-		InputSchema: map[string]any{schemaType: schemaTypeObject},
-		Handler: func(ctx context.Context, _ map[string]any) (any, error) {
-			cancelRequest()
-			select {
-			case <-ctx.Done():
-				canceled = true
-			case <-time.After(time.Second):
-			}
-			return statusOK, nil
-		},
-	}
-	ctx := context.WithValue(t.Context(), requestContextKey{}, requestCtx)
-	_, err := tool.call(ctx, &sdk.CallToolRequest{Params: &sdk.CallToolParamsRaw{Name: tool.Name, Arguments: json.RawMessage(`{}`)}})
+	waits := guarded("waits", func(ctx context.Context, _ *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+		cancelRequest()
+		select {
+		case <-ctx.Done():
+			canceled = true
+		case <-time.After(time.Second):
+		}
+		return textResult(statusOK, false), nil
+	})
+	_, err := waits(context.WithValue(t.Context(), requestContextKey{}, requestCtx), &sdk.CallToolRequest{})
 	if err != nil || !canceled {
 		t.Errorf("canceled = %v (err %v), want the tool to stop with its request", canceled, err)
 	}

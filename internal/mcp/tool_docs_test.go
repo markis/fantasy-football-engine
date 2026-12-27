@@ -10,15 +10,16 @@ import (
 
 // A client can only send an argument that the schema describes.
 func TestToolSchemas_DeclareRequiredArguments(t *testing.T) {
-	for name, tool := range New(":0", nil, &Config{HasSleeperToken: true}).tools {
-		if tool.Description == "" || tool.InputSchema["type"] != "object" {
+	for name, tool := range listTools(t, connectClient(t, New(":0", nil, &Config{HasSleeperToken: true}))) {
+		schema, _ := tool.InputSchema.(map[string]any)
+		if tool.Description == "" || schema["type"] != "object" {
 			t.Errorf("tool %s needs a description and an object schema", name)
 		}
-		properties, _ := tool.InputSchema["properties"].(map[string]any)
-		required, _ := tool.InputSchema["required"].([]string)
+		properties, _ := schema["properties"].(map[string]any)
+		required, _ := schema["required"].([]any)
 		for _, arg := range required {
-			if _, ok := properties[arg]; !ok {
-				t.Errorf("tool %s requires %q, which its schema doesn't describe", name, arg)
+			if name, _ := arg.(string); properties[name] == nil {
+				t.Errorf("tool %s requires %q, which its schema doesn't describe", tool.Name, arg)
 			}
 		}
 	}
@@ -34,7 +35,7 @@ func TestReadme_ListsEveryTool(t *testing.T) {
 	for _, m := range entries {
 		documented = append(documented, string(m[1]))
 	}
-	tools := New(":0", nil, &Config{HasSleeperToken: true}).tools
+	tools := listTools(t, connectClient(t, New(":0", nil, &Config{HasSleeperToken: true})))
 	for name := range tools {
 		if !slices.Contains(documented, name) {
 			t.Errorf("README.md doesn't describe the tool %s", name)

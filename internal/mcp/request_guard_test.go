@@ -97,8 +97,8 @@ func TestReadyzReportsMissingDatabase(t *testing.T) {
 	if rec.Code != http.StatusServiceUnavailable || body["status"] != "degraded" {
 		t.Errorf("got %d %v", rec.Code, body)
 	}
-	if tools, ok := body[toolsKey].(float64); !ok || int(tools) != len(s.tools) {
-		t.Errorf("tools = %v, want %d", body[toolsKey], len(s.tools))
+	if tools, ok := body[toolsKey].(float64); !ok || int(tools) != s.toolCount {
+		t.Errorf("tools = %v, want %d", body[toolsKey], s.toolCount)
 	}
 }
 

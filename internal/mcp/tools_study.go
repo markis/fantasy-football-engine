@@ -4,32 +4,38 @@ import (
 	"context"
 	"errors"
 
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"ff-engine/internal/query"
 )
 
-const (
-	paramHours         = "hours"
-	paramFormat        = "format"
-	paramMaxStories    = "max_stories"
-	paramMaxNews       = "max_news"
-	paramRosterContext = "include_roster_context"
-)
+var errNoStudyUser = errors.New("include_roster_context needs a user_id, because no user is configured")
 
-var errNoStudyUser = errors.New(paramRosterContext + " needs a " + paramUserID + ", because no user is configured")
+type studyArgs struct {
+	Hours         int    `json:"hours,omitempty"`
+	UserID        string `json:"user_id,omitempty"                jsonschema:"Sleeper user whose teams the news is sorted for"`
+	RosterContext *bool  `json:"include_roster_context,omitempty" jsonschema:"Sort the news by the teams of the user. Without a user the default is false"`
+	MaxStories    int    `json:"max_stories,omitempty"            jsonschema:"0 for no stories"`
+	MaxNews       int    `json:"max_news,omitempty"               jsonschema:"0 for no articles. Those about players of the user come first, and up to a third is for the market watchlist"`
+	Format        string `json:"format,omitempty"                 jsonschema:"markdown is only the digest and the shortest, json only the lists with the summaries. both has the summaries only in the digest"`
+}
 
 // registerStudyTool registers the digest for agents that study the news.
 func (s *Server) registerStudyTool() {
-	userIDProp := map[string]any{
-		schemaType: schemaTypeString, schemaDescription: "Sleeper user whose teams the news is sorted for",
-	}
-	rosterContextProp := map[string]any{
-		schemaType: schemaTypeBoolean, schemaDescription: "Sort the news by the teams of the user. Without a user the default is false",
+	defaults := map[string]any{
+		"hours":       24,
+		"max_stories": query.DefaultStudyStories,
+		"max_news":    query.DefaultStudyNews,
+		"format":      query.StudyBoth,
 	}
 	if s.cfg.DefaultUserID != "" {
-		userIDProp[schemaDefault] = s.cfg.DefaultUserID
-		rosterContextProp[schemaDefault] = true
+		defaults["user_id"] = s.cfg.DefaultUserID
+		defaults["include_roster_context"] = true
 	}
-	s.registerTool(Tool{
+	schema := argSchema[studyArgs](defaults)
+	schema.Properties["format"].Enum = []any{query.StudyBoth, query.StudyMarkdown, query.StudyJSON}
+
+	addTool(s, &sdk.Tool{
 		Name: "get_study_material",
 		Description: "Get the news of the last hours for agent self-study, sorted by what it means for a user's Sleeper " +
 			"teams. My Rostered Players has everything that names a player of the user, with the leagues. Market Watchlist " +
@@ -38,43 +44,24 @@ func (s *Server) registerStudyTool() {
 			"Betting articles are left out unless something happened to a player. Returns the digest as markdown, and lists " +
 			"of stories, articles and players with player_ids, signals and tier. An article without a summary yet has the " +
 			"text of its feed.",
-		InputSchema: map[string]any{
-			schemaType: schemaTypeObject,
-			schemaProperties: map[string]any{
-				paramHours:         map[string]any{schemaType: schemaTypeInteger, schemaDefault: 24},
-				paramUserID:        userIDProp,
-				paramRosterContext: rosterContextProp,
-				paramMaxStories: map[string]any{
-					schemaType: schemaTypeInteger, schemaDefault: query.DefaultStudyStories, schemaDescription: "0 for no stories",
-				},
-				paramMaxNews: map[string]any{
-					schemaType: schemaTypeInteger, schemaDefault: query.DefaultStudyNews,
-					schemaDescription: "0 for no articles. Those about players of the user come first, and up to a third is " +
-						"for the market watchlist",
-				},
-				paramFormat: map[string]any{
-					schemaType: schemaTypeString, schemaDefault: query.StudyBoth,
-					schemaEnum: []string{query.StudyBoth, query.StudyMarkdown, query.StudyJSON},
-					schemaDescription: "markdown is only the digest and the shortest, json only the lists with the summaries. " +
-						"both has the summaries only in the digest",
-				},
-			},
-		},
-		Annotations: map[string]any{readOnlyHint: true},
-		Handler: func(ctx context.Context, args map[string]any) (any, error) {
-			userID := s.teamUser(args)
-			if !getBoolDefault(args, paramRosterContext, userID != "") {
-				userID = ""
-			} else if userID == "" {
-				return nil, errNoStudyUser
-			}
-			return s.query.GetStudyMaterial(ctx, &query.StudyOptions{
-				Hours:      getInt(args, paramHours, 0),
-				MaxStories: getInt(args, paramMaxStories, -1),
-				MaxNews:    getInt(args, paramMaxNews, -1),
-				Format:     getStr(args, paramFormat),
-				UserID:     userID,
-			})
-		},
+		InputSchema: schema,
+		Annotations: readOnly,
+	}, func(ctx context.Context, in studyArgs) (any, error) {
+		forUser := in.UserID != ""
+		if in.RosterContext != nil {
+			forUser = *in.RosterContext
+		}
+		if !forUser {
+			in.UserID = ""
+		} else if in.UserID == "" {
+			return nil, errNoStudyUser
+		}
+		return s.query.GetStudyMaterial(ctx, &query.StudyOptions{
+			Hours:      in.Hours,
+			MaxStories: in.MaxStories,
+			MaxNews:    in.MaxNews,
+			Format:     in.Format,
+			UserID:     in.UserID,
+		})
 	})
 }
