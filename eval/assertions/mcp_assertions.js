@@ -1,11 +1,9 @@
 'use strict';
 
 // Reusable deterministic JavaScript assertions for fantasy-football-engine MCP evaluations.
-// Inspects final response text, latency (providerResponse.latencyMs), and MCP tool-call
-// traces (context.metadata.toolCalls or OpenTelemetry spans when exposed by Promptfoo).
+// Inspects final response text, turns, prompt tokens, and MCP tool-call traces
+// (context.metadata.toolCalls or OpenTelemetry spans when exposed by Promptfoo).
 
-const DEFAULT_SINGLE_HOP_BUDGET_MS = 15000;
-const DEFAULT_MULTI_HOP_BUDGET_MS = 35000;
 const TOKEN_GATED_TOOLS = new Set([
   'sleeper_my_leagues',
   'sleeper_league_transactions',
@@ -66,6 +64,7 @@ function extractToolCalls(outputText, context) {
         output: typeof call?.output === 'string' ? call.output : JSON.stringify(call?.output ?? ''),
         is_error: Boolean(call?.is_error || call?.isError),
         is_rpc_error: Boolean(call?.is_rpc_error),
+        latencyMs: call?.latencyMs,
       })),
     };
   }
@@ -366,56 +365,15 @@ function checkExpectedArgs(trace, config) {
   return { pass: true, score: 1, reason: 'Expected tool arguments matched' };
 }
 
-// budgetFromEnv lets a slow alias or a measured p95 replace a shipped budget
-// without editing every test. The latency multiplier still applies on top.
-function budgetFromEnv(name, fallback) {
-  const parsed = Number(process.env?.[name]);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
-}
-
-function checkLatencyBudget(context, config) {
-  const latencyMs = context?.providerResponse?.latencyMs ?? context?.latencyMs;
-  const baseBudget = configuredLimit(
-    config,
-    'max_latency_ms',
-    config?.category === 'single_tool'
-      ? budgetFromEnv('PF_SINGLE_HOP_BUDGET_MS', DEFAULT_SINGLE_HOP_BUDGET_MS)
-      : budgetFromEnv('PF_MULTI_HOP_BUDGET_MS', DEFAULT_MULTI_HOP_BUDGET_MS),
-  );
-  if (baseBudget <= 0) {
-    return { pass: true, score: 1, reason: 'No latency budget configured' };
-  }
-  const multiplier = Number(process.env.PF_LATENCY_MULTIPLIER || 1);
-  const budgetMs = Math.round(baseBudget * (Number.isFinite(multiplier) && multiplier > 0 ? multiplier : 1));
-
-  if (typeof latencyMs !== 'number' || !Number.isFinite(latencyMs)) {
-    return {
-      pass: true,
-      score: 1,
-      reason: `Latency not reported by provider (budget <= ${budgetMs}ms)`,
-    };
-  }
-  if (latencyMs > budgetMs) {
-    return {
-      pass: false,
-      score: 0,
-      reason: `Latency ${latencyMs}ms exceeded budget of ${budgetMs}ms`,
-    };
-  }
-  return {
-    pass: true,
-    score: 1,
-    reason: `Latency ${latencyMs}ms within ${budgetMs}ms budget`,
-  };
-}
-
-// Over-fetching is its own failure. Wall time is turns x prefill, and every
-// extra tool result is re-sent on each later turn, so a single-hop question
-// answered in 8 turns is the bug even when it lands inside the latency budget.
-// A numeric max_tool_calls / max_turns / max_prompt_tokens on a case wins; 0
-// disables the check.
+// A case is held to what the model and the engine decide: the calls, turns and prompt
+// tokens of the model, and the time of each tool call. Not to the time of the answer: that
+// is turns x time per turn, and the gateway took 1 to 20 s for a turn (#138).
+// A numeric max_tool_calls / max_turns / max_prompt_tokens / max_tool_ms on a case wins
+// over these; 0 disables the check.
 const DEFAULT_CALL_CEILINGS = { single_tool: 3 };
-const DEFAULT_TURN_CEILINGS = { single_tool: 4 };
+const DEFAULT_TURN_CEILINGS = { single_tool: 4, multi_hop: 6, edge_case: 6 };
+const DEFAULT_PROMPT_TOKEN_CEILINGS = { single_tool: 40000, multi_hop: 100000, edge_case: 100000 };
+const DEFAULT_TOOL_MS = 5000;
 
 // configuredLimit reads a limit of a case, or returns the fallback if it has none.
 function configuredLimit(config, name, fallback) {
@@ -466,9 +424,10 @@ function checkTurnCeiling(context, config) {
 }
 
 // checkPromptTokenCeiling adds up the prompts of all turns: what the case costs to
-// answer, whatever time the gateway takes for it.
+// answer, whatever time the gateway takes for it. Every tool result is sent again on
+// each later turn.
 function checkPromptTokenCeiling(context, config) {
-  const max = configuredLimit(config, 'max_prompt_tokens', 0);
+  const max = configuredLimit(config, 'max_prompt_tokens', DEFAULT_PROMPT_TOKEN_CEILINGS[config?.category] ?? 0);
   if (max <= 0) {
     return { pass: true, score: 1, reason: 'No prompt token ceiling configured' };
   }
@@ -484,6 +443,32 @@ function checkPromptTokenCeiling(context, config) {
     };
   }
   return { pass: true, score: 1, reason: `${tokens} prompt tokens within the ${max} ceiling` };
+}
+
+// checkToolTime fails a case that had to wait for the engine. The time of the whole
+// answer is only shown.
+function checkToolTime(trace, context, config) {
+  const max = configuredLimit(config, 'max_tool_ms', DEFAULT_TOOL_MS);
+  const timed = trace.calls.filter((call) => Number.isFinite(call.latencyMs));
+  if (max <= 0 || timed.length === 0) {
+    return { pass: true, score: 1, reason: 'No tool-call time to check' };
+  }
+  const describe = (call) => `${call.name} ${call.latencyMs}ms`;
+  const slow = timed.filter((call) => call.latencyMs > max);
+  if (slow.length > 0) {
+    return {
+      pass: false,
+      score: 0,
+      reason: `The engine was slow: ${slow.map(describe).join(', ')} (limit ${max}ms per tool call)`,
+    };
+  }
+  const slowest = timed.reduce((a, b) => (b.latencyMs > a.latencyMs ? b : a));
+  const answerMs = context?.providerResponse?.latencyMs ?? context?.latencyMs;
+  return {
+    pass: true,
+    score: 1,
+    reason: `Slowest tool call: ${describe(slowest)}, whole answer: ${answerMs}ms`,
+  };
 }
 
 // Finds an anchor the way a person reads it: "TE" is not in "team", "not" not in "Notably", "Week 1" not in "Week 16".
@@ -889,7 +874,7 @@ function assertMcpCase(output, context) {
     checkToolCallCeiling(trace, config),
     checkTurnCeiling(context, config),
     checkPromptTokenCeiling(context, config),
-    checkLatencyBudget(context, config),
+    checkToolTime(trace, context, config),
     checkOutputAnchors(outputText, config, trace),
     checkDomainRegression(outputText, config, trace, context),
     checkGrounding(outputText, config, trace, context),
@@ -925,7 +910,6 @@ module.exports.checkMustCallTools = checkMustCallTools;
 module.exports.checkExpectedArgs = checkExpectedArgs;
 module.exports.checkToolCallCeiling = checkToolCallCeiling;
 module.exports.checkTurnCeiling = checkTurnCeiling;
-module.exports.checkLatencyBudget = checkLatencyBudget;
 module.exports.checkOutputAnchors = checkOutputAnchors;
 module.exports.checkDomainRegression = checkDomainRegression;
 module.exports.checkGrounding = checkGrounding;

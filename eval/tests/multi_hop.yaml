@@ -1,8 +1,6 @@
-# Category 2: Multi-Hop Workflows (8 cases, latency budget < 35000ms)
+# Category 2: Multi-Hop Workflows (8 cases)
 # Covers Superflex waiver audits, dynasty trade + future pick + real-trade comps,
 # leaguemate scouting/overlap, dynasty contention audits, and playoff lineup readiness.
-# The three audits, which took the most turns, are held to turns and prompt tokens instead
-# of seconds: those are up to the model, while the time per turn is up to the gateway (#138).
 
 - description: "[multihop_sf_waiver_drop_add_audit] Superflex waiver wire drop/add audit"
   metadata:
@@ -18,10 +16,6 @@
       value: file://assertions/mcp_assertions.js:assertMcpCase
       config:
         category: multi_hop
-        # With one call per turn, a full league takes 6 turns and about 52,000 tokens.
-        max_turns: 6
-        max_prompt_tokens: 100000
-        max_latency_ms: 0
         must_call:
           - get_league_info
           - evaluate_roster|get_league_rosters
@@ -214,10 +208,6 @@
       value: file://assertions/mcp_assertions.js:assertMcpCase
       config:
         category: multi_hop
-        # With one call per turn, a full league takes 5 turns and about 48,000 tokens.
-        max_turns: 6
-        max_prompt_tokens: 100000
-        max_latency_ms: 0
         must_call:
           - get_league_info
           - get_league_rosters
@@ -249,10 +239,6 @@
       value: file://assertions/mcp_assertions.js:assertMcpCase
       config:
         category: multi_hop
-        # With one call per turn, a full league takes 5 turns and about 46,000 tokens.
-        max_turns: 6
-        max_prompt_tokens: 100000
-        max_latency_ms: 0
         must_call:
           - get_lineup|get_nfl_state
           - get_lineup|get_league_rosters|evaluate_roster
