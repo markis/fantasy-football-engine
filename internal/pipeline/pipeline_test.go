@@ -696,18 +696,6 @@ func TestURLHashEmpty(t *testing.T) {
 	}
 }
 
-func TestIsLongerContent_MultiByteUTF8(t *testing.T) {
-	// 10 em-dashes are 30 UTF-8 bytes but only 10 runes; must NOT beat an
-	// existing 15-rune body (Postgres length() counts runes, not bytes).
-	tenRunes := strings.Repeat("—", 10)
-	if isLongerContent(15, tenRunes) {
-		t.Fatalf("10 runes (%d bytes) must not be treated as longer than 15 runes", len(tenRunes))
-	}
-	if !isLongerContent(9, tenRunes) {
-		t.Fatal("10 runes must be treated as longer than 9 runes")
-	}
-}
-
 // --- chunker helpers ---
 
 func TestBuildItemChunks(t *testing.T) {

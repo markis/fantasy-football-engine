@@ -17,7 +17,6 @@ const (
 	fpNewSourceMatch = "INSERT INTO source"
 	fpLookupMatch    = "AND external_id ="
 	fpInsertMatch    = "INSERT INTO news_item"
-	fpUpdateMatch    = "UPDATE news_item SET title ="
 )
 
 func newFPNewsTestFetcher(t *testing.T, pool *db.Pool, handler http.HandlerFunc) *FPNewsFetcher {
@@ -38,17 +37,19 @@ func TestFPNewsFetch_StoresNotes(t *testing.T) {
 	pool, script := newScriptedDB(
 		t,
 		onSQL(fpSourceMatch, scriptedIDs(90)),
-		onSQL(fpLookupMatch+" '7'", scriptedIDs(1)),
+		onSQL(fpLookupMatch+" '6'", feedStored(2, false)),
+		onSQL(fpLookupMatch+" '7'", feedStored(1, true)),
 		onSQL(fpLookupMatch, scriptedOK),
 		onSQL(fpInsertMatch, scriptedOK),
-		onSQL(fpUpdateMatch, scriptedOK),
+		onSQL(feedHideMatch, scriptedOK),
 	)
 	fetcher := newFPNewsTestFetcher(t, pool, func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != "api.fantasypros.com" || r.URL.Query().Get("limit") != "500" || r.Header.Get("X-Api-Key") != "secret-key" {
 			t.Errorf("unexpected request %s%s with key %q", r.Host, r.URL, r.Header.Get("X-Api-Key"))
 		}
 		_, _ = io.WriteString(w, `{"news":[
-			{"id":7,"title":"Known note","desc":"Allen sat out.","impact":"Start Cook.","created":"2026-10-04 17:00:00"},
+			{"id":6,"title":"Unchanged note","desc":"Knox caught two passes."},
+			{"id":7,"title":"Extended note","desc":"Allen sat out.","impact":"Start Cook.","created":"2026-10-04 17:00:00"},
 			{"id":"8","title":"New note","desc":"Cook is healthy.","created":"yesterday"},
 			{"id":"9","title":"NBA note","desc":"A trade."},
 			{"title":"Note without id","desc":"Text."}]}`)
@@ -61,13 +62,14 @@ func TestFPNewsFetch_StoresNotes(t *testing.T) {
 		t.Errorf("status = %q, want ok", got.Status)
 	}
 	content := "Allen sat out.\n\nStart Cook."
-	script.wantCount(t, 1, fpUpdateMatch)
-	script.wantCount(t, 1, fpUpdateMatch, "'Known note'", "'Allen sat out. Start Cook.'", "'"+contentHash(content)+"'",
-		"2026-10-04 17:00:00", scriptedID(1).String())
-	script.wantCount(t, 1, fpInsertMatch)
+	script.wantCount(t, 1, feedHideMatch)
+	script.wantCount(t, 1, feedHideMatch, scriptedID(1).String())
+	script.wantCount(t, 1, fpInsertMatch, "'7'", "'Extended note'", "'Allen sat out. Start Cook.'", "'"+contentHash(content)+"'",
+		"2026-10-04 17:00:00", "'fetched', 't' )")
+	script.wantCount(t, 2, fpInsertMatch)
 	script.wantCount(t, 1, fpInsertMatch, scriptedID(90).String(), "'8'",
 		"'New note' , 'Cook is healthy.' , 'Cook is healthy.' , '"+contentHash("Cook is healthy.")+"'",
-		"COALESCE( null , now()), null IS NULL, now(), 'fetched'")
+		"COALESCE( null , now()), null IS NULL, now(), 'fetched', 'f' )")
 	script.wantCount(t, 0, fpNewSourceMatch)
 }
 

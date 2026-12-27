@@ -152,6 +152,7 @@ func (c *Chunker) findCandidates(ctx context.Context, limit int) ([]uuid.UUID, e
 		    (ni.content_html IS NOT NULL AND ni.content_html != '')
 		    OR (ni.content_text IS NOT NULL AND ni.content_text != '')
 		  )
+		  AND COALESCE(ni.is_news, true)
 		  AND (
 		    ni.chunked_content_hash IS NULL
 		    OR ni.chunked_content_hash IS DISTINCT FROM COALESCE(ni.content_hash, '')

@@ -107,8 +107,10 @@ func sendScriptedReply(backend *pgproto3.Backend, reply scriptedReply) {
 		columns := make([]pgproto3.FieldDescription, len(reply.rows[0]))
 		for i := range columns {
 			columns[i].DataTypeOID = pgtype.TextOID
-			// Timestamps and numbers only scan from their own types.
+			// Timestamps, numbers and booleans only scan from their own types.
 			switch value := reply.rows[0][i]; {
+			case value == "t" || value == "f":
+				columns[i].DataTypeOID = pgtype.BoolOID
 			case strings.HasSuffix(value, "+00"):
 				columns[i].DataTypeOID = pgtype.TimestamptzOID
 			case value != "" && strings.Trim(value, "0123456789") == "":

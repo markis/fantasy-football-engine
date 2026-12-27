@@ -368,14 +368,10 @@ func (b *BodyFetcher) processItem(ctx context.Context, item *pendingItem) bodyFe
 
 	contentHTML := htmlx.ExtractMainHTML(htmlStr)
 
-	// Queue an item that gave no facts or no story from the old text again.
 	_, err := b.pool.Exec(ctx, `
 		UPDATE news_item SET
 			content_text = $1, content_html = $2, content_hash = $3,
-			body_fetch_status = 'fetched', body_fetched_at = now(),
-			facts_extracted_at = NULL,
-			news_story_generated_at = CASE WHEN news_story IS NOT NULL THEN news_story_generated_at END,
-			news_story_model = CASE WHEN news_story IS NOT NULL THEN news_story_model END
+			body_fetch_status = 'fetched', body_fetched_at = now()
 		WHERE id = $4
 	`, contentText, contentHTML, cHash, item.id)
 	if err != nil {

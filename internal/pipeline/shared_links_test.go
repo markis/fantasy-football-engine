@@ -66,7 +66,7 @@ func TestIntegration_FeedFindsArticleByNewID(t *testing.T) {
 			fetchNotes(t, pool, playerNote("new-1", "Smith", "Signs", "Smith signed today.", published))
 			checkRows(t, pool, "SELECT external_id || ' ' || title FROM news_item", "new-1 Smith: Signs")
 			fetchNotes(t, pool, playerNote("new-1", "Smith", "Signs for two years", "Smith signed today.", published))
-			checkRows(t, pool, "SELECT external_id || ' ' || title FROM news_item", "new-1 Smith: Signs for two years")
+			checkRows(t, pool, "SELECT external_id || ' ' || title FROM news_item WHERE is_news", "new-1 Smith: Signs for two years")
 		})
 	}
 }
@@ -80,8 +80,10 @@ func TestIntegration_DedupHidesOnlyRepeatedNotes(t *testing.T) {
 	fetchNotes(t, pool, playerNote("a1", "Adams", "Full practice Friday", "Adams"+text, now.Add(-2*time.Hour)))
 	fetchNotes(t, pool, playerNote("b1", "Baker", "Ready for Sunday", "Baker"+text, now.Add(-time.Hour)))
 	fetchNotes(t, pool, playerNote("a2", "Adams", "Full practice Friday", "Adams"+text, now))
+	dbtest.Exec(t, pool, "UPDATE news_item SET is_relevant = true") // like new versions of relevant articles
 	if _, err := NewDedupChecker(pool).CheckBatch(t.Context(), 10); err != nil {
 		t.Fatal(err)
 	}
 	checkRows(t, pool, "SELECT external_id FROM news_item WHERE quality_score < 0", "a2")
+	checkRows(t, pool, "SELECT external_id FROM news_item WHERE NOT is_relevant", "a2") // or it would get facts and a summary
 }

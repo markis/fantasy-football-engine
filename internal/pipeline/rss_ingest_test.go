@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -24,9 +25,14 @@ var (
 		match: "SELECT id, etag, last_modified FROM source",
 		rows:  [][]string{{rssSourceID, `"v1"`, "Mon, 01 Jan 2026 00:00:00 GMT"}},
 	}
-	rssRawReply    = scriptedReply{match: "INSERT INTO raw_document", rows: [][]string{{rssRawID}}}
-	rssLengthReply = scriptedReply{match: "SELECT COALESCE(length(content_text), 0)", rows: [][]string{{"5000"}}}
+	rssRawReply = scriptedReply{match: "INSERT INTO raw_document", rows: [][]string{{rssRawID}}}
 )
+
+// rssStored answers the lookup that contains match with a relevant article.
+// outdated says whether the feed has a newer version of it.
+func rssStored(match string, outdated bool) scriptedReply {
+	return scriptedReply{match: match, rows: [][]string{{rssItemID, "t", strconv.FormatBool(outdated)[:1]}}}
+}
 
 // rssItem renders a feed entry published at the given time.
 func rssItem(guid, title, description string, published time.Time) string {
@@ -51,8 +57,7 @@ func TestRSSFetch_IngestsNewItemsOnly(t *testing.T) {
 	t.Parallel()
 	recent := time.Now().Add(-time.Hour)
 	pool, pg := newScriptedPostgres(t, rssSourceReply, rssRawReply,
-		scriptedReply{match: "AND external_id = 'known'", rows: [][]string{{rssItemID}}},
-		rssLengthReply,
+		rssStored("AND external_id = 'known'", false),
 	)
 	body := rssFeed(
 		rssItem("fresh", "Back signs", "He signed today.", recent),
@@ -66,7 +71,7 @@ func TestRSSFetch_IngestsNewItemsOnly(t *testing.T) {
 
 	result, err := fetcher.Fetch(t.Context(), rssFeedURL, 7)
 	want := FetchResult{
-		SourceID: rssSourceID, URL: rssFeedURL, ItemsFetched: 4, ItemsNew: 1, ItemsUpdated: 1, ItemsSkippedOld: 1,
+		SourceID: rssSourceID, URL: rssFeedURL, ItemsFetched: 4, ItemsNew: 1, ItemsSkippedOld: 1,
 		HTTPStatus: http.StatusOK, Status: "ok",
 	}
 	if err != nil || *result != want {
@@ -77,7 +82,8 @@ func TestRSSFetch_IngestsNewItemsOnly(t *testing.T) {
 	}
 	pg.wantOne(t, "INSERT INTO raw_document", rssSourceID, "'text/xml'", "Back signs")
 	pg.wantOne(t, "INSERT INTO news_item", "'fresh'", rssRawID, "'He signed today.'", "'t' , 'f' )")
-	pg.wantOne(t, "UPDATE news_item SET", "'Back practices'", rssItemID)
+	pg.wantOne(t, "UPDATE news_item SET", "external_id = 'known'", rssItemID)
+	pg.wantNone(t, "INSERT INTO news_item", "'known'")
 	pg.wantNone(t, "INSERT INTO news_item", "'stale'")
 	pg.wantNone(t, "INSERT INTO news_item", "'other'")
 	// The new validator is stored; the one the server left out is kept.
@@ -186,7 +192,7 @@ func TestRSSFetch_ContinuesAfterFailedItem(t *testing.T) {
 func TestRSSFetch_RetiresEvergreenItems(t *testing.T) {
 	t.Parallel()
 	pool, pg := newScriptedPostgres(t, rssSourceReply, rssRawReply,
-		scriptedReply{match: "AND external_id = 'tracker-known'", rows: [][]string{{rssItemID}}}, rssLengthReply)
+		rssStored("AND external_id = 'tracker-known'", true))
 	var req *http.Request
 	body := rssFeed(
 		rssItem("tracker-new", "Injury tracker", "All injuries.", time.Now()),
@@ -199,6 +205,7 @@ func TestRSSFetch_RetiresEvergreenItems(t *testing.T) {
 		t.Fatal(err)
 	}
 	pg.wantOne(t, "INSERT INTO news_item", "'tracker-new'", "'f' , 'f' )")
+	pg.wantNone(t, "INSERT INTO news_item", "'tracker-known'")
 	pg.wantOne(t, "SET is_news = false, is_relevant = false, news_story = NULL", rssItemID)
 }
 
@@ -207,53 +214,46 @@ func TestRSSFetch_MatchesKnownItemByURL(t *testing.T) {
 	t.Parallel()
 	hash := urlHash("https://news.test/renamed")
 	pool, pg := newScriptedPostgres(t, rssSourceReply, rssRawReply,
-		scriptedReply{match: "canonical_url_hash = '" + hash + "'", rows: [][]string{{rssItemID}}}, rssLengthReply)
+		rssStored("canonical_url_hash = '"+hash+"' AND title = 'Same story'", false))
 	var req *http.Request
 	body := rssFeed(rssItem("renamed", "Same story", "Text.", time.Now()))
+	fetcher := &RSSFetcher{pool: pool, client: feedClient(http.StatusOK, http.Header{}, body, &req)}
+	if result, err := fetcher.Fetch(t.Context(), rssFeedURL, 7); err != nil || result.ItemsNew != 0 || result.ItemsFailed != 0 {
+		t.Errorf("Fetch() = %+v, %v, want no new item", result, err)
+	}
+	pg.wantNone(t, "INSERT INTO news_item")
+	pg.wantOne(t, "UPDATE news_item SET external_id = 'renamed'", rssItemID)
+}
+
+func TestRSSFetch_StoresNewVersion(t *testing.T) {
+	t.Parallel()
+	pool, pg := newScriptedPostgres(t, rssSourceReply, rssRawReply, rssStored("AND external_id = 'known'", true))
+	var req *http.Request
+	body := rssFeed(rssItem("known", "New title", "New text.", time.Now()))
 	fetcher := &RSSFetcher{pool: pool, client: feedClient(http.StatusOK, http.Header{}, body, &req)}
 	if result, err := fetcher.Fetch(t.Context(), rssFeedURL, 7); err != nil || result.ItemsUpdated != 1 || result.ItemsNew != 0 {
 		t.Errorf("Fetch() = %+v, %v, want 1 update", result, err)
 	}
-	pg.wantNone(t, "INSERT INTO news_item")
-}
-
-func TestRSSFetch_ReplacesContentOnlyWithLongerContent(t *testing.T) {
-	t.Parallel()
-	for _, tt := range []struct {
-		name, storedLength string
-		replaces           bool
-	}{{"stored text is longer", "5000", false}, {"stored text is shorter", "3", true}} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			pool, pg := newScriptedPostgres(t, rssSourceReply, rssRawReply,
-				scriptedReply{match: "AND external_id = 'known'", rows: [][]string{{rssItemID}}},
-				scriptedReply{match: "SELECT COALESCE(length(content_text), 0)", rows: [][]string{{tt.storedLength}}})
-			var req *http.Request
-			body := rssFeed(rssItem("known", "New title", "New text.", time.Now()))
-			fetcher := &RSSFetcher{pool: pool, client: feedClient(http.StatusOK, http.Header{}, body, &req)}
-			if _, err := fetcher.Fetch(t.Context(), rssFeedURL, 7); err != nil {
-				t.Fatal(err)
-			}
-			pg.wantOne(t, "UPDATE news_item SET", "title = 'New title'", rssItemID)
-			if replaced := len(pg.containing("content_text = 'New text.'")) == 1; replaced != tt.replaces {
-				t.Errorf("content replaced = %v, want %v", replaced, tt.replaces)
-			}
-		})
-	}
+	pg.wantOne(t, "SET external_id = external_id || '#' || id, is_news = false", rssItemID)
+	pg.wantOne(t, "INSERT INTO news_item", "'known'", "'New title'", "'New text.'", "'pending' , 't' , 't' )")
+	pg.wantOne(t, "commit")
 }
 
 func TestRSSFetch_FailedUpdateIsNotCounted(t *testing.T) {
 	t.Parallel()
-	for _, storedLength := range []string{"0", "5000"} {
-		pool, _ := newScriptedPostgres(t, rssSourceReply, rssRawReply,
-			scriptedReply{match: "AND external_id = 'known'", rows: [][]string{{rssItemID}}},
-			scriptedReply{match: "SELECT COALESCE(length(content_text), 0)", rows: [][]string{{storedLength}}},
-			scriptedReply{match: "UPDATE news_item SET", fails: true})
+	for failing, outdated := range map[string]bool{
+		"UPDATE news_item SET external_id = 'known'": false, "DELETE FROM news_chunk": true, "INSERT INTO news_item": true, "commit": true,
+	} {
+		pool, pg := newScriptedPostgres(t, rssSourceReply, rssRawReply,
+			rssStored("AND external_id = 'known'", outdated), scriptedReply{match: failing, fails: true})
 		var req *http.Request
 		body := rssFeed(rssItem("known", "Title", "Text.", time.Now()))
 		fetcher := &RSSFetcher{pool: pool, client: feedClient(http.StatusOK, http.Header{}, body, &req)}
 		if result, err := fetcher.Fetch(t.Context(), rssFeedURL, 7); err == nil || result.ItemsUpdated != 0 || result.ItemsFailed != 1 {
-			t.Errorf("Fetch() = %+v, %v, want an error and one failed item", result, err)
+			t.Errorf("%s fails: Fetch() = %+v, %v, want an error and one failed item", failing, result, err)
+		}
+		if outdated && failing != "commit" {
+			pg.wantNone(t, "commit")
 		}
 	}
 }

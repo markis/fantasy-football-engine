@@ -487,29 +487,54 @@ func normalizeFeedItem(item *gofeed.Item) normalizedItem {
 	}
 }
 
-// findExistingItem looks up the stored article of a feed entry by the entry's GUID.
+// storedItemSQL reads the stored version of a feed entry. The entry holds a newer
+// one if its title, description or date has changed, or if its text is no longer
+// nearly the same: some feeds have the whole article, and update it silently. An
+// older date means that the feed came from a cache with the version before.
+const (
+	storedItemSQL = `
+		SELECT id, COALESCE(is_relevant, false),
+		       (title IS DISTINCT FROM $3 OR summary_short IS DISTINCT FROM $4
+		        OR published_at IS DISTINCT FROM COALESCE($5::timestamptz, published_at)
+		        OR COALESCE(hamming_distance(simhash, $6) > $7, false))
+		       AND (published_at_inferred OR COALESCE($5::timestamptz >= published_at, true))
+		FROM news_item WHERE source_id = $1 AND `
+	storedItemByIDSQL   = storedItemSQL + "external_id = $2"
+	storedItemByLinkSQL = storedItemSQL + `canonical_url_hash = $2 AND title = $3
+		  AND ($5::timestamptz IS NULL OR published_at = $5)
+		ORDER BY created_at DESC LIMIT 1`
+)
+
+// findStoredItem looks up the stored article of a feed entry by the entry's GUID.
 // A feed may change the format of its GUIDs, so an unknown one also finds an
 // article with the same link, title and date. The link alone does not tell
 // articles apart: Rotowire links all notes about a player to the player's page.
-func (f *RSSFetcher) findExistingItem(ctx context.Context, sourceID uuid.UUID, n *normalizedItem) (*uuid.UUID, error) {
-	var existingID *uuid.UUID
-	if err := f.pool.QueryRow(ctx,
-		"SELECT id FROM news_item WHERE source_id = $1 AND external_id = $2",
-		sourceID, n.guid,
-	).Scan(&existingID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+func (f *RSSFetcher) findStoredItem(ctx context.Context, sourceID uuid.UUID, n *normalizedItem) (*storedItem, error) {
+	item, err := f.queryStoredItem(ctx, storedItemByIDSQL, sourceID, n.guid, n)
+	if err != nil {
 		return nil, fmt.Errorf("look up item by guid: %w", err)
 	}
-	if existingID == nil && n.cURLHash != "" {
-		if err := f.pool.QueryRow(ctx, `
-			SELECT id FROM news_item
-			WHERE source_id = $1 AND canonical_url_hash = $2 AND title = $3
-			  AND ($4::timestamptz IS NULL OR published_at = $4)
-			LIMIT 1
-		`, sourceID, n.cURLHash, n.title, n.published).Scan(&existingID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if item == nil && n.cURLHash != "" {
+		if item, err = f.queryStoredItem(ctx, storedItemByLinkSQL, sourceID, n.cURLHash, n); err != nil {
 			return nil, fmt.Errorf("look up item by canonical url hash: %w", err)
 		}
 	}
-	return existingID, nil
+	return item, nil
+}
+
+func (f *RSSFetcher) queryStoredItem(
+	ctx context.Context, sql string, sourceID uuid.UUID, key string, n *normalizedItem,
+) (*storedItem, error) {
+	var item storedItem
+	err := f.pool.QueryRow(ctx, sql, sourceID, key, n.title, n.summaryShort, n.published, n.simhash, simhashThreshold).
+		Scan(&item.id, &item.relevant, &item.outdated)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil //nolint:nilnil // no stored item is not an error
+	}
+	if err != nil {
+		return nil, fmt.Errorf("query news item: %w", err)
+	}
+	return &item, nil
 }
 
 // insertPublished returns the published_at to store for a new item, and whether
@@ -523,14 +548,15 @@ func insertPublished(n *normalizedItem) (*time.Time, bool) {
 	return &now, true
 }
 
-// insertNewNewsItem inserts a brand-new news item row for a normalized feed entry.
-func (f *RSSFetcher) insertNewNewsItem(
-	ctx context.Context, sourceID uuid.UUID, sourceType, guid string, rawDocID uuid.UUID, n *normalizedItem,
+// insertItem stores a feed entry as a new item. relevant says whether to show it
+// among the relevant news before it is rated.
+func (f *RSSFetcher) insertItem(
+	ctx context.Context, w itemWriter, sourceID uuid.UUID, sourceType string, rawDocID uuid.UUID, n *normalizedItem, relevant bool,
 ) error {
 	// Evergreen aggregator articles (republished with a fresh pubDate but stale
 	// body — e.g. CBS's "training camp injuries tracker") must never surface as
 	// current news. De-flag them at ingest.
-	isNews, isRelevant := true, false
+	isNews, isRelevant := true, relevant
 	if f.isEvergreen(n.cURL) {
 		isNews, isRelevant = false, false
 	}
@@ -538,14 +564,14 @@ func (f *RSSFetcher) insertNewNewsItem(
 	// A feed entry without a date still needs one, or no recency filter finds it.
 	published, inferred := insertPublished(n)
 
-	_, err := f.pool.Exec(ctx, `
+	_, err := w.Exec(ctx, `
 		INSERT INTO news_item
 			(source_id, source_type, external_id, raw_document_id,
 			 url, canonical_url, canonical_url_hash, title, author,
 			 published_at, published_at_inferred, content_html, content_text, content_markdown, summary_short,
 			 content_hash, simhash, fetched_at, body_fetch_status, is_news, is_relevant)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, now(), $18, $19, $20)
-	`, sourceID, sourceType, guid, rawDocID,
+	`, sourceID, sourceType, n.guid, rawDocID,
 		n.link, n.cURL, util.NilIfEmpty(&n.cURLHash), n.title, n.author,
 		published, inferred, n.contentHTML, n.contentText, n.contentHTML, n.summaryShort,
 		n.cHash, n.simhash, n.bodyStatus, isNews, isRelevant)
@@ -560,92 +586,40 @@ func (f *RSSFetcher) upsertNewsItem(
 ) (bool, bool, error) {
 	n := normalizeFeedItem(item)
 
-	existingID, err := f.findExistingItem(ctx, sourceID, &n)
-	if err != nil {
+	stored, err := f.findStoredItem(ctx, sourceID, &n)
+	switch {
+	case err != nil:
 		return false, false, err
+	case stored == nil:
+		err = f.insertItem(ctx, f.pool, sourceID, sourceType, rawDocID, &n, false)
+		return err == nil, false, err
+	case stored.outdated && !f.isEvergreen(n.cURL):
+		err = replaceItem(ctx, f.pool, stored.id, func(w itemWriter) error {
+			return f.insertItem(ctx, w, sourceID, sourceType, rawDocID, &n, stored.relevant)
+		})
+		return false, err == nil, err
+	default:
+		return false, false, f.refreshItem(ctx, stored.id, rawDocID, &n)
 	}
-	if existingID != nil {
-		changed, uerr := f.updateExistingItem(ctx, *existingID, rawDocID, &n)
-		// Evergreen items must stay retired even on re-ingest (a fresh pubDate
-		// update would otherwise leave a previously-de-flagged row flagged again
-		// if it was ever re-enriched). Force de-flag.
-		if uerr == nil && f.isEvergreen(n.cURL) {
-			if _, dErr := f.pool.Exec(ctx,
-				"UPDATE news_item SET is_news = false, is_relevant = false, news_story = NULL WHERE id = $1",
-				*existingID); dErr != nil {
-				slog.Warn("de-flag evergreen item", "id", *existingID, "err", dErr)
-			}
-		}
-		return false, changed, uerr
-	}
-
-	if insertErr := f.insertNewNewsItem(ctx, sourceID, sourceType, n.guid, rawDocID, &n); insertErr != nil {
-		return false, false, insertErr
-	}
-	return true, false, nil
 }
 
-// isLongerContent reports whether newText has more Unicode runes than
-// Postgres's length(content_text) (which counts characters, not UTF-8 bytes).
-func isLongerContent(existingRuneLen int, newText string) bool {
-	return utf8.RuneCountInString(newText) > existingRuneLen
-}
-
-// updateExistingItem stores what the feed says now about a known item. Its text
-// replaces the stored one only if it is longer.
-func (f *RSSFetcher) updateExistingItem(ctx context.Context, id, rawDocID uuid.UUID, n *normalizedItem) (bool, error) {
-	// Query existing content length (Postgres length() returns rune count).
-	var existingTextLen int
-	q := "SELECT COALESCE(length(content_text), 0) FROM news_item WHERE id = $1"
-	if err := f.pool.QueryRow(ctx, q, id).Scan(&existingTextLen); err != nil {
-		return false, fmt.Errorf("query content length of news item %s: %w", id, err)
+// refreshItem stores where an article was found last. Feeds change the links of
+// their articles. An evergreen article is hidden again, also if it was stored
+// before its pattern was configured.
+func (f *RSSFetcher) refreshItem(ctx context.Context, id, rawDocID uuid.UUID, n *normalizedItem) error {
+	if _, err := f.pool.Exec(ctx, `
+		UPDATE news_item SET external_id = $1, url = $2, canonical_url = $3, canonical_url_hash = $4, author = $5,
+			raw_document_id = $6, fetched_at = now()
+		WHERE id = $7
+	`, n.guid, n.link, n.cURL, util.NilIfEmpty(&n.cURLHash), n.author, rawDocID, id); err != nil {
+		return fmt.Errorf("refresh news item %s: %w", id, err)
 	}
-
-	if isLongerContent(existingTextLen, n.contentText) {
-		// Update with longer content and its derived hashes/fetch status. An
-		// item that gave no facts or no story from the old text is queued again.
-		_, err := f.pool.Exec(ctx, `
-			UPDATE news_item SET
-				url = $1, canonical_url = $2, canonical_url_hash = $3,
-				title = $4, author = $5, published_at = COALESCE($6, published_at),
-				published_at_inferred = CASE WHEN $6 IS NULL THEN published_at_inferred ELSE $7 END,
-				content_html = $8, content_text = $9, content_markdown = $10,
-				summary_short = $11, content_hash = $12, simhash = $13,
-				raw_document_id = $14, body_fetch_status = $15, fetched_at = now(),
-				external_id = $17,
-				facts_extracted_at = NULL,
-				news_story_generated_at = CASE WHEN news_story IS NOT NULL THEN news_story_generated_at END,
-				news_story_model = CASE WHEN news_story IS NOT NULL THEN news_story_model END
-			WHERE id = $16
-		`, n.link, n.cURL, util.NilIfEmpty(&n.cURLHash), n.title, n.author, n.published, n.publishedInferred,
-			n.contentHTML, n.contentText, n.contentHTML, n.summaryShort, n.cHash, n.simhash, rawDocID, n.bodyStatus, id, n.guid)
-		if err != nil {
-			return false, fmt.Errorf("update news item %s: %w", id, err)
-		}
-	} else {
-		// Preserve existing full-body content; only refresh feed metadata. Every
-		// chunk starts with the title, so a new title changes content_hash, which
-		// makes the chunker replace the chunks. When the entry changed, its page
-		// probably did too, so download it again while there are attempts left.
-		_, err := f.pool.Exec(ctx, `
-			UPDATE news_item SET
-				url = $1, canonical_url = $2, canonical_url_hash = $3,
-				title = $4, author = $5, published_at = COALESCE($6, published_at),
-				published_at_inferred = CASE WHEN $6 IS NULL THEN published_at_inferred ELSE $7 END,
-				summary_short = $8, raw_document_id = $9, fetched_at = now(),
-				external_id = $13,
-				content_hash = CASE WHEN title IS DISTINCT FROM $4
-					THEN md5($4 || COALESCE(content_text, '')) ELSE content_hash END,
-				body_fetch_status = CASE
-					WHEN $11 = 'pending' AND body_fetch_status = 'fetched' AND body_fetch_attempts < $12
-					 AND (title IS DISTINCT FROM $4 OR summary_short IS DISTINCT FROM $8)
-					THEN 'pending' ELSE body_fetch_status END
-			WHERE id = $10
-		`, n.link, n.cURL, util.NilIfEmpty(&n.cURLHash), n.title, n.author, n.published, n.publishedInferred,
-			n.summaryShort, rawDocID, id, n.bodyStatus, maxBodyAttempts, n.guid)
-		if err != nil {
-			return false, fmt.Errorf("update news item %s: %w", id, err)
-		}
+	if !f.isEvergreen(n.cURL) {
+		return nil
 	}
-	return true, nil
+	if _, err := f.pool.Exec(ctx,
+		"UPDATE news_item SET is_news = false, is_relevant = false, news_story = NULL WHERE id = $1", id); err != nil {
+		slog.Warn("de-flag evergreen item", "id", id, "err", err)
+	}
+	return nil
 }

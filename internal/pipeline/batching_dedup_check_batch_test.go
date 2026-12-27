@@ -96,7 +96,7 @@ func TestBatchingDedupCheckBatchStages(t *testing.T) {
 				nearSimhashes: []string{"255", "7"}, chunkVectors: []string{"[1]"}, distances: []string{"0"},
 			},
 			want: DedupResult{NearDups: 1},
-			mark: "= -0.5 ",
+			mark: "= -0.5, ",
 			skip: []string{batchingDedupSemanticSQL},
 		},
 		{
@@ -111,7 +111,7 @@ func TestBatchingDedupCheckBatchStages(t *testing.T) {
 				chunkVectors: []string{"[1]", "[2]"}, distances: []string{"0.5", "0.119"},
 			},
 			want: DedupResult{SemanticDups: 1},
-			mark: "= -0.3 ",
+			mark: "= -0.3, ",
 			skip: []string{batchingDedupNearSQL},
 		},
 		{
