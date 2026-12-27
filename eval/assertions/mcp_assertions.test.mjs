@@ -155,19 +155,28 @@ test('assertMcpCase counts a tool error as recovered only when a later call answ
   }
 });
 
-test('allow_tool_errors covers the errors of the tool, not a call that the server rejected', () => {
-  const run = (is_rpc_error) =>
+test('allow_tool_errors covers the errors of the tool, not a call that the server refused', () => {
+  const run = (output, is_rpc_error = false) =>
     assertMcpCase('User 999999999999999999 has no roster in this league.', {
       config: { must_call: ['evaluate_roster'], allow_tool_errors: ['evaluate_roster'] },
       vars: { query: 'Is user 999999999999999999 in this league?' },
       providerResponse: {
         metadata: {
-          toolCalls: [{ name: 'evaluate_roster', input: {}, output: 'error', is_error: true, is_rpc_error }],
+          toolCalls: [{ name: 'evaluate_roster', input: {}, output, is_error: true, is_rpc_error }],
         },
       },
     });
-  assert.equal(run(false).pass, true);
-  assert.equal(run(true).pass, false);
+  assert.equal(run('Error: no roster found for user 999999999999999999').pass, true);
+  assert.equal(run('MCP RPC error (-32602): invalid params', true).pass, false);
+  // The engine refuses wrong arguments in a result, so that the model can read what is wrong.
+  for (const refusal of ['missing required argument(s): league_id', 'invalid argument(s): superflex must be a boolean']) {
+    // With PF_MULTI_TURN=0, promptfoo records the content of the result as JSON.
+    for (const output of [refusal, JSON.stringify([{ type: 'text', text: refusal }])]) {
+      const result = run(output);
+      assert.equal(result.pass, false, output);
+      assert.match(result.reason, /evaluate_roster/);
+    }
+  }
 });
 
 test('expected_args needs a matching call that got an answer', () => {

@@ -148,16 +148,15 @@ func TestHandleMCPToolsCall(t *testing.T) {
 		t.Fatalf("content wrong: %v", entry)
 	}
 
-	// Missing required argument is rejected with -32602.
+	// The model gets to read which argument is missing.
 	resp = postMCP(t, s, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"echo","arguments":{}}}`)
-	rpcErr, _ := resp["error"].(map[string]any)
-	if rpcErr["code"] != any(float64(-32602)) || !strings.Contains(rpcErr["message"].(string), "message") {
-		t.Fatalf("missing-arg error wrong: %v", rpcErr)
+	if text := toolErrorText(t, resp); text != "missing required argument(s): message" {
+		t.Fatalf("missing-arg error wrong: %q", text)
 	}
 
 	// Unknown tool is rejected with -32602 (Invalid params per MCP spec).
 	resp = postMCP(t, s, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"nope","arguments":{}}}`)
-	rpcErr, _ = resp["error"].(map[string]any)
+	rpcErr, _ := resp["error"].(map[string]any)
 	if rpcErr["code"] != any(float64(-32602)) {
 		t.Fatalf("unknown tool error wrong: %v", rpcErr)
 	}
@@ -485,6 +484,21 @@ func TestPositionArg(t *testing.T) {
 	}
 }
 
+func TestToolsCallRejectsArgumentsThatAreNoObject(t *testing.T) {
+	s := newTestServer(t)
+	for _, args := range []string{`[]`, `["message"]`, `"hi"`, `5`, `true`} {
+		resp := postMCP(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":`+args+`}}`)
+		rpcErr, _ := resp["error"].(map[string]any)
+		if rpcErr["code"] != any(float64(-32602)) {
+			t.Errorf("arguments %s: got %v, want the error -32602", args, resp)
+		}
+	}
+	// null stands for no arguments, as a client may send for a tool without any.
+	if text, _ := callToolOverHTTP(t, s, "echo", `null`); text != "missing required argument(s): message" {
+		t.Errorf("arguments null: got %q", text)
+	}
+}
+
 func TestToolsCallRejectsWronglyTypedArguments(t *testing.T) {
 	s := newTestServer(t)
 	called := false
@@ -530,19 +544,18 @@ func TestToolsCallRejectsWronglyTypedArguments(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			called = false
-			resp := postMCP(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"typed","arguments":`+tt.args+`}}`)
-			rpcErr, _ := resp["error"].(map[string]any)
+			text, isError := callToolOverHTTP(t, s, "typed", tt.args)
 			if tt.want == "" {
-				if rpcErr != nil || !called {
-					t.Fatalf("call must reach the handler, got %v", resp)
+				if isError || !called {
+					t.Fatalf("call must reach the handler, got %q", text)
 				}
 				return
 			}
 			if called {
 				t.Fatal("handler must not run")
 			}
-			if rpcErr["code"] != any(float64(-32602)) || rpcErr["message"] != "invalid argument(s): "+tt.want {
-				t.Fatalf("got %v, want -32602 with %q", rpcErr, tt.want)
+			if !isError || text != "invalid argument(s): "+tt.want {
+				t.Fatalf("got %q (error: %v), want an error with %q", text, isError, tt.want)
 			}
 		})
 	}
@@ -700,67 +713,37 @@ func TestHandleMCPMarshalFailureReturnsIsError(t *testing.T) {
 	}
 }
 
+// Without this, a tool would run with zero values for what the model left out.
 func TestAllRegisteredToolsRequiredValidation(t *testing.T) {
 	s := New(":0", nil, &Config{HasSleeperToken: true})
-	for _, tl := range s.tools {
-		rawReq, hasReq := tl.InputSchema[schemaRequired]
-		if !hasReq {
+	checked := 0
+	for name, tool := range listTools(t, connectClient(t, s)) {
+		schema, _ := tool.InputSchema.(map[string]any)
+		required, _ := schema[schemaRequired].([]any)
+		if len(required) == 0 {
 			continue
 		}
-		reqNames, ok := rawReq.([]string)
-		if !ok {
-			t.Errorf("tool %q: InputSchema[%q] has type %T, want []string", tl.Name, schemaRequired, rawReq)
-			continue
+		checked++
+		args := make([]string, 0, len(required))
+		null, blank := map[string]any{}, map[string]any{}
+		for _, item := range required {
+			arg, _ := item.(string)
+			args = append(args, arg)
+			null[arg], blank[arg] = nil, "   "
 		}
-		if len(reqNames) == 0 {
-			continue
-		}
-
-		// Calling with empty arguments must fail with -32602.
-		body, err := json.Marshal(map[string]any{
-			"jsonrpc": jsonrpcVersion,
-			"id":      1,
-			"method":  "tools/call",
-			"params": map[string]any{
-				"name":      tl.Name,
-				"arguments": map[string]any{},
-			},
-		})
-		if err != nil {
-			t.Fatalf("marshal empty args request: %v", err)
-		}
-		resp := postMCP(t, s, string(body))
-		rpcErr, _ := resp["error"].(map[string]any)
-		if rpcErr == nil || rpcErr["code"] != any(float64(-32602)) {
-			t.Errorf("tool %q with empty args: want -32602, got %v", tl.Name, resp)
-		}
-
-		// Calling with null or blank required arguments must also fail with -32602.
-		nullArgs := make(map[string]any, len(reqNames))
-		blankArgs := make(map[string]any, len(reqNames))
-		for _, rn := range reqNames {
-			nullArgs[rn] = nil
-			blankArgs[rn] = "   "
-		}
-		for label, args := range map[string]map[string]any{"null": nullArgs, "blank": blankArgs} {
-			b, err := json.Marshal(map[string]any{
-				"jsonrpc": jsonrpcVersion,
-				"id":      2,
-				"method":  "tools/call",
-				"params": map[string]any{
-					"name":      tl.Name,
-					"arguments": args,
-				},
-			})
+		want := "missing required argument(s): " + strings.Join(args, ", ")
+		for _, sent := range []map[string]any{{}, null, blank} {
+			raw, err := json.Marshal(sent)
 			if err != nil {
-				t.Fatalf("marshal %s args request: %v", label, err)
+				t.Fatalf("marshal %v: %v", sent, err)
 			}
-			r := postMCP(t, s, string(b))
-			e, _ := r["error"].(map[string]any)
-			if e == nil || e["code"] != any(float64(-32602)) {
-				t.Errorf("tool %q with %s required args: want -32602, got %v", tl.Name, label, r)
+			if text, isError := callToolOverHTTP(t, s, name, string(raw)); !isError || text != want {
+				t.Errorf("%s %s: got %q (error: %v), want the error %q", name, raw, text, isError, want)
 			}
 		}
+	}
+	if checked == 0 {
+		t.Error("no tool lists a required argument")
 	}
 }
 
