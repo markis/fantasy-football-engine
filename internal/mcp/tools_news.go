@@ -126,8 +126,9 @@ func (s *Server) registerNewsTools() {
 	})
 	// Self-study
 	s.registerTool(Tool{
-		Name:        "get_study_material",
-		Description: "Get a digest of recent stories + news for agent self-study. Returns markdown + structured data.",
+		Name: "get_study_material",
+		Description: "Get a digest of the last hours for agent self-study: the top stories, and the relevant news with summaries, " +
+			"without betting articles. Returns the digest as markdown, and its stories and articles with links and dates.",
 		InputSchema: map[string]any{
 			schemaType: schemaTypeObject,
 			schemaProperties: map[string]any{

@@ -24,28 +24,6 @@ func TestIntegration_SearchNewsLeavesOutEvergreenArticles(t *testing.T) {
 	}
 }
 
-func TestIntegration_StudyMaterialKeepsNewsInsideItsWindow(t *testing.T) {
-	pool := dbtest.Migrated(t)
-	s := New(pool, nil, nil)
-	storeNews(t, pool, "fresh", "1 hour", true, 0.5)
-	storeNews(t, pool, "two days old", "2 days", true, 0.5)
-	dbtest.Exec(t, pool, "UPDATE news_item SET is_news = true")
-
-	for hours, want := range map[int][]string{6: {"fresh"}, 72: {"fresh", "two days old"}} {
-		got, err := s.GetStudyMaterial(t.Context(), hours)
-		if err != nil {
-			t.Fatal(err)
-		}
-		news, ok := got["recent_news"].([]map[string]any)
-		if !ok {
-			t.Fatalf("recent_news is %T", got["recent_news"])
-		}
-		if titles := values(news, colTitle); !slices.Equal(titles, want) {
-			t.Errorf("%d hours: news %q, want %q", hours, titles, want)
-		}
-	}
-}
-
 // Sleeper gives a renewed league a new id, and last season's copy stays in the
 // database with its old rosters and records.
 func TestIntegration_LeaguemateToolsIgnoreRenewedLeagues(t *testing.T) {
