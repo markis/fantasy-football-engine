@@ -135,7 +135,7 @@ func TestGenerateDossierErrorsAndSuccess(t *testing.T) {
 		_, _ = w.Write([]byte("llm unavailable"))
 	}))
 	defer failSrv.Close()
-	aFail := NewLeaguemateAssessor(nil, llm.New(llm.ProviderOllamaCloud, failSrv.URL, "test", "", 5*time.Second))
+	aFail := NewLeaguemateAssessor(nil, llm.New(llm.ProviderAgentgateway, failSrv.URL, "test", "", 5*time.Second))
 	if _, err := aFail.generateDossier(t.Context(), sig); err == nil {
 		t.Fatal("expected error on LLM 500 response")
 	}
@@ -143,10 +143,10 @@ func TestGenerateDossierErrorsAndSuccess(t *testing.T) {
 	// Empty LLM text must return an error so Assess does not lock out the manager for the week.
 	emptySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"message":{"content":"   "}}`))
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"   "}}]}`))
 	}))
 	defer emptySrv.Close()
-	aEmpty := NewLeaguemateAssessor(nil, llm.New(llm.ProviderOllamaCloud, emptySrv.URL, "test", "", 5*time.Second))
+	aEmpty := NewLeaguemateAssessor(nil, llm.New(llm.ProviderAgentgateway, emptySrv.URL, "test", "", 5*time.Second))
 	if _, err := aEmpty.generateDossier(t.Context(), sig); err == nil {
 		t.Fatal("expected error on empty LLM output")
 	}
@@ -154,10 +154,10 @@ func TestGenerateDossierErrorsAndSuccess(t *testing.T) {
 	// Valid LLM output returns trimmed prose.
 	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"message":{"content":"  Active pick-hoarding rebuilder.  "}}`))
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"  Active pick-hoarding rebuilder.  "}}]}`))
 	}))
 	defer okSrv.Close()
-	aOK := NewLeaguemateAssessor(nil, llm.New(llm.ProviderOllamaCloud, okSrv.URL, "test", "", 5*time.Second))
+	aOK := NewLeaguemateAssessor(nil, llm.New(llm.ProviderAgentgateway, okSrv.URL, "test", "", 5*time.Second))
 	got, err := aOK.generateDossier(t.Context(), sig)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

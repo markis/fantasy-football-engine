@@ -65,10 +65,10 @@ func newDossierLLM(t *testing.T) *dossierLLM {
 		if strings.Contains(string(body), "Silent") {
 			reply = " "
 		}
-		_, _ = io.WriteString(w, `{"message":{"content":"`+reply+`"}}`)
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"`+reply+`"}}]}`)
 	}))
 	t.Cleanup(server.Close)
-	d.client = llm.New(llm.ProviderOllamaCloud, server.URL, "test", "", 5*time.Second)
+	d.client = llm.New(llm.ProviderAgentgateway, server.URL, "test", "", 5*time.Second)
 	return d
 }
 

@@ -275,12 +275,15 @@ func newScriptedLLM(t *testing.T, reply func(prompt string) string) (*llm.Client
 			http.Error(w, "overloaded", http.StatusServiceUnavailable)
 			return
 		}
-		if err := json.NewEncoder(w).Encode(map[string]any{"message": map[string]string{"content": content}}); err != nil {
+		response := map[string]any{
+			"choices": []any{map[string]any{"message": map[string]string{"content": content}}},
+		}
+		if err := json.NewEncoder(w).Encode(response); err != nil {
 			t.Errorf("encode chat response: %v", err)
 		}
 	}))
 	t.Cleanup(server.Close)
-	return llm.New(llm.ProviderOllamaCloud, server.URL, "test-model", "", time.Minute), script
+	return llm.New(llm.ProviderAgentgateway, server.URL, "test-model", "", time.Minute), script
 }
 
 func (s *scriptedLLM) received() []string {

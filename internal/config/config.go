@@ -74,16 +74,16 @@ type EmbeddingsConfig struct {
 }
 
 type LLMConfig struct {
-	// Provider selects the chat wire format: "ollama-cloud" (default) uses
-	// Ollama's native /api/chat; "agentgateway"/"openai" use the OpenAI
-	// chat-completions protocol at {url}/v1/chat/completions.
-	Provider       string `default:"ollama-cloud"       yaml:"provider"`
-	URL            string `default:"https://ollama.com" yaml:"url"`
-	Model          string `default:"minimax-m3"         yaml:"model"`
+	// Provider selects the chat endpoint: "agentgateway" (default) and the
+	// generic "openai" both use the OpenAI chat-completions protocol at
+	// {url}/v1/chat/completions, with Model as the gateway's model alias.
+	Provider       string `default:"agentgateway"                                       yaml:"provider"`
+	URL            string `default:"http://agentgateway.agentgateway.svc.cluster.local" yaml:"url"`
+	Model          string `default:"agent-default"                                      yaml:"model"`
 	APIKey         string `yaml:"apiKey"`
-	APIKeySecret   string `default:"llm-api-key"        yaml:"apiKeySecret"`
-	TimeoutSecs    int    `default:"300"                yaml:"timeoutSecs"`
-	MaxConcurrency int    `default:"4"                  yaml:"maxConcurrency"`
+	APIKeySecret   string `default:"llm-api-key"                                        yaml:"apiKeySecret"`
+	TimeoutSecs    int    `default:"300"                                                yaml:"timeoutSecs"`
+	MaxConcurrency int    `default:"4"                                                  yaml:"maxConcurrency"`
 }
 
 type SleeperConfig struct {

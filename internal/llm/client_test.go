@@ -12,47 +12,6 @@ import (
 	"time"
 )
 
-func TestChat_OllamaFormat(t *testing.T) {
-	var gotPath, gotAuth string
-	var gotBody chatRequest
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
-		gotAuth = r.Header.Get("Authorization")
-		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
-			t.Errorf("decode request: %v", err)
-		}
-		_, _ = w.Write([]byte(`{"message":{"role":"assistant","content":"  hello ollama  "}}`))
-	}))
-	defer srv.Close()
-
-	c := New(ProviderOllamaCloud, srv.URL, "minimax-m3", "key-1", time.Minute)
-	got, err := c.Chat(context.Background(), "prompt", 0.25)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if gotPath != "/api/chat" {
-		t.Errorf("path = %q, want /api/chat", gotPath)
-	}
-	if gotAuth != "Bearer key-1" {
-		t.Errorf("auth = %q, want Bearer key-1", gotAuth)
-	}
-	if gotBody.Model != "minimax-m3" {
-		t.Errorf("model = %q, want minimax-m3", gotBody.Model)
-	}
-	if len(gotBody.Messages) != 1 || gotBody.Messages[0].Content != "prompt" {
-		t.Errorf("messages = %+v, want single user prompt", gotBody.Messages)
-	}
-	if gotBody.Options.Temperature != 0.25 {
-		t.Errorf("temperature = %v, want 0.25", gotBody.Options.Temperature)
-	}
-	if got != "hello ollama" {
-		t.Errorf("content = %q, want trimmed hello ollama", got)
-	}
-	if tag := c.ModelTag(); tag != "ollama:minimax-m3" {
-		t.Errorf("model tag = %q, want ollama:minimax-m3", tag)
-	}
-}
-
 func TestChat_AgentgatewayOpenAIFormat(t *testing.T) {
 	var gotPath, gotAuth string
 	var gotBody openaiChatRequest
@@ -116,7 +75,7 @@ func TestChat_ErrorStatus(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	for _, provider := range []string{ProviderOllamaCloud, ProviderAgentgateway} {
+	for _, provider := range []string{ProviderAgentgateway, ProviderOpenAI} {
 		c := New(provider, srv.URL, "m", "k", time.Minute)
 		_, err := c.Chat(context.Background(), "prompt", 0)
 		if err == nil {
@@ -129,7 +88,7 @@ func TestChat_ErrorStatus(t *testing.T) {
 }
 
 func TestChatWithSystem_RoleSeparation(t *testing.T) {
-	for _, provider := range []string{ProviderOllamaCloud, ProviderOpenAI} {
+	for _, provider := range []string{ProviderAgentgateway, ProviderOpenAI} {
 		t.Run(provider, func(t *testing.T) {
 			var gotMessages []chatMessage
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -140,10 +99,6 @@ func TestChatWithSystem_RoleSeparation(t *testing.T) {
 					t.Errorf("decode request: %v", err)
 				}
 				gotMessages = payload.Messages
-				if provider == ProviderOllamaCloud {
-					_, _ = w.Write([]byte(`{"message":{"role":"assistant","content":"ok"}}`))
-					return
-				}
 				_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`))
 			}))
 			defer srv.Close()
@@ -168,22 +123,15 @@ func TestChat_LargeResponse(t *testing.T) {
 	// Reasoning models return their reasoning next to the answer, so a valid
 	// reply can be far larger than an error body is allowed to be.
 	reasoning := strings.Repeat("x", 2*maxErrorBodyBytes)
-	bodies := map[string]string{
-		ProviderOllamaCloud: `{"message":{"content":"YES","thinking":"` + reasoning + `"}}`,
-		ProviderOpenAI:      `{"choices":[{"message":{"content":"YES","reasoning_content":"` + reasoning + `"}}]}`,
-	}
-	for provider, body := range bodies {
-		t.Run(provider, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write([]byte(body))
-			}))
-			defer srv.Close()
+	body := `{"choices":[{"message":{"content":"YES","reasoning_content":"` + reasoning + `"}}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
 
-			got, err := New(provider, srv.URL, "m", "k", time.Minute).Chat(t.Context(), "prompt", 0)
-			if err != nil || got != "YES" {
-				t.Fatalf("Chat() = (%q, %v), want YES", got, err)
-			}
-		})
+	got, err := New(ProviderAgentgateway, srv.URL, "m", "k", time.Minute).Chat(t.Context(), "prompt", 0)
+	if err != nil || got != "YES" {
+		t.Fatalf("Chat() = (%q, %v), want YES", got, err)
 	}
 }
 
@@ -191,10 +139,8 @@ func TestChat_LargeResponse(t *testing.T) {
 // completion without text must be an error and not an empty answer.
 func TestChat_EmptyContentIsError(t *testing.T) {
 	for name, tc := range map[string]struct{ provider, body string }{
-		"openai null":       {ProviderOpenAI, `{"choices":[{"message":{"content":null},"finish_reason":"length"}]}`},
-		"openai blank":      {ProviderAgentgateway, `{"choices":[{"message":{"content":" \n "}}]}`},
-		"ollama empty":      {ProviderOllamaCloud, `{"message":{"role":"assistant","content":""}}`},
-		"ollama no message": {ProviderOllamaCloud, `{"error":"model overloaded"}`},
+		"openai null":  {ProviderOpenAI, `{"choices":[{"message":{"content":null},"finish_reason":"length"}]}`},
+		"openai blank": {ProviderAgentgateway, `{"choices":[{"message":{"content":" \n "}}]}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -281,27 +227,20 @@ func TestChat_LargeResponseOver64KiB(t *testing.T) {
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/chat":
-			if err := json.NewEncoder(w).Encode(chatResponse{
-				Message: chatMessage{Role: "assistant", Content: largeContent},
-			}); err != nil {
-				t.Errorf("encode ollama response: %v", err)
-			}
-		case "/v1/chat/completions":
-			if err := json.NewEncoder(w).Encode(openaiChatResponse{
-				Choices: []openaiChatChoice{{Message: chatMessage{Role: "assistant", Content: largeContent}}},
-			}); err != nil {
-				t.Errorf("encode openai response: %v", err)
-			}
-		default:
+		if r.URL.Path != "/v1/chat/completions" {
 			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(openaiChatResponse{
+			Choices: []openaiChatChoice{{Message: chatMessage{Role: "assistant", Content: largeContent}}},
+		}); err != nil {
+			t.Errorf("encode openai response: %v", err)
 		}
 	}))
 	defer srv.Close()
 
 	want := strings.TrimSpace(largeContent)
-	for _, provider := range []string{ProviderOllamaCloud, ProviderOpenAI, ProviderAgentgateway} {
+	for _, provider := range []string{ProviderOpenAI, ProviderAgentgateway} {
 		c := New(provider, srv.URL, "m", "k", time.Minute)
 		got, err := c.Chat(context.Background(), "prompt", 0)
 		if err != nil {
@@ -328,7 +267,7 @@ var errTestConnReset = errors.New("connection reset mid-stream")
 
 func TestChat_ReadErrorPropagated(t *testing.T) {
 	for _, status := range []int{http.StatusOK, http.StatusBadGateway} {
-		c := New(ProviderOllamaCloud, "http://example.test", "m", "", time.Minute)
+		c := New(ProviderAgentgateway, "http://example.test", "m", "", time.Minute)
 		c.client = &http.Client{
 			Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
 				return &http.Response{
@@ -358,7 +297,7 @@ func TestChat_ErrorBodyCappedAt64KiB(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := New(ProviderOpenAI, srv.URL, "m", "", time.Minute)
+	c := New(ProviderAgentgateway, srv.URL, "m", "", time.Minute)
 	_, err := c.Chat(context.Background(), "prompt", 0)
 	if err == nil {
 		t.Fatal("expected error")

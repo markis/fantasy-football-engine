@@ -24,7 +24,7 @@ const DEFAULT_MAX_TOKENS = 2048;
 const DEFAULT_TIMEOUT_MS = 120000;
 
 // Content that carries no verdict: empty, whitespace, ellipsis, or the
-// "[...]" placeholder some gateway/Ollama paths emit for elided thinking.
+// "[...]" placeholder some gateway paths emit for elided thinking.
 const ELIDED_CONTENT_RE = /^(?:|\[\.\.\.\]|\.\.\.|…|"\[\.\.\.\]")$/;
 
 export function isElidedContent(value) {

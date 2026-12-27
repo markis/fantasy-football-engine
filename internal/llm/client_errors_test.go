@@ -17,7 +17,6 @@ func TestChat_RejectsUnusableResponses(t *testing.T) {
 	}{
 		{"openai malformed", ProviderOpenAI, `<html>`, "decode chat response"},
 		{"openai without choices", ProviderOpenAI, `{"choices":[]}`, errNoChoices.Error()},
-		{"ollama malformed", ProviderOllamaCloud, `<html>`, "decode chat response"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()

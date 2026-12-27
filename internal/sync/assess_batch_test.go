@@ -42,7 +42,7 @@ func newAssessFixture(t *testing.T, failOn string) *assessFixture {
 		f.mu.Lock()
 		f.prompts = append(f.prompts, string(body))
 		f.mu.Unlock()
-		_, _ = io.WriteString(w, `{"message":{"content":"  Buys picks.  "}}`)
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"  Buys picks.  "}}]}`)
 	}))
 	t.Cleanup(chat.Close)
 
@@ -68,7 +68,7 @@ func newAssessFixture(t *testing.T, failOn string) *assessFixture {
 	}
 	t.Cleanup(pool.Close)
 
-	f.assessor = NewLeaguemateAssessor(&db.Pool{Pool: pool}, llm.New(llm.ProviderOllamaCloud, chat.URL, "test", "", time.Minute))
+	f.assessor = NewLeaguemateAssessor(&db.Pool{Pool: pool}, llm.New(llm.ProviderAgentgateway, chat.URL, "test", "", time.Minute))
 	return f
 }
 

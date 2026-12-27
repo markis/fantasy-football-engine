@@ -82,7 +82,7 @@ func TestStoryBatch_RecordsOutcome(t *testing.T) {
 				t.Errorf("result = %+v, want %+v", *got, tc.want)
 			}
 			script.wantCount(t, 1, storyFindMatch, "LIMIT '3'")
-			script.wantCount(t, tc.stored, storyStoreMatch, "'"+usableStory+"'", "'ollama:test-model'", scriptedID(1).String())
+			script.wantCount(t, tc.stored, storyStoreMatch, "'"+usableStory+"'", "'agentgateway:test-model'", scriptedID(1).String())
 			// Nothing is recorded after an outage, so that the item is tried again.
 			if tc.skipped == "" {
 				script.wantCount(t, 0, storySkipMatch)

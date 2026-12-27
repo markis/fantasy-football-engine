@@ -44,10 +44,10 @@ func newBatchingRelevanceLLM(t *testing.T) (*llm.Client, func() []string) {
 		if strings.Contains(prompt, "Mahomes") {
 			answer = "yes."
 		}
-		_, _ = io.WriteString(w, `{"message":{"role":"assistant","content":"`+answer+`"}}`)
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"`+answer+`"}}]}`)
 	}))
 	t.Cleanup(srv.Close)
-	return llm.New(llm.ProviderOllamaCloud, srv.URL, "test", "", 10*time.Second), func() []string {
+	return llm.New(llm.ProviderAgentgateway, srv.URL, "test", "", 10*time.Second), func() []string {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(prompts)

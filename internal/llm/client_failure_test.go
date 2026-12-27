@@ -17,8 +17,7 @@ func TestChat_UnreadableAnswerIsError(t *testing.T) {
 	}{
 		"openai cut off":    {provider: ProviderOpenAI, body: `{"choices":[{"message":{"content":"YE`},
 		"openai no choices": {provider: ProviderAgentgateway, body: `{"choices":[]}`, noChoices: true},
-		"ollama cut off":    {provider: ProviderOllamaCloud, body: `{"message":{"content":"YE`},
-		"ollama HTML":       {provider: ProviderOllamaCloud, body: `<html>gateway login</html>`},
+		"gateway HTML":      {provider: ProviderAgentgateway, body: `<html>gateway login</html>`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
