@@ -13,19 +13,20 @@ import (
 	"sync"
 	"time"
 
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
 	"ff-engine/internal/health"
 	"ff-engine/internal/query"
 )
 
-// Server is the MCP server that exposes tools over Streamable HTTP.
-// It implements a minimal MCP-compatible JSON-RPC handler that supports
-// tools/list and tools/call.
+// Server is the MCP server that exposes tools over Streamable HTTP. It keeps the
+// tools and guards the endpoint; the MCP Go SDK speaks the protocol.
 type Server struct {
 	query          *query.Service
 	addr           string
 	tools          map[string]Tool
+	protocol       *sdk.Server // see protocolServer; nil after a change to what it is built from
 	mu             sync.RWMutex
 	version        string
 	defaultUserID  string
@@ -36,6 +37,8 @@ type Server struct {
 	srvMu          sync.Mutex
 	httpServer     *http.Server
 	stopped        bool
+
+	protocolHandler http.Handler // see newProtocolHandler
 
 	// baseContext gives every request its parent context, and cancelRequests
 	// cancels it.
@@ -70,6 +73,7 @@ func New(addr string, queryService *query.Service) *Server {
 		baseContext:    func(net.Listener) context.Context { return baseCtx },
 		cancelRequests: cancelRequests,
 	}
+	s.protocolHandler = s.newProtocolHandler()
 	s.registerTools()
 	return s
 }
@@ -87,7 +91,10 @@ func (s *Server) SetDefaultUserID(userID string) {
 // the other is empty, or "dev" without both. It must be called before the server
 // starts.
 func (s *Server) SetVersion(release, commit string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.version = strings.Trim(release+"+"+commit, "+")
+	s.protocol = nil
 }
 
 // SetHealthChecker sets the readiness checker exposed at GET /readyz. When
@@ -130,6 +137,7 @@ func (s *Server) SetReadOnly() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.readOnly = true
+	s.protocol = nil
 	maps.DeleteFunc(s.tools, func(_ string, tool Tool) bool { return !tool.readOnly() })
 }
 
@@ -138,6 +146,7 @@ func (s *Server) SetReadOnly() {
 func (s *Server) HideTokenTools() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.protocol = nil
 	maps.DeleteFunc(s.tools, func(_ string, tool Tool) bool { return tool.NeedsToken })
 }
 
@@ -158,6 +167,7 @@ func (s *Server) registerTool(tool Tool) {
 	if s.readOnly && !tool.readOnly() {
 		return
 	}
+	s.protocol = nil
 	s.tools[tool.Name] = tool
 }
 
@@ -270,7 +280,7 @@ func (s *Server) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", contentTypeJSON)
 		if err := json.NewEncoder(w).Encode(map[string]any{
 			toolStatus:  statusOK,
-			toolService: "fantasy-football-engine",
+			toolService: serverName,
 			toolsKey:    toolCount,
 		}); err != nil {
 			slog.Warn("encode health response", "err", err)

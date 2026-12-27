@@ -28,7 +28,8 @@ database: {dsn: "`+newDaemonDB(t, nil).dsn+`"}
 	pollDaemon(t, "http://"+addr+"/health", done)
 
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+addr+"/mcp",
-		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`))
+		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":`+
+			`{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}

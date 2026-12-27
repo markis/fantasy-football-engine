@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +12,16 @@ import (
 	"testing"
 	"time"
 )
+
+// Keys and values of a tools/call result.
+const (
+	contentKey = "content"
+	textType   = "text"
+	isErrorKey = "isError"
+)
+
+const initializeBody = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":` +
+	`{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`
 
 // errEchoFailure is the echo tool's static failure sentinel.
 var errEchoFailure = errors.New("echo failure")
@@ -44,14 +53,20 @@ func newTestServer(t *testing.T) *Server {
 	return s
 }
 
-// postMCP posts a JSON-RPC body to the server's /mcp endpoint and decodes
-// the JSON response.
-func postMCP(t *testing.T, s *Server, body string) map[string]any {
-	t.Helper()
+// postRaw posts a body to the server's /mcp endpoint.
+func postRaw(s *Server, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
 	req.Header.Set("Content-Type", contentTypeJSON)
 	rec := httptest.NewRecorder()
 	s.handleMCP(rec, req)
+	return rec
+}
+
+// postMCP posts a JSON-RPC body to the server's /mcp endpoint and decodes
+// the JSON response.
+func postMCP(t *testing.T, s *Server, body string) map[string]any {
+	t.Helper()
+	rec := postRaw(s, body)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /mcp status = %d, body = %q", rec.Code, rec.Body.String())
 	}
@@ -62,11 +77,9 @@ func postMCP(t *testing.T, s *Server, body string) map[string]any {
 	return resp
 }
 
-func rpcID(id string) json.RawMessage { return json.RawMessage(id) }
-
 func TestHandleMCPInitialize(t *testing.T) {
 	s := newTestServer(t)
-	resp := postMCP(t, s, `{"jsonrpc":"2.0","id":1,"method":"initialize"}`)
+	resp := postMCP(t, s, initializeBody)
 	result, _ := resp["result"].(map[string]any)
 	if result == nil || result["protocolVersion"] != "2025-03-26" {
 		t.Fatalf("initialize result wrong: %v", resp)
@@ -87,7 +100,7 @@ func TestInitializeNamesTheBuild(t *testing.T) {
 		{"v1.10.0", "", "v1.10.0"},
 	} {
 		s.SetVersion(tt.release, tt.commit)
-		result, _ := postMCP(t, s, `{"jsonrpc":"2.0","id":1,"method":"initialize"}`)["result"].(map[string]any)
+		result, _ := postMCP(t, s, initializeBody)["result"].(map[string]any)
 		if info, _ := result["serverInfo"].(map[string]any); info["version"] != tt.want {
 			t.Errorf("release %q, commit %q: version = %v, want %s", tt.release, tt.commit, info["version"], tt.want)
 		}
@@ -199,27 +212,17 @@ func TestHandleMCPErrors(t *testing.T) {
 		t.Fatalf("oversized body must 413, got %d", rec.Code)
 	}
 
-	// Malformed body yields a parse error with null id.
-	resp := postMCP(t, s, `{nope`)
-	rpcErr, _ := resp["error"].(map[string]any)
-	if rpcErr["code"] != any(float64(-32700)) {
-		t.Fatalf("parse error wrong: %v", rpcErr)
-	}
-	if resp["id"] != nil {
-		t.Fatalf("parse error id must be null: %v", resp["id"])
-	}
-
-	// Unknown method yields -32601.
-	resp = postMCP(t, s, `{"jsonrpc":"2.0","id":8,"method":"bogus/method"}`)
-	rpcErr, _ = resp["error"].(map[string]any)
-	if rpcErr["code"] != any(float64(-32601)) || !strings.Contains(rpcErr["message"].(string), "bogus/method") {
-		t.Fatalf("unknown method error wrong: %v", rpcErr)
+	// What cannot be carried out must not look accepted.
+	for _, body := range []string{`{nope`, `{"jsonrpc":"2.0","id":8,"method":"bogus/method"}`} {
+		if rec := postRaw(s, body); rec.Code != http.StatusBadRequest {
+			t.Errorf("body %s: got %d %q, want 400", body, rec.Code, rec.Body)
+		}
 	}
 }
 
 func TestHandleMCPContentTypeValidation(t *testing.T) {
 	s := newTestServer(t)
-	const body = `{"jsonrpc":"2.0","id":1,"method":"initialize"}`
+	const body = initializeBody
 
 	cases := []struct {
 		name        string
@@ -252,7 +255,7 @@ func TestHandleMCPContentTypeValidation(t *testing.T) {
 
 func TestHandleMCPOriginValidation(t *testing.T) {
 	s := newTestServer(t)
-	const body = `{"jsonrpc":"2.0","id":1,"method":"initialize"}`
+	const body = initializeBody
 
 	cases := []struct {
 		name     string
@@ -357,7 +360,7 @@ func TestSetAllowedOriginsAcceptsCommonSpellings(t *testing.T) {
 	for _, tc := range cases {
 		s := newTestServer(t)
 		s.SetAllowedOrigins([]string{tc.entry})
-		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`))
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(initializeBody))
 		req.Header.Set("Content-Type", contentTypeJSON)
 		req.Header.Set("Origin", tc.origin)
 		rec := httptest.NewRecorder()
@@ -371,7 +374,7 @@ func TestSetAllowedOriginsAcceptsCommonSpellings(t *testing.T) {
 func TestHandleMCPAuthToken(t *testing.T) {
 	s := newTestServer(t)
 	s.SetAuthToken("super-secret-token")
-	const body = `{"jsonrpc":"2.0","id":1,"method":"initialize"}`
+	const body = initializeBody
 
 	cases := []struct {
 		name     string
@@ -608,7 +611,6 @@ func TestHandleMCPNotifications(t *testing.T) {
 		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
 		`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}`, //nolint:misspell // MCP spec method name
 		`{"jsonrpc":"2.0","id":null,"method":"notifications/initialized"}`,
-		`{"jsonrpc":"2.0","method":"ping"}`,
 	}
 	for _, body := range cases {
 		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
@@ -631,29 +633,19 @@ func TestHandleMCPInvalidRequests(t *testing.T) {
 	for _, tt := range []struct {
 		name, body string
 		wantStatus int
-		wantCode   float64
-		wantID     any
 	}{
-		{"empty object", `{}`, http.StatusBadRequest, -32600, nil},
-		{"null", `null`, http.StatusBadRequest, -32600, nil},
-		{"no method", `{"jsonrpc":"2.0","foo":"bar"}`, http.StatusBadRequest, -32600, nil},
-		{"response object", `{"jsonrpc":"2.0","id":7,"result":{}}`, http.StatusBadRequest, -32600, nil},
-		{"method of the wrong type", `{"jsonrpc":"2.0","id":7,"method":123}`, http.StatusBadRequest, -32600, nil},
-		{"batch", `[{"jsonrpc":"2.0","id":7,"method":"ping"}]`, http.StatusBadRequest, -32600, nil},
-		{"notification method with an id", `{"jsonrpc":"2.0","id":7,"method":"notifications/initialized"}`, http.StatusOK, -32601, float64(7)},
+		{"empty object", `{}`, http.StatusBadRequest},
+		{"null", `null`, http.StatusBadRequest},
+		{"no method", `{"jsonrpc":"2.0","foo":"bar"}`, http.StatusBadRequest},
+		{"method of the wrong type", `{"jsonrpc":"2.0","id":7,"method":123}`, http.StatusBadRequest},
+		{"request without an id", `{"jsonrpc":"2.0","method":"ping"}`, http.StatusBadRequest},
+		{"notification method with an id", `{"jsonrpc":"2.0","id":7,"method":"notifications/initialized"}`, http.StatusBadRequest},
+		// The server sends no requests, so it has no use for a response.
+		{"response object", `{"jsonrpc":"2.0","id":7,"result":{}}`, http.StatusAccepted},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(tt.body))
-			req.Header.Set("Content-Type", contentTypeJSON)
-			rec := httptest.NewRecorder()
-			s.handleMCP(rec, req)
-			var resp map[string]any
-			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-				t.Fatalf("response not JSON: %q", rec.Body.String())
-			}
-			rpcErr, _ := resp["error"].(map[string]any)
-			if rec.Code != tt.wantStatus || rpcErr["code"] != any(tt.wantCode) || resp["id"] != tt.wantID {
-				t.Errorf("got status %d and %v, want %d, code %v and id %v", rec.Code, resp, tt.wantStatus, tt.wantCode, tt.wantID)
+			if rec := postRaw(s, tt.body); rec.Code != tt.wantStatus {
+				t.Errorf("got %d %q, want %d", rec.Code, rec.Body, tt.wantStatus)
 			}
 		})
 	}
@@ -801,35 +793,6 @@ func TestSearchNewsDays(t *testing.T) {
 		if gotDays != want {
 			t.Errorf("days: %s must pass %d, got %d", days, want, gotDays)
 		}
-	}
-}
-
-func TestWriteJSONRPCResultAndError(t *testing.T) {
-	rec := httptest.NewRecorder()
-	writeJSONRPCResult(rec, rpcID(`42`), map[string]any{"k": "v"})
-	if ct := rec.Header().Get("Content-Type"); ct != contentTypeJSON {
-		t.Fatalf("content type: %q", ct)
-	}
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatal(err)
-	}
-	if resp["jsonrpc"] != jsonrpcVersion || resp["id"] != any(float64(42)) {
-		t.Fatalf("result envelope wrong: %v", resp)
-	}
-
-	// A nil id is rendered as JSON null, not a missing key.
-	rec = httptest.NewRecorder()
-	writeJSONRPCError(rec, nil, -32700, "parse error")
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Contains(rec.Body.Bytes(), []byte(`"id":null`)) {
-		t.Fatalf("nil id must marshal as null: %s", rec.Body.String())
-	}
-	rpcErr, _ := resp["error"].(map[string]any)
-	if rpcErr["code"] != any(float64(-32700)) || rpcErr["message"] != "parse error" {
-		t.Fatalf("error envelope wrong: %v", rpcErr)
 	}
 }
 

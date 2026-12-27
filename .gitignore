@@ -25,6 +25,9 @@ config.yaml
 # Codegraph index (binary SQLite; local only)
 /.codegraph/
 
+# Design documents and plans of the superpowers skills (local only)
+/docs/superpowers/
+
 # OS
 .DS_Store
 Thumbs.db

@@ -65,8 +65,8 @@ func TestHideTokenTools(t *testing.T) {
 	}
 	for _, name := range needToken {
 		resp := postMCP(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+name+`","arguments":{}}}`)
-		if rpcErr, _ := resp["error"].(map[string]any); rpcErr["message"] != "tool not found: "+name {
-			t.Errorf("%s answered %v, want tool not found", name, resp)
+		if rpcErr, _ := resp["error"].(map[string]any); rpcErr["message"] != `unknown tool "`+name+`"` {
+			t.Errorf("%s answered %v, want unknown tool", name, resp)
 		}
 	}
 }
@@ -95,8 +95,8 @@ func TestReadOnly_RefusesCallsToHiddenTools(t *testing.T) {
 			t.Errorf("%s: got %v, want an error", name, resp)
 			continue
 		}
-		if msg, ok := rpcErr["message"].(string); !ok || !strings.Contains(msg, "tool not found") {
-			t.Errorf("%s: error %v, want tool not found", name, rpcErr)
+		if msg, ok := rpcErr["message"].(string); !ok || !strings.Contains(msg, "unknown tool") {
+			t.Errorf("%s: error %v, want unknown tool", name, rpcErr)
 		}
 	}
 	if called {
