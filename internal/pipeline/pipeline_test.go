@@ -643,34 +643,6 @@ func TestValidateStory(t *testing.T) {
 	}
 }
 
-// --- cluster helpers ---
-
-func TestClusterKeyHash(t *testing.T) {
-	if len(clusterKeyHash("Some Title", "id")) != 16 {
-		t.Fatal("hash must be 16 hex chars")
-	}
-	once, twice := clusterKeyHash("", "item-1"), clusterKeyHash("", "item-1")
-	if once != twice {
-		t.Fatal("hash must be deterministic")
-	}
-	if clusterKeyHash("", "item-1") == clusterKeyHash("", "item-2") {
-		t.Fatal("distinct ids must hash differently")
-	}
-	// Empty title falls back to item id; non-empty title ignores it.
-	if clusterKeyHash("T", "a") != clusterKeyHash("T", "b") {
-		t.Fatal("same title must hash identically")
-	}
-}
-
-func TestRoundTo(t *testing.T) {
-	if got := roundTo(3.14159, 2); got != 3.14 {
-		t.Fatalf("roundTo: %v", got)
-	}
-	if got := roundTo(2.5, 0); got != 3 {
-		t.Fatalf("roundTo 0 places: %v", got)
-	}
-}
-
 // --- fp_news getStr ---
 
 func TestPipelineGetStr(t *testing.T) {

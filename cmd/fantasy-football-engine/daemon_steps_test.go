@@ -58,9 +58,10 @@ func newStepSchedulerWithSleeper(t *testing.T, database *daemonDB, sleeperURL st
 	leaguemateAssessor.SetUserID("42")
 	teamAssessor := ffsync.NewTeamAssessor(pool, sleeperClient)
 	teamAssessor.SetOwner("42", map[string]models.LeagueFormat{"7": {Type: models.LeagueTypeDynasty}})
+	embedder := pipeline.NewEmbedder(pool, embedClient, 1, 1)
 	registerSteps(sched, cfg, pipeline.NewRSSFetcher(pool, nil), pipeline.NewBodyFetcher(pool), pipeline.NewChunker(pool),
-		pipeline.NewEnricher(pool, llmClient, 1), pipeline.NewEmbedder(pool, embedClient, 1, 1), pipeline.NewDedupChecker(pool),
-		pipeline.NewClusterer(pool), pipeline.NewFactExtractor(pool, llmClient, embedClient),
+		pipeline.NewEnricher(pool, llmClient, 1), embedder, pipeline.NewDedupChecker(pool),
+		pipeline.NewClusterer(pool, embedder), pipeline.NewFactExtractor(pool, llmClient, embedClient),
 		pipeline.NewStoryGenerator(pool, llmClient), pipeline.NewFPNewsFetcher(pool, cfg),
 		ffsync.NewPlayerSyncer(pool, sleeperClient), ffsync.NewRankingsSyncer(pool), ffsync.NewFantasyCalcSyncer(pool),
 		ffsync.NewFPInjuriesSyncer(pool, cfg), ffsync.NewFPRankingsSyncer(pool, cfg),

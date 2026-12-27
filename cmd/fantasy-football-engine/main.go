@@ -147,7 +147,7 @@ func run(args []string) int {
 	enricher := pipeline.NewEnricher(pool, llmClient, cfg.LLM.MaxConcurrency)
 	embedder := pipeline.NewEmbedder(pool, embedClient, cfg.Embeddings.BatchSize, cfg.Embeddings.MaxConcurrency)
 	dedupChecker := pipeline.NewDedupChecker(pool)
-	clusterer := pipeline.NewClusterer(pool)
+	clusterer := pipeline.NewClusterer(pool, embedder)
 	factExtractor := pipeline.NewFactExtractor(pool, llmClient, embedClient)
 	storyGenerator := pipeline.NewStoryGenerator(pool, llmClient)
 	fpNewsFetcher := pipeline.NewFPNewsFetcher(pool, cfg)
@@ -513,8 +513,8 @@ func registerSteps(
 	// enrich (which sets quality_score on every item it classifies) empties
 	// that queue before dedup ever sees it. chunk+embed runs before dedup so
 	// semantic dedup has chunk embeddings to compare; cluster runs last since
-	// it takes only embedded items that enrich found relevant and that dedup
-	// did not mark as duplicates (quality_score >= 0).
+	// it takes only items that enrich found relevant and that dedup did not mark
+	// as duplicates (quality_score >= 0).
 	sched.RegisterStep("pipeline.enrich_embed_dedup_cluster", func(ctx context.Context, job config.JobConfig) error {
 		limit := 10
 		if job.Limit > 0 {

@@ -29,6 +29,7 @@ func batchJobs(t *testing.T) map[string]batchJob {
 	t.Helper()
 	noChat := llm.New(llm.ProviderAgentgateway, "http://127.0.0.1:1", "m", "", time.Second)
 	noEmbeddings := embed.New("http://127.0.0.1:1", "m")
+	headlines := directionEmbedder(t)
 	articles := newStubSiteClient(t, func(http.ResponseWriter, *http.Request) { t.Error("requested an article") })
 	return map[string]batchJob{
 		"bodies": {
@@ -55,8 +56,8 @@ func batchJobs(t *testing.T) map[string]batchJob {
 			_, err := NewEnricher(pool, noChat, 1).EnrichBatch(ctx, 5)
 			return err
 		}},
-		"cluster": {onSQL(clusterFindMatch, scriptedIDs(1, 2)), clusterItemMatch, func(ctx context.Context, pool *db.Pool) error {
-			_, err := NewClusterer(pool).AssignBatch(ctx, 5)
+		"cluster": {onSQL(clusterFindMatch, clusterItems(1, 2)), clusterLookupMatch, func(ctx context.Context, pool *db.Pool) error {
+			_, err := NewClusterer(pool, headlines).AssignBatch(ctx, 5)
 			return err
 		}},
 		"facts": {onSQL(factsFindMatch, scriptedIDs(1, 2)), factsLoadMatch, func(ctx context.Context, pool *db.Pool) error {
@@ -286,19 +287,7 @@ func TestFPNewsFetch_FailsWhenNothingCanBeStored(t *testing.T) {
 	}
 }
 
-// --- Clusters, stories and duplicates ---
-
-func TestClusterBatch_FailedLookupDoesNotCreateCluster(t *testing.T) {
-	pool, script := newScriptedDB(t,
-		onSQL(clusterFindMatch, scriptedIDs(1)), onSQL(clusterItemMatch, clusterItem("Allen out")),
-		onSQL(clusterVectorsMatch, clusterVectors("[1]", "[2]")),
-		onSQL("'[1]'", nearestCluster(51, 0.9)), onSQL(clusterNearestMatch, scriptedFailed),
-		onSQL(clusterCreateMatch, scriptedIDs(70)))
-	if got, err := NewClusterer(pool).AssignBatch(t.Context(), 5); err == nil {
-		t.Errorf("got %+v, want the database error", got)
-	}
-	script.wantCount(t, 0, clusterCreateMatch)
-}
+// --- Stories and duplicates ---
 
 func TestStoryBatch_NeedsAllFacts(t *testing.T) {
 	cutOff := storyFacts("Fact one.")
