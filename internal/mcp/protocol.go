@@ -28,7 +28,8 @@ func (s *Server) protocolServer() *sdk.Server {
 	server := sdk.NewServer(
 		&sdk.Implementation{Name: serverName, Version: cmp.Or(s.version, "dev")},
 		// Without capabilities of our own, the SDK would offer logging and
-		// notifications about changed tools.
+		// notifications about changed tools. Anybody could then hold streams open that
+		// wait for such a change.
 		&sdk.ServerOptions{Capabilities: &sdk.ServerCapabilities{Tools: &sdk.ToolCapabilities{}}},
 	)
 	for _, tool := range s.tools {
@@ -60,10 +61,25 @@ func (t *Tool) sdkAnnotations() *sdk.ToolAnnotations {
 	return annotations
 }
 
-// call answers a tools/call request. Arguments that do not fit the input schema are
-// a protocol error; everything that goes wrong afterwards is an error result, which
-// the model gets to read.
+// call answers a tools/call request, and turns a panic into an error result. The SDK
+// calls tools in goroutines of its own, where a panic would end the whole daemon.
 func (t *Tool) call(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+	result, err := textResult("Error: internal error", true), error(nil)
+	func() {
+		defer func() {
+			if reason := recover(); reason != nil {
+				slog.Error("MCP tool panicked", "tool", t.Name, "panic", reason, "stack", string(debug.Stack()))
+			}
+		}()
+		result, err = t.checkAndRun(ctx, req)
+	}()
+	return result, err
+}
+
+// checkAndRun runs the tool if its arguments fit the input schema. Those that do not
+// are a protocol error; everything that goes wrong afterwards is an error result,
+// which the model gets to read.
+func (t *Tool) checkAndRun(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// For protocols before 2026-07-28, the SDK cancels a call neither when the client
@@ -85,26 +101,11 @@ func (t *Tool) call(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToo
 	if invalid := invalidArgs(t.InputSchema, args); len(invalid) > 0 {
 		return nil, invalidParams("invalid argument(s): " + strings.Join(invalid, ", "))
 	}
-	return t.runRecovered(ctx, args), nil
+	return t.run(ctx, args), nil
 }
 
 func invalidParams(message string) error {
 	return &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: message}
-}
-
-// runRecovered runs the tool and turns a panic into an error result. The SDK calls
-// tools in goroutines of its own, where a panic would end the whole daemon.
-func (t *Tool) runRecovered(ctx context.Context, args map[string]any) *sdk.CallToolResult {
-	result := textResult("Error: internal error", true)
-	func() {
-		defer func() {
-			if reason := recover(); reason != nil {
-				slog.Error("MCP tool panicked", "tool", t.Name, "panic", reason, "stack", string(debug.Stack()))
-			}
-		}()
-		result = t.run(ctx, args)
-	}()
-	return result
 }
 
 func (t *Tool) run(ctx context.Context, args map[string]any) *sdk.CallToolResult {

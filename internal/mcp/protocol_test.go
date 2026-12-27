@@ -82,28 +82,27 @@ func TestProtocolServerListsEveryTool(t *testing.T) {
 	}
 }
 
+// Every client that connects makes the server cache its tools and version, so each
+// change has to take effect by itself.
 func TestProtocolServerFollowsChanges(t *testing.T) {
 	s := New(":0", nil)
-	s.protocolServer()
+	connectClient(t, s)
 
 	s.SetVersion("v9", "abc")
-	s.SetReadOnly()
+	if version := connectClient(t, s).InitializeResult().ServerInfo.Version; version != "v9+abc" {
+		t.Errorf("version = %q, want v9+abc", version)
+	}
 	s.registerTool(Tool{
 		Name:        "late",
 		InputSchema: map[string]any{schemaType: schemaTypeObject},
 		Annotations: map[string]any{readOnlyHint: true},
 	})
-
-	session := connectClient(t, s)
-	if version := session.InitializeResult().ServerInfo.Version; version != "v9+abc" {
-		t.Errorf("version = %q, want v9+abc", version)
-	}
-	tools := listTools(t, session)
-	if tools["late"] == nil {
+	if listTools(t, connectClient(t, s))["late"] == nil {
 		t.Error("a tool that was registered later is not listed")
 	}
-	if tools["sleeper_create_transaction"] != nil {
-		t.Error("a tool that changes something is listed in read-only mode")
+	s.SetReadOnly()
+	if listTools(t, connectClient(t, s))["sleeper_create_transaction"] != nil {
+		t.Error("a tool that changes something is listed after SetReadOnly")
 	}
 	s.HideTokenTools()
 	if listTools(t, connectClient(t, s))["sleeper_my_leagues"] != nil {
@@ -127,6 +126,15 @@ func TestToolPanicIsAnError(t *testing.T) {
 	}
 	if text, isError := callTool(t, session, "echo", map[string]any{"message": "hi"}); isError || text != `{"echo":"hi"}` {
 		t.Errorf("the next call got %q (isError=%v)", text, isError)
+	}
+}
+
+// The arguments are read in the same goroutine as the tool runs in.
+func TestPanicBeforeToolIsAnError(t *testing.T) {
+	tool := Tool{Name: "unreached", InputSchema: map[string]any{schemaType: schemaTypeObject}}
+	result, err := tool.call(t.Context(), &sdk.CallToolRequest{}) // without params, reading the arguments panics
+	if err != nil || result == nil || !result.IsError {
+		t.Errorf("got %+v (err %v), want an error result", result, err)
 	}
 }
 

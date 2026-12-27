@@ -171,6 +171,34 @@ func TestForeignHostOverLoopback(t *testing.T) {
 	}
 }
 
+// Such a stream would stay open until the write timeout. On a public endpoint anybody
+// could hold any number of them, and each would delay a shutdown.
+func TestListeningForChangesEndsAtOnce(t *testing.T) {
+	web := httptest.NewServer(http.HandlerFunc(newTestServer(t).handleMCP))
+	defer web.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	req := newRawRequest(ctx, t, web.URL, `{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen","params":{`+
+		`"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",`+
+		`"io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"},`+
+		`"io.modelcontextprotocol/clientCapabilities":{}},`+
+		`"notifications":{"toolsListChanged":true}}}`)
+	req.Header.Set("Mcp-Protocol-Version", "2026-07-28")
+	req.Header.Set("Mcp-Method", "subscriptions/listen")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Errorf("the stream stayed open: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "subscriptions/acknowledged") {
+		t.Errorf("got %d %s, want an acknowledged subscription", resp.StatusCode, body)
+	}
+}
+
 func TestSDKClientOverHTTP(t *testing.T) {
 	web := httptest.NewServer(http.HandlerFunc(newTestServer(t).handleMCP))
 	defer web.Close()

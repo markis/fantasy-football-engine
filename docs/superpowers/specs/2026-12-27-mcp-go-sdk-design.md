@@ -66,6 +66,18 @@ moves. Nothing is broken today, and less code is not the aim.
   `cacheScope`.
 - Clients may negotiate the newer protocol versions.
 
+Found in the final review; the eval clients send none of these:
+
+- 400 for a message without `"jsonrpc":"2.0"` (200 before), for an unknown notification
+  or a progress notification without `params` (202 before), and for an unsupported
+  `Mcp-Protocol-Version` (ignored before).
+- -32602 for `ping` or `tools/list` with an array as `params` (served before).
+- Numeric ids are read as int64: 1.5 is answered as 1, and an id above int64 comes back
+  as another number.
+- `prompts/list`, `resources/list` and `resources/templates/list` return empty lists and
+  `logging/setLevel` succeeds (-32601 before). None of them is advertised.
+- The error for malformed `tools/call` params repeats them.
+
 ## Tests
 
 Existing tests stay, except where they assert the old error format. New ones cover:

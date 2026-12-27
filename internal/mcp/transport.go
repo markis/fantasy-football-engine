@@ -24,8 +24,8 @@ import (
 const maxRequestBodyBytes = 1 << 20 // 1 MiB
 
 // newProtocolHandler returns the handler that speaks MCP over Streamable HTTP, for
-// requests that handleMCP has accepted. It keeps no sessions and answers a POST with
-// plain JSON.
+// requests that handleMCP has accepted. It keeps no sessions and answers with plain
+// JSON, except for subscriptions/listen, whose event stream ends at once.
 func (s *Server) newProtocolHandler() http.Handler {
 	return sdk.NewStreamableHTTPHandler(
 		func(*http.Request) *sdk.Server { return s.protocolServer() },
@@ -62,7 +62,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 
 	accepted := r.Clone(context.WithValue(r.Context(), requestContextKey{}, r.Context()))
 	accepted.Body = io.NopCloser(bytes.NewReader(body))
-	// The SDK refuses clients that do not accept event streams, though it sends none.
+	// The SDK refuses clients that do not accept event streams, even for plain JSON.
 	accepted.Header.Set("Accept", contentTypeJSON+", text/event-stream")
 	s.protocolHandler.ServeHTTP(w, accepted)
 }
