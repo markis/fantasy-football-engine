@@ -451,6 +451,12 @@ func TestDocumentsMatchVariableNames(t *testing.T) {
 			LeagueID: text, Type: text, KAdds: []string{text}, VAdds: []int{one},
 			KDrops: []string{text}, VDrops: []int{one},
 		}},
+		{"league", docLeague, leagueVars{LeagueID: text}},
+		{"submit_waiver_claim", docSubmitWaiverClaim, submitWaiverClaimVars{
+			LeagueID: text, KAdds: []string{text}, VAdds: []int{one}, KDrops: []string{text}, VDrops: []int{one},
+			KSettings: []string{text}, VSettings: []int{one},
+		}},
+		{"cancel_waiver_claim", docCancelWaiverClaim, cancelWaiverClaimVars{LeagueID: text, Leg: one, TransactionID: text}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
