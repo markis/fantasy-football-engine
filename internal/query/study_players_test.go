@@ -7,18 +7,23 @@ import (
 	"testing"
 )
 
-// studyIndex returns an index of players by name only.
+// studyIndex returns an index of players by name only, and with some first names that the
+// player table has.
 func studyIndex(names ...string) playerIndex {
 	players := make([]*studyPlayer, len(names))
 	for i, name := range names {
 		players[i] = &studyPlayer{id: name, name: name}
 	}
-	return newPlayerIndex(players)
+	index := newPlayerIndex(players)
+	index.addFirstNames([]string{
+		"Zac", "Jack", "Thomas", "Josh", "Cam", "Matt", "Mike", "Ja'Sir", "Kenny", "Jaylen", "King", "Von", "Will", "S",
+	})
+	return index
 }
 
 func TestPlayerIndex_FindsFullNames(t *testing.T) {
 	index := studyIndex("Josh Allen", "A.J. Brown", "Amon-Ra St. Brown", "Ja'Marr Chase", "Brian Thomas Jr.", "Kenneth Walker III",
-		"Jaxon Smith-Njigba", "Juwan Johnson", "José Ramírez", "Chase Brown", "Drake London")
+		"Jaxon Smith-Njigba", "Juwan Johnson", "José Ramírez", "Chase Brown", "Drake London", "Tre' Harris", "Tank Dell")
 	for text, want := range map[string]string{
 		"Josh Allen's Bills lost to AJ Brown and the Patriots": "Josh Allen, A.J. Brown",
 		"A. J. Brown, Amon-Ra St. Brown and Amon-Ra St Brown":  "A.J. Brown, Amon-Ra St. Brown, Amon-Ra St. Brown",
@@ -30,12 +35,14 @@ func TestPlayerIndex_FindsFullNames(t *testing.T) {
 		"Josh Allenby met Ajosh Allen":                     "", // parts of other words
 		"Sit Josh. Allen is out":                           "", // two sentences
 		"Allen, Josh":                                      "",
+		"Chargers' Tre' Harris, Tre’ Harris":               "Tre' Harris, Tre' Harris",
+		"Nathaniel 'Tank' Dell, Nathaniel ‘Tank’ Dell":     "Tank Dell, Tank Dell",
 		"Start Ja'Marr Chase Brown":                        "Ja'Marr Chase", // the longest from the left, and each word once
 		"Allen threw to Brown":                             "",
 		"":                                                 "",
 	} {
 		var got []string
-		for _, m := range index.find(text, lastNames{}) {
+		for _, m := range index.find(text, lastNames{}, false) {
 			got = append(got, m.player.name)
 		}
 		if strings.Join(got, ", ") != want {
@@ -52,7 +59,7 @@ func TestPlayerIndex_SharedNames(t *testing.T) {
 		for _, p := range players {
 			p.name = "Mike Williams"
 		}
-		if found := newPlayerIndex(players).find("Mike Williams signs", lastNames{}); len(found) != 1 || found[0].player != want {
+		if found := newPlayerIndex(players).find("Mike Williams signs", lastNames{}, false); len(found) != 1 || found[0].player != want {
 			t.Errorf("found %+v, want %s", found, want.id)
 		}
 	}
@@ -120,7 +127,8 @@ func readable(news *newsMentions) string {
 func TestPlayerIndex_TellsWhatNewsSaysAboutWhom(t *testing.T) {
 	index := studyIndex("Tanner McKee", "Joe Milton III", "Saquon Barkley", "Tank Bigsby", "Daniel Jones", "Cooper Rush",
 		"Anthony Richardson Sr.", "Bucky Irving", "Sean Tucker", "Cam Ward", "Amon-Ra St. Brown", "Zach Charbonnet", "Emanuel Wilson",
-		"Jaxon Smith-Njigba", "Josh Allen", "Matthew Stafford", "T.J. Hockenson", "Dominic Zvada", "Keenan Allen")
+		"Jaxon Smith-Njigba", "Josh Allen", "Matthew Stafford", "T.J. Hockenson", "Dominic Zvada", "Keenan Allen",
+		"Jonathan Taylor", "Tee Higgins", "Chase Brown")
 	for _, tt := range []struct{ name, headline, text, want string }{
 		{
 			"the words after a name are about that player", "Eagles vs. Texans",
@@ -177,6 +185,33 @@ func TestPlayerIndex_TellsWhatNewsSaysAboutWhom(t *testing.T) {
 			"Josh Allen:  | Keenan Allen:  | Cam Ward: ",
 		},
 		{
+			"another person with the same last name does not match", "",
+			"Jonathan Taylor ran for 90 yards. Bengals coach Zac Taylor ruled out Tee Higgins. Taylor said Higgins is day-to-day.",
+			"Jonathan Taylor: performance | Tee Higgins: injury",
+		},
+		{
+			"an unindexed full name starting with a surname does not match", "",
+			"Jonathan Taylor ran for 90 yards. Chargers signed Taylor Heinicke on Tuesday. " +
+				"Josh Allen played. Bills' Allen was ruled out. Allen rushed for a touchdown.",
+			"Jonathan Taylor: performance | Josh Allen: injury performance",
+		},
+		{
+			"other words with a capital can follow a last name", "",
+			"Josh Allen starred. Cooper Rush scored on an Allen TD pass. Bucky Irving did not travel. " +
+				"Sean Tucker gets more work with Irving OUT for Sunday. The team activated Irving Dec. 21.",
+			"Josh Allen: performance | Cooper Rush:  | Bucky Irving: injury transaction | Sean Tucker: role_change",
+		},
+		{
+			"two last names with a hyphen are two players", "",
+			"Josh Allen and Tee Higgins starred. The Allen-Higgins connection had 90 yards. Higgins is questionable.",
+			"Josh Allen:  | Tee Higgins: injury performance",
+		},
+		{
+			"multi-word surname St. Brown stays distinct from Brown", "",
+			"Amon-Ra St. Brown and Chase Brown both played. St. Brown scored a touchdown, while Thomas Brown called the plays.",
+			"Amon-Ra St. Brown: performance | Chase Brown: ",
+		},
+		{
 			"he is the first player of the sentence before", "Anthony Richardson: Back at practice",
 			"Richardson (left elbow) will start in Week 17. Sean Tucker saw Cam Ward. He was benched.",
 			"Anthony Richardson Sr.: injury role_change | Sean Tucker: role_change | Cam Ward: ",
@@ -209,6 +244,57 @@ func TestPlayerIndex_TellsWhatNewsSaysAboutWhom(t *testing.T) {
 	}
 }
 
+// What stands around a last name that the article has made known tells whether it is still
+// that of the player.
+func TestPlayerIndex_WordsAroundLastName(t *testing.T) {
+	index := studyIndex("Jonathan Taylor", "Kenneth Walker III", "Matthew Stafford", "Michael Penix Jr.", "Joshua Palmer",
+		"Josh Allen", "Chase Brown", "DeVonta Smith", "Derrick Henry", "Kendre Miller", "Jayden Reed")
+	for _, tt := range []struct {
+		player, text string
+		named, kept  bool // the text means the player, and so does the last name after it
+	}{
+		{"Jonathan Taylor", "Will Taylor play on Sunday?", true, true},
+		{"Jonathan Taylor", "“Is Taylor healthy?”", true, true},
+		{"Jonathan Taylor", "On Sunday Taylor was limited.", true, true},
+		{"Jonathan Taylor", "Assuming Taylor sits, others step in.", true, true},
+		{"Jonathan Taylor", "Colts Rule Out Taylor.", true, true},
+		{"Jonathan Taylor", "The LB met HB Taylor.", true, true},
+		{"Jonathan Taylor", "Browns DE Taylor sat out.", true, true}, // the position, and not the start of "De Taylor"
+		{"Jonathan Taylor", "They miss S Taylor.", true, true},       // the position, and the first name of "S Green"
+		{"Derrick Henry", "King Henry sat out.", true, true},
+		{"Jonathan Taylor", "J. Taylor sat out.", true, true},
+		{"Jonathan Taylor", "They have a Taylor-led offense.", true, true},
+		{"Jonathan Taylor", "Taylor - Out (ankle)", true, true},
+		{"Jonathan Taylor", "Expect Taylor RB1 numbers.", true, true},
+		{"Jonathan Taylor", "The Taylor MRI found a tear.", true, true},
+		{"Kenneth Walker III", "Kenny Walker sat out.", true, true},
+		{"Matthew Stafford", "Matt Stafford sat out.", true, true},
+		{"Michael Penix Jr.", "Mike Penix Jr. sat out.", true, true},
+		{"Joshua Palmer", "Josh Palmer sat out.", true, true},
+		{"Jonathan Taylor", "Zac Taylor spoke.", false, false},
+		{"Jonathan Taylor", "Coach Taylor spoke.", false, false},
+		{"Jonathan Taylor", "Bengals coach Taylor spoke.", false, false},
+		{"Jonathan Taylor", "Ja'Sir Taylor sat out.", false, false},
+		{"Jonathan Taylor", "Safety Will Taylor sat out.", false, false},
+		{"Chase Brown", "Thomas Brown called the plays.", false, false},
+		{"Kendre Miller", "Von Miller sat out.", false, false},
+		{"Jayden Reed", "Safety Jaylen Reed sat out.", false, false},
+		{"Chase Brown", "St. Brown sat out.", false, true},
+		{"Josh Allen", "Josh Hines-Allen sat out.", false, true},
+		{"Jonathan Taylor", "Cam Taylor-Britt sat out.", false, true},
+		{"DeVonta Smith", "Smith-Njigba sat out.", false, true},
+		{"Jonathan Taylor", "Taylor Heinicke sat out.", false, true},
+	} {
+		known := lastNames{}
+		index.find(tt.player, known, false)
+		named := len(index.find(tt.text, known, false)) > 0
+		kept := known[surnameKey(tt.player)] != nil
+		if named != tt.named || kept != tt.kept {
+			t.Errorf("%q names %s: %v, want %v; the last name stays known: %v, want %v", tt.text, tt.player, named, tt.named, kept, tt.kept)
+		}
+	}
+}
+
 func TestPlayerIndex_ReadsFacts(t *testing.T) {
 	index := studyIndex("Bijan Robinson", "Brian Robinson", "Will Shipley", "Tank Bigsby", "Drake Maye", "Zach Charbonnet", "Emanuel Wilson")
 	_, known := index.read("Zach Charbonnet ruled out", "")
@@ -231,6 +317,7 @@ func TestPlayerIndex_ReadsFacts(t *testing.T) {
 			studyFact{"Emanuel Wilson steps into the starting role with Charbonnet sidelined.", []string{"injury"}},
 			"Emanuel Wilson: role_change | Zach Charbonnet: injury",
 		},
+		{studyFact{"Chargers Waived Charbonnet Smith On Tuesday.", []string{"transaction"}}, ""}, // someone else
 	} {
 		if got := readable(index.readFact(&tt.fact, known)); got != tt.want {
 			t.Errorf("%q:\n got %q\nwant %q", tt.fact.text, got, tt.want)

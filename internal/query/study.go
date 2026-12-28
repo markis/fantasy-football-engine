@@ -125,9 +125,9 @@ func (s *Service) GetStudyMaterial(ctx context.Context, opts *StudyOptions) (map
 }
 
 // studyPlayers returns the players that the news is searched for: those at a skill
-// position who have a team, and everyone on a team of the user's leagues. Of players
-// with one name the most valuable is meant. Team defenses are left out, because every
-// article about a team has their name.
+// position, fullbacks and kickers who have a team, and everyone on a team of the user's
+// leagues. Of players with one name the most valuable is meant. Team defenses are left
+// out, because every article about a team has their name.
 func (s *Service) studyPlayers(ctx context.Context, rosters *studyRosters) (playerIndex, error) {
 	var rostered []string
 	if rosters != nil {
@@ -135,7 +135,8 @@ func (s *Service) studyPlayers(ctx context.Context, rosters *studyRosters) (play
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT p.sleeper_player_id, `+playerNameSQL+`, COALESCE(p.position, ''),
-		       COALESCE(NULLIF(p.team_abbr, ''), p.team, '') AS nfl_team, COALESCE(p.injury_status, '')
+		       COALESCE(NULLIF(p.team_abbr, ''), p.team, '') AS nfl_team, COALESCE(p.injury_status, ''),
+		       COALESCE(NULLIF(p.fantasy_positions, '{}'), ARRAY[p.position])
 		FROM player p
 		LEFT JOIN player_ranking r ON r.player_id = p.id AND r.source = $2 AND r.market = $3
 		WHERE p.position <> 'DEF' AND (p.sleeper_player_id = ANY($1)
@@ -147,17 +148,38 @@ func (s *Service) studyPlayers(ctx context.Context, rosters *studyRosters) (play
 	}
 	players, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*studyPlayer, error) {
 		var p studyPlayer
-		return &p, row.Scan(&p.id, &p.name, &p.position, &p.team, &p.injuryStatus)
+		return &p, row.Scan(&p.id, &p.name, &p.position, &p.team, &p.injuryStatus, &p.startsAs)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read players: %w", err)
 	}
 	if rosters != nil {
 		for _, p := range players {
-			p.leagues, p.freeAgentIn = rosters.of(p.id)
+			p.leagues, p.freeAgentIn = rosters.of(p.id, p.startsAs...)
+			p.offMarket = (p.position == "K" || p.position == "FB") && !slices.Contains(rostered, p.id)
 		}
 	}
-	return newPlayerIndex(players), nil
+	firstNames, err := s.firstNames(ctx)
+	if err != nil {
+		return nil, err
+	}
+	index := newPlayerIndex(players)
+	index.addFirstNames(firstNames)
+	return index, nil
+}
+
+// firstNames returns the first names of all players, also of those that no news is searched for.
+func (s *Service) firstNames(ctx context.Context) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT split_part(`+playerNameSQL+`, ' ', 1) FROM player p WHERE p.position <> 'DEF'`)
+	if err != nil {
+		return nil, fmt.Errorf("query first names: %w", err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read first names: %w", err)
+	}
+	return names, nil
 }
 
 // studyArticles are the articles of a digest, the newest first.

@@ -511,3 +511,90 @@ func TestIntegration_StudyMaterialSaysHowFarItGoesBack(t *testing.T) {
 		}
 	}
 }
+
+// The news about a kicker or fullback whom nobody has does not count, but is not that of the
+// player named before them either.
+func TestIntegration_StudyMaterialKeepsNewsOfKickersApart(t *testing.T) {
+	s, pool := newStudyService(t)
+	dbtest.Exec(t, pool, `
+		INSERT INTO player (sleeper_player_id, full_name, position, fantasy_positions, team, active) VALUES
+			('90', 'Josh Allen', 'QB', '{QB}', 'BUF', true), ('91', 'Tyler Bass', 'K', '{K}', 'BUF', true),
+			('92', 'Reggie Gilliam', 'FB', '{RB}', 'BUF', true)`)
+	for _, a := range []storedArticle{
+		{title: "Bills win", summary: "Josh Allen had 300 yards while kicker Tyler Bass was placed on injured reserve.", age: "1 hour"},
+		{title: "Bills notes", summary: "Josh Allen had 300 yards. Fullback Reggie Gilliam left. He was ruled out.", age: "2 hours"},
+		{title: "Week 17 waiver wire kickers", summary: "Tyler Bass faces a weak defense.", age: "3 hours"},
+	} {
+		storeStudyArticle(t, pool, &a)
+	}
+	got := getStudyMaterial(t, s, &StudyOptions{Hours: 24, MaxStories: -1, MaxNews: -1, UserID: "7"})
+	articles := rowsOf(t, got, "recent_news")
+	news := make([]string, len(articles))
+	for i, item := range articles {
+		news[i] = fmt.Sprintf("%v %v %v", item["tier"], item["player_names"], item["signals"])
+	}
+	if want := []string{
+		"other [Josh Allen Tyler Bass] [performance]", "other [Josh Allen Reggie Gilliam] [performance]", "other [Tyler Bass] []",
+	}; !slices.Equal(news, want) {
+		t.Errorf("news\n got %q\nwant %q", news, want)
+	}
+	if watchlist := rowsOf(t, got, "market_watchlist"); len(watchlist) != 0 {
+		t.Errorf("market_watchlist = %v, want none", watchlist)
+	}
+}
+
+// A lineup slot can start a player at any position that Sleeper lists for fantasy football.
+func TestIntegration_StudyMaterialStartsPlayersAtFantasyPositions(t *testing.T) {
+	pool := dbtest.Migrated(t)
+	dbtest.Exec(t, pool, "INSERT INTO source (name, url) VALUES ('ESPN', 'https://news.test') ON CONFLICT (name) DO NOTHING")
+	dbtest.Exec(t, pool, `
+		INSERT INTO player (sleeper_player_id, full_name, position, fantasy_positions, team, active) VALUES
+			('1', 'Travis Hunter', 'DB', '{DB,WR}', 'JAX', true), ('2', 'Myles Garrett', 'DE', '{DL}', 'CLE', true),
+			('3', 'Jack Campbell', 'LB', '{}', 'DET', true), ('4', 'Tyler Bass', 'K', '{K}', 'BUF', true)`)
+	const team = `[{"roster_id":1,"owner_id":"7","players":["0"]}]`
+	s := New(pool, nil, studySleeper(t, map[string]string{
+		"/state/nfl": inSeason,
+		"/user/7/leagues/nfl/2026": `[{"league_id":"1","name":"Mine","status":"in_season"},
+			{"league_id":"2","name":"Offense","status":"in_season","roster_positions":["QB","RB","WR","TE","FLEX","BN"]},
+			{"league_id":"3","name":"Defense","status":"in_season","roster_positions":["DL","IDP_FLEX","BN"]}]`,
+		"/league/1/rosters": `[{"roster_id":1,"owner_id":"7","players":["1","2","3","4"]}]`,
+		"/league/2/rosters": team, "/league/3/rosters": team,
+	}))
+	storeStudyArticle(t, pool, &storedArticle{
+		title: "Travis Hunter, Myles Garrett, Jack Campbell and Tyler Bass are questionable", age: "1 hour",
+	})
+	got := getStudyMaterial(t, s, &StudyOptions{Hours: 24, MaxStories: -1, MaxNews: -1, UserID: "7"})
+	free := map[string]string{}
+	for _, p := range rowsOf(t, got, "my_players") {
+		free[fmt.Sprint(p["full_name"])] = fmt.Sprint(p["free_agent_in"])
+	}
+	assertSameJSON(t, "free agents", free, map[string]string{
+		"Travis Hunter": "[Offense Defense]", "Myles Garrett": "[Defense]", "Jack Campbell": "[Defense]", "Tyler Bass": "<nil>",
+	})
+}
+
+func TestIntegration_StudyMaterialOnlyTracksSkillPositionsAndExactPeople(t *testing.T) {
+	s, pool := newStudyService(t)
+	dbtest.Exec(t, pool, `
+		INSERT INTO player (sleeper_player_id, full_name, position, team, active) VALUES
+			('90', 'Jonathan Taylor', 'RB', 'IND', true),
+			('91', 'Jake Bates', 'K', 'DET', true),
+			('92', 'Kyle Juszczyk', 'FB', 'SF', true),
+			('93', 'Zac Thomas', 'T', 'NE', true)`) // has the first name of the coach
+	for _, a := range []storedArticle{
+		{
+			title:   "Jonathan Taylor logs 90 yards",
+			summary: "Jonathan Taylor had 90 yards. Bengals coach Zac Taylor ruled out Jack Campbell. Taylor said Campbell is week-to-week.",
+			age:     "1 hour",
+		},
+		{title: "Jake Bates signs extension, Kyle Juszczyk sidelined", summary: "Jake Bates signed and Kyle Juszczyk is out.", age: "2 hours"},
+	} {
+		storeStudyArticle(t, pool, &a)
+	}
+
+	got := getStudyMaterial(t, s, &StudyOptions{Hours: 24, MaxStories: -1, MaxNews: -1, UserID: "7"})
+	watchlist := rowsOf(t, got, "market_watchlist")
+	if len(watchlist) != 0 {
+		t.Errorf("market_watchlist = %v, want none (no injury on Jonathan Taylor, no K/FB watchlist)", watchlist)
+	}
+}

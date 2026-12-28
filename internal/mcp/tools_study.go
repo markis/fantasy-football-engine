@@ -40,7 +40,8 @@ func (s *Server) registerStudyTool() {
 		Description: "Get the news of the last hours for agent self-study, sorted by what it means for a user's Sleeper " +
 			"teams. My Rostered Players has everything that names a player of the user, with the leagues. Market Watchlist " +
 			"has injuries, role changes, transactions, breakouts and waiver or trade tips about other players, and in which " +
-			"leagues of the user they are free agents. Leagues in which the user is out or has no players are skipped. " +
+			"leagues of the user they are free agents that a lineup slot can start. Of players on no team in these leagues, " +
+			"only those at QB, RB, WR and TE count. Leagues in which the user is out or has no players are skipped. " +
 			"Betting articles are left out unless something happened to a player. Returns the digest as markdown, and lists " +
 			"of stories, articles and players with player_ids, signals and tier. An article without a summary yet has the " +
 			"text of its feed.",
