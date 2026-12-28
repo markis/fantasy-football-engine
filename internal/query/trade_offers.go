@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,6 +40,12 @@ var (
 
 	errOfferNotAsSent = errors.New("could not confirm that the offer is the one that was sent")
 	errOfferStillOpen = errors.New("the offer is not withdrawn")
+
+	errOfferCancelConfirm = errors.New("confirm must be true to withdraw an offer")
+	errOfferNotFound      = errors.New("no open trade has this transaction_id, see sleeper_pending_trades")
+	errOfferNotOwn        = errors.New("this offer is not yours to withdraw. To decline one, use the Sleeper app")
+	errOfferAccepted      = errors.New("too late to withdraw it")
+	errOfferNoWeek        = errors.New("nothing was withdrawn: Sleeper lists the offer without its week")
 )
 
 // TradeOfferRequest is an offer for PreviewTrade and ProposeTrade.
@@ -80,11 +87,7 @@ func (s *Service) PreviewTrade(ctx context.Context, req *TradeOfferRequest) (map
 	if err := validateOffer(req); err != nil {
 		return nil, err
 	}
-	client, err := s.graphqlClient(true)
-	if err != nil {
-		return nil, withGraphQLErrorHint(err)
-	}
-	offer, err := s.resolveOffer(ctx, client, req)
+	offer, err := s.resolveOffer(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -110,14 +113,10 @@ func (s *Service) ProposeTrade(ctx context.Context, req *TradeOfferRequest) (map
 	if code == "" {
 		return nil, errOfferCodeRequired
 	}
-	client, err := s.graphqlClient(true)
-	if err != nil {
-		return nil, withGraphQLErrorHint(err)
-	}
 	// One at a time: a second call for the same offer has to find the first one open.
 	s.offerMu.Lock()
 	defer s.offerMu.Unlock()
-	offer, err := s.resolveOffer(ctx, client, req)
+	offer, err := s.resolveOffer(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -131,11 +130,11 @@ func (s *Service) ProposeTrade(ctx context.Context, req *TradeOfferRequest) (map
 	}
 	// From here on the caller cannot stop it: Sleeper may have the offer, and somebody has to
 	// look at the reply.
-	filed, err := s.sendOffer(context.WithoutCancel(ctx), client, offer)
+	filed, err := s.sendOffer(context.WithoutCancel(ctx), offer)
 	if err != nil {
 		return nil, err
 	}
-	offer.view["transaction_id"], offer.view[colStatus] = string(filed.TxnID), string(filed.Status)
+	offer.view[colTransactionID], offer.view[colStatus] = string(filed.TxnID), string(filed.Status)
 	return offer.view, nil
 }
 
@@ -159,16 +158,26 @@ func validateOffer(req *TradeOfferRequest) error {
 
 // --- What an offer is about ---
 
-// resolveOffer reads the league as it is now, and finds out what an offer in it is about.
-func (s *Service) resolveOffer(
-	ctx context.Context, client *sleeper.GraphQLClient, req *TradeOfferRequest,
-) (*tradeOffer, error) {
-	leagueID := strings.TrimSpace(req.LeagueID)
+// loadTradeLeague reads what a trade in a league depends on, as it is now. It needs a token.
+func (s *Service) loadTradeLeague(ctx context.Context, leagueID string) (*tradeLeague, error) {
+	client, err := s.graphqlClient(true)
+	if err != nil {
+		return nil, withGraphQLErrorHint(err)
+	}
 	trades, err := client.LeagueTrades(ctx, leagueID)
 	if err != nil {
 		return nil, withGraphQLErrorHint(err)
 	}
-	league := &tradeLeague{trades}
+	return &tradeLeague{trades}, nil
+}
+
+// resolveOffer finds out what an offer is about.
+func (s *Service) resolveOffer(ctx context.Context, req *TradeOfferRequest) (*tradeOffer, error) {
+	leagueID := strings.TrimSpace(req.LeagueID)
+	league, err := s.loadTradeLeague(ctx, leagueID)
+	if err != nil {
+		return nil, err
+	}
 	partner, err := league.findTeam(req.Partner)
 	if err != nil {
 		return nil, err
@@ -200,7 +209,7 @@ func (s *Service) resolveOffer(
 	}
 	offer.view = values.compareSides(&give, &get)
 	offer.view[colLeagueID], offer.view["league"] = leagueID, string(util.ValueOrEmpty(league.League.Name))
-	offer.view["you"], offer.view["partner"] = league.teamName(league.MyRosterID), league.teamName(partner)
+	offer.view["you"], offer.view[colPartner] = league.teamName(league.MyRosterID), league.teamName(partner)
 	offer.overpay = overpayReason(&give, &get, unknown)
 	offer.compareWithOpenTrades(league.openTrades(time.Now()))
 	if closed := league.League.TradesClosed(); closed != "" {
@@ -470,16 +479,14 @@ func (o *tradeOffer) code() string {
 // --- Sending ---
 
 // sendOffer sends an offer once, and compares what Sleeper has then with what was sent.
-func (s *Service) sendOffer(
-	ctx context.Context, client *sleeper.GraphQLClient, offer *tradeOffer,
-) (sleeper.Transaction, error) {
+func (s *Service) sendOffer(ctx context.Context, offer *tradeOffer) (sleeper.Transaction, error) {
 	want := offer.lines()
 	slog.Info("sleeper: proposing trade",
 		"league_id", offer.leagueID, "roster_id", offer.league.MyRosterID, "partner", offer.partner, "terms", want)
 	var filed sleeper.Transaction // also of a reply that is an error
 	_, err := s.confirmTransaction(offer.leagueID, func() (sleeper.Transaction, error) {
 		var sendErr error
-		filed, sendErr = client.ProposeTrade(ctx, offer.leagueID, &offer.terms)
+		filed, sendErr = s.gql.ProposeTrade(ctx, offer.leagueID, &offer.terms)
 		return filed, sendErr
 	})
 	if filed.TxnID == "" {
@@ -495,7 +502,7 @@ func (s *Service) sendOffer(
 	}
 	slog.Warn("sleeper: offer is not the one that was sent, withdrawing it",
 		"league_id", offer.leagueID, "transaction_id", filed.TxnID, "reason", reason)
-	if _, err := s.withdrawOffer(ctx, client, offer.leagueID, int(filed.Leg), string(filed.TxnID)); err != nil {
+	if err := s.withdrawOffer(ctx, offer.leagueID, int(filed.Leg), string(filed.TxnID)); err != nil {
 		return sleeper.Transaction{}, fmt.Errorf(
 			"%w, and could not withdraw it: withdraw offer %s in the Sleeper app now (%s): %w",
 			errOfferNotAsSent, filed.TxnID, reason, err)
@@ -505,19 +512,96 @@ func (s *Service) sendOffer(
 
 // withdrawOffer takes back an open offer of the account. leg is the week that it is from. For the
 // offer of another team, the same request would decline it: the caller has to know whose it is.
-func (s *Service) withdrawOffer(
-	ctx context.Context, client *sleeper.GraphQLClient, leagueID string, leg int, transactionID string,
-) (sleeper.Transaction, error) {
+func (s *Service) withdrawOffer(ctx context.Context, leagueID string, leg int, transactionID string) error {
 	txn, err := s.confirmTransaction(leagueID, func() (sleeper.Transaction, error) {
-		return client.RejectTrade(ctx, leagueID, leg, transactionID)
+		return s.gql.RejectTrade(ctx, leagueID, leg, transactionID)
 	})
 	if err != nil {
-		return sleeper.Transaction{}, err
+		return err
 	}
 	switch txn.Status {
 	case txnStatusProposed, txnStatusPending, txnStatusComplete:
-		return sleeper.Transaction{}, fmt.Errorf("%w: Sleeper says that its status is %q", errOfferStillOpen, txn.Status)
+		return fmt.Errorf("%w: Sleeper says that its status is %q", errOfferStillOpen, txn.Status)
 	default:
-		return txn, nil
+		return nil
 	}
+}
+
+// --- Open trades ---
+
+// PendingTrades lists the open trades of the user's team, the newest first: offers without an
+// answer, whoever made them, and accepted trades in review. What a trade gives and gets is told
+// from the user's side. An offer that has expired is left out.
+func (s *Service) PendingTrades(ctx context.Context, leagueID string) ([]map[string]any, error) {
+	leagueID = strings.TrimSpace(leagueID)
+	if leagueID == "" {
+		return nil, errGraphQLLeagueID
+	}
+	league, err := s.loadTradeLeague(ctx, leagueID)
+	if err != nil {
+		return nil, err
+	}
+	trades := slices.DeleteFunc(league.openTrades(time.Now()), func(txn sleeper.Transaction) bool {
+		return !slices.Contains(txn.RosterIDs, league.MyRosterID)
+	})
+	slices.SortStableFunc(trades, func(a, b sleeper.Transaction) int {
+		return time.Time(util.ValueOrEmpty(b.Created)).Compare(time.Time(util.ValueOrEmpty(a.Created)))
+	})
+	var playerIDs []string
+	for i := range trades {
+		playerIDs = slices.AppendSeq(playerIDs, maps.Keys(trades[i].Adds))
+		playerIDs = slices.AppendSeq(playerIDs, maps.Keys(trades[i].Drops))
+	}
+	var players map[string]map[string]any
+	if len(playerIDs) > 0 {
+		if players, err = s.playerProfiles(ctx, playerIDs); err != nil {
+			return nil, err
+		}
+	}
+	rows := make([]map[string]any, len(trades))
+	for i := range trades {
+		rows[i] = league.pendingTrade(&trades[i], players)
+	}
+	return rows, nil
+}
+
+// CancelTrade withdraws an open offer that the account itself made. The offer is looked up
+// first, because the same request to Sleeper declines the offer of somebody else, and because
+// it needs the week of the offer.
+func (s *Service) CancelTrade(ctx context.Context, leagueID, transactionID string, confirm bool) (map[string]any, error) {
+	leagueID, transactionID = strings.TrimSpace(leagueID), strings.TrimSpace(transactionID)
+	switch {
+	case !confirm:
+		return nil, errOfferCancelConfirm
+	case leagueID == "":
+		return nil, errGraphQLLeagueID
+	case transactionID == "":
+		return nil, errClaimIDRequired
+	}
+	league, err := s.loadTradeLeague(ctx, leagueID)
+	if err != nil {
+		return nil, err
+	}
+	open := league.openTrades(time.Now())
+	found := slices.IndexFunc(open, func(txn sleeper.Transaction) bool { return string(txn.TxnID) == transactionID })
+	if found < 0 {
+		return nil, fmt.Errorf("%w: %s", errOfferNotFound, transactionID)
+	}
+	offer := &open[found]
+	switch {
+	case offer.Status != txnStatusProposed:
+		return nil, fmt.Errorf("%w: %s", errOfferAccepted, league.describeTrade(offer))
+	case !league.isOwnOffer(offer):
+		return nil, fmt.Errorf("%w: %s made it", errOfferNotOwn, league.creatorName(offer))
+	case offer.Leg <= 0:
+		return nil, fmt.Errorf("%w: %s", errOfferNoWeek, transactionID)
+	}
+	slog.Info("sleeper: withdrawing trade offer", "league_id", leagueID, "transaction_id", transactionID, "leg", offer.Leg)
+	if err := s.withdrawOffer(ctx, leagueID, int(offer.Leg), transactionID); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		colTransactionID: transactionID, colStatus: "withdrawn", colPartner: league.tradeTeams(offer, league.MyRosterID),
+		colLeagueID: leagueID, "league": string(util.ValueOrEmpty(league.League.Name)),
+	}, nil
 }

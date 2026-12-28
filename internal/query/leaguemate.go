@@ -709,7 +709,7 @@ func (s *Service) LeagueTransactionSummaries(
 // whether the claim failed.
 func transactionSummary(txn *sleeper.Transaction) map[string]any {
 	item := map[string]any{
-		"transaction_id": string(txn.TxnID),
+		colTransactionID: string(txn.TxnID),
 		colType:          string(txn.Type),
 		colStatus:        string(txn.Status),
 	}

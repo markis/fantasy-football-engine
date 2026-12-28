@@ -3,6 +3,7 @@ package query
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +19,9 @@ var (
 )
 
 const (
+	// colPartner is the other team in a trade, or all of the others.
+	colPartner = "partner"
+
 	txnTypeTrade = "trade"
 
 	// Statuses of a trade besides txnStatusPending, which is one in review.
@@ -231,13 +235,22 @@ func (l *tradeLeague) openTrades(now time.Time) []sleeper.Transaction {
 	var open []sleeper.Transaction
 	for i := range l.Open {
 		txn := &l.Open[i]
-		expires, limited := txn.Settings["expires_at"].(float64) // unix seconds
-		isOffer := txn.Status == txnStatusProposed && (!limited || now.Before(time.Unix(int64(expires), 0)))
+		expires := offerExpiry(txn)
+		isOffer := txn.Status == txnStatusProposed && (expires.IsZero() || now.Before(expires))
 		if txn.Type == txnTypeTrade && (isOffer || txn.Status == txnStatusPending) {
 			open = append(open, *txn)
 		}
 	}
 	return open
+}
+
+// offerExpiry returns when an offer ends without an answer, or zero if it does not.
+func offerExpiry(txn *sleeper.Transaction) time.Time {
+	seconds, limited := txn.Settings["expires_at"].(float64)
+	if !limited {
+		return time.Time{}
+	}
+	return time.Unix(int64(seconds), 0).UTC()
 }
 
 // creatorTeam returns which team in a trade proposed it, or 0.
@@ -251,26 +264,112 @@ func (l *tradeLeague) creatorTeam(txn *sleeper.Transaction) int {
 	return 0
 }
 
+// isOwnOffer reports whether the account itself proposed a trade. Only then can it withdraw it.
+func (l *tradeLeague) isOwnOffer(txn *sleeper.Transaction) bool {
+	return l.UserID != "" && string(txn.Creator) == l.UserID
+}
+
+// creatorName names the user who proposed a trade.
+func (l *tradeLeague) creatorName(txn *sleeper.Transaction) string {
+	name, _ := l.userNames(string(txn.Creator))
+	return orDefault(name, "user "+string(txn.Creator))
+}
+
+// tradeTeams names the teams in a trade, except for one of them.
+func (l *tradeLeague) tradeTeams(txn *sleeper.Transaction, except int) string {
+	names := make([]string, 0, len(txn.RosterIDs))
+	for _, rosterID := range txn.RosterIDs {
+		if rosterID != except {
+			names = append(names, l.teamName(rosterID))
+		}
+	}
+	return strings.Join(names, " and ")
+}
+
 // describeTrade names an open trade by its id, its state and its teams.
 func (l *tradeLeague) describeTrade(txn *sleeper.Transaction) string {
-	creator := l.creatorTeam(txn)
-	teams := func(except int) string {
-		names := make([]string, 0, len(txn.RosterIDs))
-		for _, rosterID := range txn.RosterIDs {
-			if rosterID != except {
-				names = append(names, l.teamName(rosterID))
-			}
-		}
-		return strings.Join(names, " and ")
-	}
-	switch {
+	switch creator := l.creatorTeam(txn); {
 	case txn.Status == txnStatusPending:
-		return fmt.Sprintf("accepted trade %s between %s, which is in review", txn.TxnID, teams(0))
+		return fmt.Sprintf("accepted trade %s between %s, which is in review", txn.TxnID, l.tradeTeams(txn, 0))
 	case creator == l.MyRosterID:
-		return fmt.Sprintf("your open offer %s to %s", txn.TxnID, teams(creator))
+		return fmt.Sprintf("your open offer %s to %s", txn.TxnID, l.tradeTeams(txn, creator))
 	case creator != 0:
 		return fmt.Sprintf("open offer %s from %s", txn.TxnID, l.teamName(creator))
 	default:
-		return fmt.Sprintf("open offer %s between %s", txn.TxnID, teams(0))
+		return fmt.Sprintf("open offer %s between %s", txn.TxnID, l.tradeTeams(txn, 0))
 	}
+}
+
+// pendingTrade shows an open trade from the user's side. players are the profiles of those in it.
+func (l *tradeLeague) pendingTrade(txn *sleeper.Transaction, players map[string]map[string]any) map[string]any {
+	row := map[string]any{
+		colTransactionID: string(txn.TxnID),
+		colStatus:        "in_review",
+		"offered_by":     l.creatorName(txn),
+		"can_cancel":     false,
+		colPartner:       l.tradeTeams(txn, l.MyRosterID),
+	}
+	if txn.Status == txnStatusProposed {
+		row[colStatus], row["can_cancel"] = "open", l.isOwnOffer(txn)
+		if expires := offerExpiry(txn); !expires.IsZero() {
+			row["expires_at"] = expires.Format(time.RFC3339)
+		}
+	}
+	if txn.Created != nil {
+		row["created"] = txn.Created
+	}
+	give, get := l.ownPlayers(txn.Drops, players), l.ownPlayers(txn.Adds, players)
+	for _, pick := range txn.DraftPicks {
+		switch l.MyRosterID {
+		case int(pick.PreviousOwnerID):
+			give = append(give, l.pickName(pick))
+		case int(pick.OwnerID):
+			get = append(get, l.pickName(pick))
+		}
+	}
+	faab, isList := txn.WaiverBudget.([]any)
+	if !isList && txn.WaiverBudget != nil {
+		faab = []any{txn.WaiverBudget}
+	}
+	var unknown []any
+	for _, entry := range faab {
+		sender, receiver, amount, ok := parseFAAB(entry)
+		switch {
+		case !ok:
+			unknown = append(unknown, entry)
+		case sender == l.MyRosterID:
+			give = append(give, amount+" FAAB")
+		case receiver == l.MyRosterID:
+			get = append(get, amount+" FAAB")
+		}
+	}
+	if len(unknown) > 0 {
+		row["unknown_faab"] = unknown
+	}
+	row["give"], row["get"] = give, get
+	return row
+}
+
+// ownPlayers names those of the players that a trade maps to the user's roster.
+func (l *tradeLeague) ownPlayers(rosters map[string]any, players map[string]map[string]any) []string {
+	names := []string{}
+	for _, playerID := range slices.Sorted(maps.Keys(rosters)) {
+		if fmt.Sprint(rosters[playerID]) == strconv.Itoa(l.MyRosterID) {
+			names = append(names, orDefault(strField(players[playerID], colFullName), "player "+playerID))
+		}
+	}
+	return names
+}
+
+// parseFAAB reads FAAB in a trade as Sleeper's GraphQL API has it: "sender,receiver,amount",
+// with roster ids for the teams.
+func parseFAAB(entry any) (int, int, string, bool) {
+	text, isText := entry.(string)
+	parts := strings.Split(text, ",")
+	if !isText || len(parts) != 3 {
+		return 0, 0, "", false
+	}
+	sender, senderErr := strconv.Atoi(parts[0])
+	receiver, receiverErr := strconv.Atoi(parts[1])
+	return sender, receiver, parts[2], senderErr == nil && receiverErr == nil
 }

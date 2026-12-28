@@ -35,6 +35,7 @@ const (
 	colLeagueID       = "league_id"
 	colUserID         = "user_id"
 	colRosterID       = "roster_id"
+	colTransactionID  = "transaction_id"
 	colTeamName       = "team_name"
 	colInjuryStatus   = "injury_status"
 	colPoints         = "points"

@@ -127,6 +127,11 @@ func newTradeService(t *testing.T, fields map[string]string) (*Service, *trading
 		pick("2027", "1", "2900"), pick("2027", "2", "1568"), pick("2027", "3", "1000"),
 		pick("2029", "1", "2000"), pick("2029", "2", "1999"),
 		stagedReply{"FROM pick_value r", fakeResult{types: []uint32{pgtype.TextOID, pgtype.Int4OID}}},
+		stagedReply{"FROM player p WHERE p.sleeper_player_id = ANY(", fakeResult{types: playerRowTypes, rows: [][]string{
+			player(0, "11", "D'Andre Swift", "RB", "CHI", "")[:len(playerRowTypes)],
+			player(0, "21", "Amon-Ra St. Brown", "WR", "DET", "")[:len(playerRowTypes)],
+			player(0, "31", "Drake Maye", "QB", "NE", "")[:len(playerRowTypes)],
+		}}},
 		stagedReply{"SELECT max(COALESCE(data_date", fakeResult{types: []uint32{pgtype.DateOID}, rows: [][]string{{"2026-12-28"}}}},
 	)
 	fake := &tradingSleeper{fields: fields}
@@ -284,12 +289,9 @@ func TestTradeOfferValidation(t *testing.T) {
 
 func TestPreviewTradeWarnsAndBlocks(t *testing.T) {
 	const swift = `"adds":{"11":3},"drops":{"11":1}`
-	offer := func(id, status, creator, rosters, terms string) string {
-		return `{"transaction_id":"` + id + `","type":"trade","status":"` + status + `","creator":"` + creator +
-			`","leg":13,"roster_ids":` + rosters + `,` + terms + `}`
-	}
 	sameTrade := func(status, creator, more string) string {
-		return offer("555", status, creator, "[1,2]", `"adds":{"11":2,"21":1},"drops":{"11":1,"21":2},"draft_picks":["2,2027,1,2,1"]`+more)
+		return openTrade("555", status, creator, "[1,2]",
+			`"adds":{"11":2,"21":1},"drops":{"11":1,"21":2},"draft_picks":["2,2027,1,2,1"]`+more)
 	}
 	league := func(status string) string {
 		return `{"league_id":"lg-1","name":"Test Dynasty","season":"2026","status":` + status + `}`
@@ -300,24 +302,24 @@ func TestPreviewTradeWarnsAndBlocks(t *testing.T) {
 	}{
 		"nothing open": {"open", ``, nil, nil},
 		"in another offer of the user": {
-			"open", offer("555", "proposed", "100", "[1,3]", swift), []string{"D'Andre Swift", "your open offer 555 to Bob"}, nil,
+			"open", openTrade("555", "proposed", "100", "[1,3]", swift), []string{"D'Andre Swift", "your open offer 555 to Bob"}, nil,
 		},
 		"in an offer from another team": {
-			"open", offer("555", "proposed", "300", "[3,1]", swift), []string{"D'Andre Swift", "open offer 555 from Bob"}, nil,
+			"open", openTrade("555", "proposed", "300", "[3,1]", swift), []string{"D'Andre Swift", "open offer 555 from Bob"}, nil,
 		},
 		"in a trade in review": {
-			"open", offer("555", "pending", "300", "[3,1]", swift), []string{"D'Andre Swift", "accepted trade 555 between Bob and Owner"}, nil,
+			"open", openTrade("555", "pending", "300", "[3,1]", swift), []string{"D'Andre Swift", "accepted trade 555 between Bob and Owner"}, nil,
 		},
 		"pick in another offer": {
-			"open", offer("555", "proposed", "100", "[1,3]", `"adds":null,"drops":null,"draft_picks":["2,2027,1,3,1"]`),
+			"open", openTrade("555", "proposed", "100", "[1,3]", `"adds":null,"drops":null,"draft_picks":["2,2027,1,3,1"]`),
 			[]string{"2027 1st (alice)", "your open offer 555 to Bob"},
 			nil,
 		},
 		"another pick of the round": {
-			"open", offer("555", "proposed", "100", "[1,3]", `"adds":null,"drops":null,"draft_picks":["1,2027,1,3,1"]`), nil, nil,
+			"open", openTrade("555", "proposed", "100", "[1,3]", `"adds":null,"drops":null,"draft_picks":["1,2027,1,3,1"]`), nil, nil,
 		},
 		"in an offer that expired": {
-			"open", offer("555", "proposed", "100", "[1,3]", swift+`,"settings":{"expires_at":1700000000}`), nil, nil,
+			"open", openTrade("555", "proposed", "100", "[1,3]", swift+`,"settings":{"expires_at":1700000000}`), nil, nil,
 		},
 		"open already":           {"open", sameTrade("proposed", "100", ""), nil, []string{"your open offer 555 to alice"}},
 		"offered by the partner": {"open", sameTrade("proposed", "200", ""), nil, []string{"open offer 555 from alice", "accept"}},
@@ -606,6 +608,159 @@ func TestProposeTradeSendsOnceWhenCalledTwice(t *testing.T) {
 	}
 	if n := len(fake.sent()["propose_trade"]); n != 1 {
 		t.Errorf("sent the offer %d times", n)
+	}
+}
+
+// openTrade is a trade as Sleeper lists it, from the first of the teams.
+func openTrade(id, status, creator, rosters, more string) string {
+	return `{"transaction_id":"` + id + `","type":"trade","status":"` + status + `","creator":"` + creator +
+		`","leg":3,"roster_ids":` + rosters + `,` + more + `}`
+}
+
+func TestPendingTrades(t *testing.T) {
+	svc, fake := newTradeService(t, map[string]string{"open": `[` + strings.Join([]string{
+		openTrade("1", "proposed", "100", "[1,2]", `"created":1798000000000,"adds":{"21":1,"11":2},"drops":{"21":2,"11":1},
+			"draft_picks":["2,2027,1,2,1","3,2027,2,1,2"],"waiver_budget":[]`),
+		openTrade("2", "proposed", "300", "[3,1]", `"created":1798000003000,"adds":{"31":1},"drops":{"31":3},
+			"draft_picks":["1,2028,1,3,1"],"waiver_budget":["1,3,15"],"settings":{"expires_at":4102444800}`),
+		openTrade("3", "pending", "100", "[1,4]", `"created":1798000001000,"adds":{"15":4},"drops":{"15":1},
+			"draft_picks":null,"waiver_budget":["4,1,20"]`),
+		// What the other two give each other is not the user's.
+		openTrade("4", "proposed", "200", "[2,1,3]", `"created":1798000002000,"adds":{"11":3,"21":1,"31":2},
+			"drops":{"11":1,"21":2,"31":3},"draft_picks":["2,2028,1,3,2"],"waiver_budget":["2,3,5"]`),
+		openTrade("5", "proposed", "300", "[3,2]", `"created":1798000009000,"adds":{"31":2},"drops":{"31":3}`),
+		openTrade("6", "proposed", "100", "[1,2]",
+			`"created":1798000009000,"adds":{"11":2},"drops":{"11":1},"settings":{"expires_at":1700000000}`),
+	}, ",") + `]`})
+	got, err := svc.PendingTrades(t.Context(), " lg-1 ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSameJSON(t, "pending trades", got, []map[string]any{
+		{
+			"transaction_id": "2", "status": "open", "offered_by": "Bob", "can_cancel": false, "partner": "Bob",
+			"give": []string{"2028 1st (Owner)", "15 FAAB"}, "get": []string{"Drake Maye"},
+			"created": "2026-12-23T04:26:43Z", "expires_at": "2100-01-01T00:00:00Z",
+		},
+		{
+			"transaction_id": "4", "status": "open", "offered_by": "alice", "can_cancel": false, "partner": "alice and Bob",
+			"give": []string{"D'Andre Swift"}, "get": []string{"Amon-Ra St. Brown"}, "created": "2026-12-23T04:26:42Z",
+		},
+		{
+			"transaction_id": "3", "status": "in_review", "offered_by": "Owner", "can_cancel": false, "partner": "carol",
+			"give": []string{"player 15"}, "get": []string{"20 FAAB"}, "created": "2026-12-23T04:26:41Z",
+		},
+		{
+			"transaction_id": "1", "status": "open", "offered_by": "Owner", "can_cancel": true, "partner": "alice",
+			"give": []string{"D'Andre Swift", "2027 1st (alice)"}, "get": []string{"Amon-Ra St. Brown", "2027 2nd (Bob)"},
+			"created": "2026-12-23T04:26:40Z",
+		},
+	})
+	if sent := fake.sent(); len(sent) != 0 {
+		t.Errorf("listing sent %v", sent)
+	}
+
+	svc, _ = newTradeService(t, nil)
+	if got, err := svc.PendingTrades(t.Context(), "lg-1"); err != nil || toJSON(got) != "[]" {
+		t.Errorf("nothing open: got %s with error %v, want []", toJSON(got), err)
+	}
+	if got, err := svc.PendingTrades(t.Context(), " "); !errors.Is(err, errGraphQLLeagueID) {
+		t.Errorf("no league: got %v with error %v", got, err)
+	}
+}
+
+// One entry in a form that nobody has seen yet must not hide the other trades, nor itself.
+func TestPendingTradesShowsUnknownFAAB(t *testing.T) {
+	svc, _ := newTradeService(t, map[string]string{
+		"open": `[` + openTrade("1", "proposed", "300", "[3,1]",
+			`"adds":{"31":1},"drops":{"31":3},"waiver_budget":["1-3-15","1,3,5"]`) + `]`,
+	})
+	got, err := svc.PendingTrades(t.Context(), "lg-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSameJSON(t, "pending trades", got, []map[string]any{{
+		"transaction_id": "1", "status": "open", "offered_by": "Bob", "can_cancel": false, "partner": "Bob",
+		"give": []string{"5 FAAB"}, "get": []string{"Drake Maye"}, "unknown_faab": []string{"1-3-15"},
+	}})
+}
+
+func TestCancelTrade(t *testing.T) {
+	const terms = `"adds":{"11":2},"drops":{"11":1}`
+	fields := map[string]string{"open": `[` + openTrade("987", "proposed", "100", "[1,2]", terms) + `]`}
+	svc, fake := newTradeService(t, fields)
+	got, err := svc.CancelTrade(t.Context(), " lg-1 ", " 987 ", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSameJSON(t, "answer", got, map[string]any{
+		"transaction_id": "987", "status": "withdrawn", "league_id": "lg-1", "league": "Test Dynasty", "partner": "alice",
+	})
+	assertSameJSON(t, "requests that change something", fake.sent(), map[string]any{
+		"reject_trade": []any{map[string]any{"league_id": "lg-1", "leg": 3, "transaction_id": "987"}},
+	})
+
+	fake.withdraw = transactionReply(map[string]any{"transaction_id": "987", "status": "proposed"})
+	if got, err := svc.CancelTrade(t.Context(), "lg-1", "987", true); !errors.Is(err, errOfferStillOpen) {
+		t.Errorf("a reply with an open offer: got %v with error %v, want errOfferStillOpen", got, err)
+	}
+	fake.withdraw = `{"data":{"transaction":null}}`
+	if got, err := svc.CancelTrade(t.Context(), "lg-1", "987", true); !errors.Is(err, errTransactionNotConfirmed) {
+		t.Errorf("a reply without the offer: got %v with error %v, want errTransactionNotConfirmed", got, err)
+	}
+}
+
+// The same request to Sleeper declines the offer of somebody else.
+func TestCancelTradeRefusesAnythingButAnOwnOpenOffer(t *testing.T) {
+	const terms = `"adds":{"11":2},"drops":{"11":1}`
+	coManaged := `[{"roster_id":1,"owner_id":"100","co_owners":["250"],"players":["11"]},{"roster_id":2,"owner_id":"200","players":["21"]}]`
+	for name, tc := range map[string]struct {
+		rosters, open string
+		confirm       bool
+		league, id    string
+		want          error
+		part          string // of the error
+	}{
+		"not confirmed": {id: "987", want: errOfferCancelConfirm},
+		"no league":     {confirm: true, league: " ", id: "987", want: errGraphQLLeagueID},
+		"no id":         {confirm: true, id: " ", want: errClaimIDRequired},
+		"not listed":    {confirm: true, id: "988", want: errOfferNotFound, part: "988"},
+		"expired": {
+			open:    openTrade("987", "proposed", "100", "[1,2]", terms+`,"settings":{"expires_at":1700000000}`),
+			confirm: true, id: "987", want: errOfferNotFound,
+		},
+		"of the partner": {
+			open: openTrade("987", "proposed", "200", "[2,1]", terms), confirm: true, id: "987", want: errOfferNotOwn, part: "alice",
+		},
+		"of a co-manager": {
+			rosters: coManaged, open: openTrade("987", "proposed", "250", "[1,2]", terms),
+			confirm: true, id: "987", want: errOfferNotOwn, part: "alice_helper",
+		},
+		"accepted": {
+			open: openTrade("987", "pending", "100", "[1,2]", terms), confirm: true, id: "987", want: errOfferAccepted, part: "alice",
+		},
+		"without its week": {
+			open:    `{"transaction_id":"987","type":"trade","status":"proposed","creator":"100","roster_ids":[1,2],` + terms + `}`,
+			confirm: true, id: "987", want: errOfferNoWeek,
+		},
+	} {
+		if tc.open == "" {
+			tc.open = openTrade("987", "proposed", "100", "[1,2]", terms)
+		}
+		if tc.rosters == "" {
+			tc.rosters = tradeLeagueFields["rosters"]
+		}
+		if tc.league == "" {
+			tc.league = "lg-1"
+		}
+		svc, fake := newTradeService(t, map[string]string{"open": `[` + tc.open + `]`, "rosters": tc.rosters})
+		got, err := svc.CancelTrade(t.Context(), tc.league, tc.id, tc.confirm)
+		if !errors.Is(err, tc.want) || errors.Is(err, errTransactionNotConfirmed) || !strings.Contains(err.Error(), tc.part) {
+			t.Errorf("%s: got %v with error %v, want %v with %q", name, got, err, tc.want, tc.part)
+		}
+		if sent := fake.sent(); len(sent) != 0 {
+			t.Errorf("%s: sent %v", name, sent)
+		}
 	}
 }
 
