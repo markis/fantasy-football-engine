@@ -144,7 +144,7 @@ without values. The `assess_teams` job logs the same for your own teams.
 | `tier` | Heading | Has |
 |--------|---------|-----|
 | `my_players` | My Rostered Players | everything that names a player on one of the teams, with the leagues |
-| `market_watchlist` | Market Watchlist | other players with any signal but `performance`, and the leagues in which they are free agents |
+| `market_watchlist` | Market Watchlist | other players with any signal but `performance`, and the leagues in which they are free agents that a lineup slot can start. A player whom nobody in the leagues has only counts at QB, RB, WR and TE |
 | `other` | Other Headlines | the rest, in the digest only as headlines |
 
 Every story, article and player has `signals`: `injury`, `role_change`, `transaction`,

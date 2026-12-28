@@ -165,14 +165,14 @@ func startablePositions(slots []string) map[string]bool {
 }
 
 // of returns the names of the leagues where the user has a player, and of those where
-// the player is a startable free agent.
-func (r *studyRosters) of(playerID, position string) ([]string, []string) {
+// the player is a free agent whom a lineup slot can start at one of the positions.
+func (r *studyRosters) of(playerID string, positions ...string) ([]string, []string) {
 	var mine, free []string
 	for i := range r.leagues {
 		switch league := &r.leagues[i]; {
 		case league.mine[playerID]:
 			mine = append(mine, league.name)
-		case !league.taken[playerID] && (position == "" || league.positions[position]):
+		case !league.taken[playerID] && slices.ContainsFunc(positions, func(at string) bool { return league.positions[at] }):
 			free = append(free, league.name)
 		}
 	}
