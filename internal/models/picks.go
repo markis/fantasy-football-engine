@@ -27,7 +27,7 @@ var (
 
 	pickRounds = map[string]int{
 		"1": 1, "1st": 1, "first": 1, "2": 2, "2nd": 2, "second": 2,
-		"3": 3, "3rd": 3, "third": 3, "4": 4, "4th": 4, "fourth": 4,
+		"3": 3, "3rd": 3, "third": 3, "4": 4, "4th": 4, "fourth": 4, "5": 5, "5th": 5, "fifth": 5,
 	}
 
 	// pickFillers can stand in the name of a pick and say nothing about it.

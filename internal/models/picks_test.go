@@ -12,6 +12,8 @@ func TestParsePick(t *testing.T) {
 		" 2027  first-round pick ": {Season: 2027, Round: 1},
 		"a late 2029 third":        {Season: 2029, Round: 3, Tier: PickLate},
 		"2027 4th rounder":         {Season: 2027, Round: 4},
+		"2027 5th":                 {Season: 2027, Round: 5}, // some leagues have five rounds
+		"2028 fifth-round pick":    {Season: 2028, Round: 5},
 		"2027 Round 1":             {Season: 2027, Round: 1},
 		"2027 round 2 draft pick":  {Season: 2027, Round: 2},
 	} {
@@ -21,7 +23,7 @@ func TestParsePick(t *testing.T) {
 	}
 	for _, name := range []string{
 		"", "Josh Allen", "2027", "1st", "early 1st", "2027 pick",
-		"2026 Pick 1.09", "2026 pick101pi", "2027 1.05", // one slot of a round, which no tier stands for
+		"2026 Pick 1.09", "2026 pick101pi", "2027 1.05", "2027 1.5", // one slot of a round, which no tier stands for
 		"2027 1st 2nd", "2027 2028 1st", "2027 early late 1st", // two picks or a range
 		"2027 1st and Drake Maye", "1927 1st", "20277 1st",
 	} {
