@@ -49,13 +49,25 @@ func newPlayerIndex(players []*studyPlayer) playerIndex {
 }
 
 // lastNames are the players that an article has named in full, by their last name as
-// searchName writes it. After that the last name is enough, unless it is nil because two
-// players have it.
+// surnameKey writes it. After that the last name is enough, unless it is nil because two
+// people in the article have it.
 type lastNames map[string]*studyPlayer
 
-func (known lastNames) add(p *studyPlayer) {
-	parts := cutNameSuffix(strings.Fields(p.name))
+var surnameParticles = []string{"st", "van", "vander", "von", "de", "del", "della", "di", "da", "la", "le"}
+
+func surnameKey(name string) string {
+	parts := cutNameSuffix(strings.Fields(name))
 	last := searchName(parts[len(parts)-1])
+	if len(parts) >= 3 {
+		if particle := searchName(parts[len(parts)-2]); slices.Contains(surnameParticles, particle) {
+			return particle + last
+		}
+	}
+	return last
+}
+
+func (known lastNames) add(p *studyPlayer) {
+	last := surnameKey(p.name)
 	if other, ok := known[last]; ok && other != p {
 		p = nil
 	}
@@ -70,42 +82,152 @@ type mention struct {
 
 var wordRe = regexp.MustCompile(`[\p{L}\p{N}]+`)
 
+// nonNameLeadWords are words that may appear capitalized directly before a bare surname
+// (at the start of a sentence, after a conjunction, or as an offensive position label)
+// without being another person's given name or title.
+var nonNameLeadWords = map[string]bool{
+	"with": true, "without": true, "if": true, "when": true, "while": true, "after": true, "before": true,
+	"since": true, "because": true, "although": true, "though": true, "despite": true, "unless": true,
+	"until": true, "once": true, "as": true, "whether": true, "whenever": true, "whereas": true,
+	"for": true, "in": true, "on": true, "at": true, "by": true, "from": true, "to": true, "into": true,
+	"onto": true, "over": true, "under": true, "behind": true, "between": true, "among": true,
+	"through": true, "during": true, "including": true, "excluding": true, "like": true, "unlike": true,
+	"per": true, "via": true, "plus": true, "versus": true, "vs": true, "and": true, "but": true,
+	"or": true, "nor": true, "yet": true, "so": true, "both": true, "either": true, "neither": true,
+	"not": true, "only": true, "even": true, "just": true, "still": true, "also": true, "meanwhile": true,
+	"however": true, "instead": true, "otherwise": true, "therefore": true, "thus": true, "hence": true,
+	"next": true, "then": true, "now": true, "today": true, "tonight": true, "yesterday": true, "tomorrow": true,
+	"start": true, "starting": true, "sit": true, "sitting": true, "bench": true, "benching": true,
+	"add": true, "adding": true, "drop": true, "dropping": true, "stash": true, "stashing": true,
+	"stream": true, "streaming": true, "buy": true, "buying": true, "sell": true, "selling": true,
+	"trade": true, "trading": true, "hold": true, "holding": true, "keep": true, "keeping": true,
+	"flex": true, "flexing": true, "target": true, "targeting": true, "claim": true, "claiming": true,
+	"grab": true, "grabbing": true, "roster": true, "rostering": true, "consider": true, "expect": true,
+	"fade": true, "fading": true, "avoid": true, "avoiding": true, "monitor": true, "watch": true, "plug": true,
+	"play": true, "playing": true, "see": true, "seeing": true, "get": true, "getting": true,
+	"give": true, "giving": true, "make": true, "making": true, "sign": true, "signing": true,
+	"waive": true, "waiving": true, "release": true, "releasing": true, "activate": true, "activating": true,
+	"qb": true, "rb": true, "wr": true, "te": true,
+}
+
+var trailingNonSurnames = map[string]bool{
+	"monday": true, "tuesday": true, "wednesday": true, "thursday": true, "friday": true, "saturday": true, "sunday": true,
+	"week": true, "vs": true,
+}
+
 // find returns the players that a text names, in the order of the text, and adds them to
 // the known last names.
 func (index playerIndex) find(text string, known lastNames) []mention {
 	words := wordRe.FindAllStringIndex(text, -1)
-	word := func(i int) string { return searchName(text[words[i][0]:words[i][1]]) }
+	titleCased := isTitleCase(text, words)
 	var found []mention
+	prevEnd := -1
 	for i := 0; i < len(words); {
-		next := i + 1
-		var player *studyPlayer
-		first, _ := utf8.DecodeRuneInString(text[words[i][0]:])
-		var key strings.Builder
-		for j := i; j < min(len(words), i+maxNameWords) && (j == i || inOneName(text, words[j-1], words[j])); j++ {
-			key.WriteString(word(j))
-			if p := index[key.String()]; p != nil {
-				player, next = p, j+1
-				known.add(p)
-			} else if p := known[key.String()]; p != nil && unicode.IsUpper(first) {
-				player, next = p, j+1
-			}
+		player, next := index.findIndexed(text, words, i)
+		if player != nil {
+			known.add(player)
+		} else {
+			player, next = findKnownSurname(text, words, i, prevEnd, titleCased, known)
 		}
 		if player != nil {
-			if next < len(words) && slices.Contains(nameSuffixes, word(next)) && inOneName(text, words[next-1], words[next]) {
-				next++
-			}
-			found = append(found, mention{player, words[i][0], words[next-1][1]})
+			next = skipNameSuffix(text, words, next)
+			prevEnd = words[next-1][1]
+			found = append(found, mention{player, words[i][0], prevEnd})
 		}
 		i = next
 	}
 	return found
 }
 
+func (index playerIndex) findIndexed(text string, words [][]int, i int) (*studyPlayer, int) {
+	var player *studyPlayer
+	next := i + 1
+	var key strings.Builder
+	for j := i; j < min(len(words), i+maxNameWords) && (j == i || inOneName(text, words[j-1], words[j])); j++ {
+		key.WriteString(searchName(text[words[j][0]:words[j][1]]))
+		if p := index[key.String()]; p != nil {
+			player, next = p, j+1
+		}
+	}
+	return player, next
+}
+
+func findKnownSurname(text string, words [][]int, i, prevEnd int, titleCased bool, known lastNames) (*studyPlayer, int) {
+	first, _ := utf8.DecodeRuneInString(text[words[i][0]:])
+	if !unicode.IsUpper(first) {
+		return nil, i + 1
+	}
+	var match *studyPlayer
+	var matchKey string
+	next := i + 1
+	var key strings.Builder
+	for j := i; j < min(len(words), i+maxNameWords) && (j == i || inOneName(text, words[j-1], words[j])); j++ {
+		key.WriteString(searchName(text[words[j][0]:words[j][1]]))
+		if p, exists := known[key.String()]; exists {
+			match, matchKey, next = p, key.String(), j+1
+		}
+	}
+	if matchKey == "" {
+		return nil, i + 1
+	}
+	if hasOtherGivenName(text, words, i, prevEnd) {
+		known[matchKey] = nil
+		return nil, next
+	}
+	if !titleCased && hasFollowingSurname(text, words, skipNameSuffix(text, words, next)) {
+		return nil, next
+	}
+	return match, next
+}
+
+func skipNameSuffix(text string, words [][]int, next int) int {
+	if next < len(words) && slices.Contains(nameSuffixes, searchName(text[words[next][0]:words[next][1]])) &&
+		inOneName(text, words[next-1], words[next]) {
+		return next + 1
+	}
+	return next
+}
+
+func hasOtherGivenName(text string, words [][]int, i, prevEnd int) bool {
+	if i == 0 || words[i-1][0] < prevEnd || !inOneName(text, words[i-1], words[i]) {
+		return false
+	}
+	prev := text[words[i-1][0]:words[i-1][1]]
+	first, _ := utf8.DecodeRuneInString(prev)
+	return unicode.IsUpper(first) && !nonNameLeadWords[searchName(prev)]
+}
+
+func hasFollowingSurname(text string, words [][]int, end int) bool {
+	if end >= len(words) || !inOneName(text, words[end-1], words[end]) {
+		return false
+	}
+	after := text[words[end][0]:words[end][1]]
+	first, _ := utf8.DecodeRuneInString(after)
+	return unicode.IsUpper(first) && !trailingNonSurnames[searchName(after)]
+}
+
+func isTitleCase(text string, words [][]int) bool {
+	long, upper := 0, 0
+	for _, w := range words {
+		token := text[w[0]:w[1]]
+		if utf8.RuneCountInString(token) < 4 {
+			continue
+		}
+		long++
+		if r, _ := utf8.DecodeRuneInString(token); unicode.IsUpper(r) {
+			upper++
+		}
+	}
+	return long >= 3 && 4*upper >= 3*long
+}
+
 // inOneName tells whether two words that follow each other can belong to one name. A
-// full stop and a space are only between initials and in "St. Brown".
+// full stop and a space are only between initials and in "St. Brown", and an apostrophe
+// before a space ("Bills' Allen") ends a plural possessive rather than joining a name.
 func inOneName(text string, word, next []int) bool {
 	gap := text[word[1]:next[0]]
 	return strings.Trim(gap, " \u00a0\u2010\u2011-.'’‘`") == "" &&
+		!strings.Contains(gap, "' ") && !strings.Contains(gap, "’ ") &&
 		(!strings.Contains(gap, ". ") || utf8.RuneCountInString(text[word[0]:word[1]]) <= 2)
 }
 

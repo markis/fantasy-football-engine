@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 
 	"golang.org/x/sync/errgroup"
 
@@ -23,6 +24,7 @@ type studyRosters struct {
 type studyLeague struct {
 	id, name    string
 	mine, taken map[string]bool
+	positions   map[string]bool
 }
 
 // skippedLeague is a league whose news does not matter to the user, and why.
@@ -76,8 +78,9 @@ func (s *Service) studyRosters(ctx context.Context, userID string) (*studyRoster
 		}
 		result.leagues = append(result.leagues, studyLeague{
 			id: id, name: name,
-			mine:  idSet(collectOwnedPlayerIDs(rosters[i][mine : mine+1])),
-			taken: idSet(collectOwnedPlayerIDs(rosters[i])),
+			mine:      idSet(collectOwnedPlayerIDs(rosters[i][mine : mine+1])),
+			taken:     idSet(collectOwnedPlayerIDs(rosters[i])),
+			positions: startablePositions(leagues[i].RosterPositions),
 		})
 	}
 	if failure != nil && len(result.leagues) == 0 {
@@ -128,15 +131,48 @@ func idSet(ids []string) map[string]bool {
 	return set
 }
 
+// slotPositions maps each Sleeper lineup slot to the player positions it can start.
+var slotPositions = map[string][]string{
+	"QB":         {"QB"},
+	"RB":         {"RB"},
+	"WR":         {"WR"},
+	"TE":         {"TE"},
+	"FLEX":       {"RB", "WR", "TE"},
+	"SUPER_FLEX": {"QB", "RB", "WR", "TE"},
+	"REC_FLEX":   {"WR", "TE"},
+	"WRRB_FLEX":  {"RB", "WR"},
+	"K":          {"K"},
+	"DEF":        {"DEF"},
+	"DL":         {"DL"},
+	"LB":         {"LB"},
+	"DB":         {"DB"},
+	"IDP_FLEX":   {"DL", "LB", "DB"},
+}
+
+// startablePositions returns the player positions that a league's lineup slots can start,
+// defaulting to QB, RB, WR and TE when Sleeper lists no slots.
+func startablePositions(slots []string) map[string]bool {
+	allowed := map[string]bool{}
+	for _, slot := range slots {
+		for _, pos := range slotPositions[strings.ToUpper(strings.TrimSpace(slot))] {
+			allowed[pos] = true
+		}
+	}
+	if len(allowed) == 0 {
+		return map[string]bool{"QB": true, "RB": true, "WR": true, "TE": true}
+	}
+	return allowed
+}
+
 // of returns the names of the leagues where the user has a player, and of those where
-// the player is a free agent.
-func (r *studyRosters) of(playerID string) ([]string, []string) {
+// the player is a startable free agent.
+func (r *studyRosters) of(playerID, position string) ([]string, []string) {
 	var mine, free []string
 	for i := range r.leagues {
 		switch league := &r.leagues[i]; {
 		case league.mine[playerID]:
 			mine = append(mine, league.name)
-		case !league.taken[playerID]:
+		case !league.taken[playerID] && (position == "" || league.positions[position]):
 			free = append(free, league.name)
 		}
 	}

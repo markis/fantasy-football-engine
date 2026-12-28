@@ -120,7 +120,8 @@ func readable(news *newsMentions) string {
 func TestPlayerIndex_TellsWhatNewsSaysAboutWhom(t *testing.T) {
 	index := studyIndex("Tanner McKee", "Joe Milton III", "Saquon Barkley", "Tank Bigsby", "Daniel Jones", "Cooper Rush",
 		"Anthony Richardson Sr.", "Bucky Irving", "Sean Tucker", "Cam Ward", "Amon-Ra St. Brown", "Zach Charbonnet", "Emanuel Wilson",
-		"Jaxon Smith-Njigba", "Josh Allen", "Matthew Stafford", "T.J. Hockenson", "Dominic Zvada", "Keenan Allen")
+		"Jaxon Smith-Njigba", "Josh Allen", "Matthew Stafford", "T.J. Hockenson", "Dominic Zvada", "Keenan Allen",
+		"Jonathan Taylor", "Tee Higgins", "Chase Brown")
 	for _, tt := range []struct{ name, headline, text, want string }{
 		{
 			"the words after a name are about that player", "Eagles vs. Texans",
@@ -175,6 +176,22 @@ func TestPlayerIndex_TellsWhatNewsSaysAboutWhom(t *testing.T) {
 			"unless two players have it, or it is another word", "Josh Allen, Keenan Allen and Cam Ward",
 			"Allen was ruled out. The hospital ward has many with a sprain.",
 			"Josh Allen:  | Keenan Allen:  | Cam Ward: ",
+		},
+		{
+			"another person with the same last name does not match", "",
+			"Jonathan Taylor ran for 90 yards. Bengals coach Zac Taylor ruled out Tee Higgins. Taylor said Higgins is day-to-day.",
+			"Jonathan Taylor: performance | Tee Higgins: injury",
+		},
+		{
+			"an unindexed full name starting with a surname does not match", "",
+			"Jonathan Taylor ran for 90 yards. Chargers worked out Taylor Heinicke on Tuesday. " +
+				"Josh Allen played, and Bills' Allen rushed for a touchdown.",
+			"Jonathan Taylor: performance | Josh Allen: performance",
+		},
+		{
+			"multi-word surname St. Brown stays distinct from Brown", "",
+			"Amon-Ra St. Brown and Chase Brown both played. St. Brown scored a touchdown, while Thomas Brown called the plays.",
+			"Amon-Ra St. Brown: performance | Chase Brown: ",
 		},
 		{
 			"he is the first player of the sentence before", "Anthony Richardson: Back at practice",

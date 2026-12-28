@@ -139,7 +139,7 @@ func (s *Service) studyPlayers(ctx context.Context, rosters *studyRosters) (play
 		FROM player p
 		LEFT JOIN player_ranking r ON r.player_id = p.id AND r.source = $2 AND r.market = $3
 		WHERE p.position <> 'DEF' AND (p.sleeper_player_id = ANY($1)
-		   OR p.active AND p.position IN ('QB', 'RB', 'FB', 'WR', 'TE', 'K') AND COALESCE(NULLIF(p.team_abbr, ''), p.team, '') <> '')
+		   OR p.active AND p.position IN ('QB', 'RB', 'WR', 'TE') AND COALESCE(NULLIF(p.team_abbr, ''), p.team, '') <> '')
 		ORDER BY r.trade_value DESC NULLS LAST, p.sleeper_player_id
 	`, rostered, srcDynastyDaddy, dynastyDaddyMarket)
 	if err != nil {
@@ -154,7 +154,7 @@ func (s *Service) studyPlayers(ctx context.Context, rosters *studyRosters) (play
 	}
 	if rosters != nil {
 		for _, p := range players {
-			p.leagues, p.freeAgentIn = rosters.of(p.id)
+			p.leagues, p.freeAgentIn = rosters.of(p.id, p.position)
 		}
 	}
 	return newPlayerIndex(players), nil

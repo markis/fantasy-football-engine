@@ -511,3 +511,28 @@ func TestIntegration_StudyMaterialSaysHowFarItGoesBack(t *testing.T) {
 		}
 	}
 }
+
+func TestIntegration_StudyMaterialOnlyTracksSkillPositionsAndExactPeople(t *testing.T) {
+	s, pool := newStudyService(t)
+	dbtest.Exec(t, pool, `
+		INSERT INTO player (sleeper_player_id, full_name, position, team, active) VALUES
+			('90', 'Jonathan Taylor', 'RB', 'IND', true),
+			('91', 'Jake Bates', 'K', 'DET', true),
+			('92', 'Kyle Juszczyk', 'FB', 'SF', true)`)
+	for _, a := range []storedArticle{
+		{
+			title:   "Jonathan Taylor logs 90 yards",
+			summary: "Jonathan Taylor had 90 yards. Bengals coach Zac Taylor ruled out Jack Campbell. Taylor said Campbell is week-to-week.",
+			age:     "1 hour",
+		},
+		{title: "Jake Bates signs extension, Kyle Juszczyk sidelined", summary: "Jake Bates signed and Kyle Juszczyk is out.", age: "2 hours"},
+	} {
+		storeStudyArticle(t, pool, &a)
+	}
+
+	got := getStudyMaterial(t, s, &StudyOptions{Hours: 24, MaxStories: -1, MaxNews: -1, UserID: "7"})
+	watchlist := rowsOf(t, got, "market_watchlist")
+	if len(watchlist) != 0 {
+		t.Errorf("market_watchlist = %v, want none (no injury on Jonathan Taylor, no K/FB watchlist)", watchlist)
+	}
+}

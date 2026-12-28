@@ -84,10 +84,13 @@ func TestStudyRosters_SkipsTeamsThatAreOut(t *testing.T) {
 		"50": "; free in Finished dynasty, Finished keeper, 10",
 		"60": "; free in Dynasty, Finished dynasty, Finished keeper, 10", // on an eliminated team
 	} {
-		leagues, freeAgentIn := got.of(id)
+		leagues, freeAgentIn := got.of(id, "WR")
 		if status := strings.Join(leagues, ", ") + "; free in " + strings.Join(freeAgentIn, ", "); status != want {
 			t.Errorf("player %s: %q, want %q", id, status, want)
 		}
+	}
+	if leagues, freeAgentIn := got.of("99", "K"); len(leagues) != 0 || len(freeAgentIn) != 0 {
+		t.Errorf("kicker in QB/RB/WR/TE leagues: leagues=%v, free=%v, want none", leagues, freeAgentIn)
 	}
 	rostered := got.rostered()
 	slices.Sort(rostered)
