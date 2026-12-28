@@ -144,3 +144,46 @@ func TestNoDiscoveryWithoutGoogle(t *testing.T) {
 		t.Error("there is a discovery document without Google sign-in")
 	}
 }
+
+func TestGoogleForbiddenAnswerStaysPlainWhileVerifierLogsReason(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	google := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"aud":"wrong-client","email":"secret.user@rkis.cc","email_verified":"true","exp":"4102444800"}`))
+	}))
+	t.Cleanup(google.Close)
+
+	// Point a real googleauth.Verifier at the test server via a custom RoundTripper.
+	client := google.Client()
+	base := client.Transport
+	client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		clone := r.Clone(r.Context())
+		clone.URL.Scheme, clone.URL.Host = "http", strings.TrimPrefix(google.URL, "http://")
+		return base.RoundTrip(clone)
+	})
+	verifier := googleauth.New(googleauth.Config{ClientID: "want-client", AllowedDomain: "rkis.cc"}, client)
+	s, _ := newGoogleServer("", verifier)
+
+	for range 2 {
+		rec := postGuardCall(s, func(h http.Header) { h.Set("Authorization", "Bearer ya29.private") })
+		if rec.Code != http.StatusForbidden || rec.Body.String() != "forbidden\n" {
+			t.Fatalf("got %d %q, want 403 forbidden", rec.Code, rec.Body.String())
+		}
+	}
+	out := logs.String()
+	if strings.Count(strings.TrimSpace(out), "\n") != 0 || !strings.Contains(out, "wrong OAuth client") {
+		t.Errorf("want one log line naming the reason, got:\n%s", out)
+	}
+	for _, secret := range []string{"ya29.private", "secret.user"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("log %q leaked %q", out, secret)
+		}
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
