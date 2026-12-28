@@ -26,3 +26,19 @@ func TestFeedText(t *testing.T) {
 		t.Errorf("a text without spaces becomes %q", got)
 	}
 }
+
+func TestStoryMentionsFallsBackToHeadline(t *testing.T) {
+	irving := &studyPlayer{id: "2", name: "Bucky Irving", position: "RB", team: "TB", leagues: []string{"Alpha"}}
+	index := newPlayerIndex([]*studyPlayer{irving})
+
+	mentions := storyMentions("Bucky Irving ruled out for Week 17", nil, index)
+	if len(mentions.players) != 1 || mentions.players[0] != irving {
+		t.Fatalf("players = %v, want [Bucky Irving]", mentions.players)
+	}
+	if mentions.signals[irving]&signalInjury == 0 {
+		t.Errorf("signals = %v, want injury", mentions.signals[irving].names())
+	}
+	if tier := mentions.findTier(); tier != tierMine {
+		t.Errorf("tier = %q, want %q", tier, tierMine)
+	}
+}

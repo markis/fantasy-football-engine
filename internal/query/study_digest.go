@@ -2,6 +2,7 @@ package query
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -73,15 +74,20 @@ func (m *studyMaterial) count(tier string) int {
 }
 
 // writeTier writes the stories and the articles of a tier. A story of one article is
-// left out, because the article follows.
+// left out if the article follows.
 func (m *studyMaterial) writeTier(md *strings.Builder, tier string) {
 	heading := "### Top Stories\n\n"
 	for _, story := range m.stories {
-		if story.tier == tier && story.count > 1 {
-			fmt.Fprintf(md, "%s- **%s** (%d articles)%s\n", heading, story.title, story.count, story.tags())
-			story.writePlayers(md)
-			heading = ""
+		if story.tier != tier || (story.count == 1 && m.hasArticleOf(story)) {
+			continue
 		}
+		articles := "1 article"
+		if story.count != 1 {
+			articles = fmt.Sprintf("%d articles", story.count)
+		}
+		fmt.Fprintf(md, "%s- **%s** (%s)%s\n", heading, story.title, articles, story.tags())
+		story.writePlayers(md)
+		heading = ""
 	}
 	if heading == "" {
 		md.WriteString("\n")
@@ -90,7 +96,9 @@ func (m *studyMaterial) writeTier(md *strings.Builder, tier string) {
 	if m.count(tier) > 0 {
 		md.WriteString("### News\n\n")
 	} else if m.hidden[tier] == 0 {
-		md.WriteString("_No news._\n\n")
+		if heading != "" {
+			md.WriteString("_No news._\n\n")
+		}
 		return
 	}
 	for _, article := range m.news {
@@ -104,6 +112,11 @@ func (m *studyMaterial) writeTier(md *strings.Builder, tier string) {
 		md.WriteString("\n")
 	}
 	m.writeHidden(md, tier)
+}
+
+// hasArticleOf tells whether an article of a story is in the news.
+func (m *studyMaterial) hasArticleOf(story *studyItem) bool {
+	return slices.ContainsFunc(m.news, func(article *studyItem) bool { return article.story == story.id })
 }
 
 // writeHidden says how many articles of a tier are over the limit.

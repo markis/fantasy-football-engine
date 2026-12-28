@@ -273,13 +273,14 @@ func (s *Service) stories(ctx context.Context, hours, limit int, articles string
 	}
 	rows, err := s.pool.Query(ctx, `
 		WITH article AS (
-			SELECT ni.cluster_id, ni.title, ni.source_id, ni.published_at,
-			       ni.published_at >= now() - make_interval(hours => $1) AS recent
+			SELECT ni.cluster_id, ni.title, ni.source_id,
+			       COALESCE(ni.published_at, ni.fetched_at) AS published_at,
+			       COALESCE(ni.published_at, ni.fetched_at) >= now() - make_interval(hours => $1) AS recent
 			FROM news_item ni
-			WHERE ni.cluster_id IS NOT NULL AND `+articles+`
+			WHERE ni.cluster_id IS NOT NULL AND COALESCE(ni.quality_score, 0) >= 0 AND `+articles+`
 		), story AS (
 			SELECT cluster_id,
-			       (array_agg(title ORDER BY published_at DESC))[1] AS title,
+			       (array_agg(title ORDER BY published_at DESC NULLS LAST))[1] AS title,
 			       min(published_at) AS first_seen_at, max(published_at) AS last_seen_at,
 			       count(*) FILTER (WHERE recent) AS items,
 			       count(DISTINCT source_id) FILTER (WHERE recent) AS sources

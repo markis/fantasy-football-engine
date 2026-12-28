@@ -38,6 +38,8 @@ const (
 	DefaultStudyNews    = 100
 	// feedTextLimit bounds the text of a feed that stands in for a summary, in bytes.
 	feedTextLimit = 400
+	// maxStoryArticles bounds the articles of stories that are read past maxRowLimit.
+	maxStoryArticles = 2000
 )
 
 var errStudyFormat = errors.New("format must be " + StudyMarkdown + ", " + StudyJSON + " or " + StudyBoth)
@@ -107,7 +109,7 @@ func (s *Service) GetStudyMaterial(ctx context.Context, opts *StudyOptions) (map
 	if err != nil {
 		return nil, err
 	}
-	stories, err := s.studyStories(ctx, material.hours, news)
+	stories, err := s.studyStories(ctx, material.hours, index, news)
 	if err != nil {
 		return nil, err
 	}
@@ -184,9 +186,15 @@ func (s *Service) firstNames(ctx context.Context) ([]string, error) {
 
 // studyArticles are the articles of a digest, the newest first.
 type studyArticles struct {
-	shown  []*studyItem
-	hidden []string // the ids of those for bettors
-	oldest string   // when the last one was published, if the window has more than one query returns
+	shown   []*studyItem
+	cluster []*studyItem // recent clustered articles past maxRowLimit
+	kept    []string     // the ids of those that a story can have: read, and not for bettors
+	oldest  string       // when the last one was published, if the window has more than one query returns
+}
+
+type clusterArticle struct {
+	item   *studyItem
+	recent bool
 }
 
 // studyNews returns the articles of the last hours with the players that they name. An
@@ -207,28 +215,116 @@ func (s *Service) studyNews(ctx context.Context, hours int, index playerIndex) (
 	if err != nil {
 		return nil, fmt.Errorf("read study news: %w", err)
 	}
-	facts, err := s.studyFacts(ctx, news)
-	if err != nil {
-		return nil, err
-	}
-	result := &studyArticles{hidden: []string{}}
+	result := &studyArticles{kept: []string{}}
 	if len(news) == maxRowLimit {
 		result.oldest = strField(news[len(news)-1].fields, colPublishedAt)
 	}
-	for _, article := range news {
+	result.shown, err = s.classifyStudyArticles(ctx, index, news)
+	if err != nil {
+		return nil, err
+	}
+	for _, article := range result.shown {
+		result.kept = append(result.kept, article.id)
+	}
+	if len(news) == maxRowLimit || slices.ContainsFunc(news, func(a *studyItem) bool { return a.story != "" }) {
+		if err := s.studyClusterNews(ctx, hours, index, news, result); err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
+}
+
+func (s *Service) classifyStudyArticles(
+	ctx context.Context,
+	index playerIndex,
+	articles []*studyItem,
+) ([]*studyItem, error) {
+	facts, err := s.studyFacts(ctx, articles)
+	if err != nil {
+		return nil, err
+	}
+	var shown []*studyItem
+	for _, article := range articles {
 		mentions, known := index.read(article.title, article.summary)
 		article.newsMentions = *mentions
 		for i := range facts[article.id] {
 			article.addFact(index.readFact(&facts[article.id][i], known), facts[article.id][i].text)
 		}
 		if forBettors(article.title) && article.allSignals()&signalEvents == 0 {
-			result.hidden = append(result.hidden, article.id)
 			continue
 		}
 		article.sortPlayers()
-		result.shown = append(result.shown, article)
+		shown = append(shown, article)
 	}
-	return result, nil
+	return shown, nil
+}
+
+func (s *Service) studyClusterNews(
+	ctx context.Context,
+	hours int,
+	index playerIndex,
+	seen []*studyItem,
+	result *studyArticles,
+) error {
+	seenIDs := make([]string, len(seen))
+	for i, a := range seen {
+		seenIDs[i] = a.id
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT ni.id::text, ni.cluster_id::text, COALESCE(ni.title, ''),
+		       COALESCE(ni.news_story, ''), left(COALESCE(ni.summary_short, ''), 4000),
+		       COALESCE(ni.published_at, ni.fetched_at) >= now() - make_interval(hours => $1)
+		FROM news_item ni
+		WHERE ni.cluster_id IN (
+			SELECT ni.cluster_id FROM news_item ni
+			WHERE ni.cluster_id IS NOT NULL AND COALESCE(ni.quality_score, 0) >= 0 AND `+studyArticle+`
+			  AND COALESCE(ni.published_at, ni.fetched_at) >= now() - make_interval(hours => $1)
+		)
+		  AND COALESCE(ni.quality_score, 0) >= 0 AND `+studyArticle+`
+		  AND ni.id <> ALL($2::uuid[])
+		ORDER BY COALESCE(ni.published_at, ni.fetched_at) DESC LIMIT $3
+	`, hours, seenIDs, maxStoryArticles)
+	if err != nil {
+		return fmt.Errorf("query study cluster news: %w", err)
+	}
+	extra, err := pgx.CollectRows(rows, scanClusterArticle)
+	if err != nil {
+		return fmt.Errorf("read study cluster news: %w", err)
+	}
+	if len(extra) == 0 {
+		return nil
+	}
+	items := make([]*studyItem, len(extra))
+	recent := make(map[string]bool, len(extra))
+	for i, row := range extra {
+		items[i] = row.item
+		recent[row.item.id] = row.recent
+	}
+	kept, err := s.classifyStudyArticles(ctx, index, items)
+	if err != nil {
+		return err
+	}
+	for _, item := range kept {
+		result.kept = append(result.kept, item.id)
+		if recent[item.id] {
+			result.cluster = append(result.cluster, item)
+		}
+	}
+	return nil
+}
+
+func scanClusterArticle(row pgx.CollectableRow) (clusterArticle, error) {
+	var article studyItem
+	var feedSummary string
+	var recent bool
+	err := row.Scan(&article.id, &article.story, &article.title, &article.summary, &feedSummary, &recent)
+	if err != nil {
+		return clusterArticle{}, err //nolint:wrapcheck // CollectRows returns it, and its caller wraps it
+	}
+	if article.summary == "" {
+		article.summary = feedText(feedSummary)
+	}
+	return clusterArticle{item: &article, recent: recent}, nil
 }
 
 func scanStudyArticle(row pgx.CollectableRow) (*studyItem, error) {
@@ -312,16 +408,21 @@ func (item *studyItem) addFact(fact *newsMentions, text string) {
 	}
 }
 
-// studyStories returns the most important stories of the last hours without the hidden
+// studyStories returns the most important stories of the last hours, made from the kept
 // articles. A story is about the players that most of its articles name, or about all if
 // they do not agree.
-func (s *Service) studyStories(ctx context.Context, hours int, news *studyArticles) ([]*studyItem, error) {
-	rows, err := s.stories(ctx, hours, maxRowLimit, studyArticle+" AND ni.id <> ALL($3::uuid[])", news.hidden)
+func (s *Service) studyStories(
+	ctx context.Context,
+	hours int,
+	index playerIndex,
+	news *studyArticles,
+) ([]*studyItem, error) {
+	rows, err := s.stories(ctx, hours, maxRowLimit, studyArticle+" AND ni.id = ANY($3::uuid[])", news.kept)
 	if err != nil {
 		return nil, err
 	}
 	articles := map[string][]*studyItem{}
-	for _, article := range news.shown {
+	for _, article := range slices.Concat(news.shown, news.cluster) {
 		articles[article.story] = append(articles[article.story], article)
 	}
 	stories := make([]*studyItem, len(rows))
@@ -330,26 +431,36 @@ func (s *Service) studyStories(ctx context.Context, hours int, news *studyArticl
 		if count, ok := row["item_count"].(int); ok {
 			story.count = count
 		}
-		named := map[*studyPlayer]int{}
-		var all newsMentions
-		for _, article := range articles[story.id] {
-			for _, p := range article.players {
-				named[p]++
-				all.add(p, article.signals[p])
-			}
-		}
-		for _, p := range all.players {
-			if 2*named[p] > len(articles[story.id]) {
-				story.add(p, all.signals[p])
-			}
-		}
-		if len(story.players) == 0 {
-			story.newsMentions = all
-		}
+		story.newsMentions = storyMentions(story.title, articles[story.id], index)
 		story.sortPlayers()
 		stories[i] = story
 	}
 	return stories, nil
+}
+
+func storyMentions(title string, articles []*studyItem, index playerIndex) newsMentions {
+	named := map[*studyPlayer]int{}
+	var all newsMentions
+	for _, article := range articles {
+		for _, p := range article.players {
+			named[p]++
+			all.add(p, article.signals[p])
+		}
+	}
+	var chosen newsMentions
+	for _, p := range all.players {
+		if 2*named[p] > len(articles) {
+			chosen.add(p, all.signals[p])
+		}
+	}
+	if len(chosen.players) == 0 {
+		chosen = all
+	}
+	if len(chosen.players) == 0 {
+		mentions, _ := index.read(title, "")
+		chosen = *mentions
+	}
+	return chosen
 }
 
 // sortPlayers puts the players of the user first.
