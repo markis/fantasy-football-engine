@@ -26,6 +26,10 @@ var sleeperGraphQLTools = []string{
 	"sleeper_create_transaction",
 	"sleeper_submit_waiver_claim",
 	"sleeper_cancel_waiver_claim",
+	"sleeper_preview_trade",
+	"sleeper_propose_trade",
+	"sleeper_pending_trades",
+	"sleeper_cancel_trade",
 }
 
 // registeredToolNames lists the names of a server's tools.

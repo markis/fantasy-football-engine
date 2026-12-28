@@ -8,7 +8,7 @@ server:
   # googleAuth:
   #   clientId: "<id>.apps.googleusercontent.com"  # the OAuth client that the MCP clients use
   #   allowedDomain: "example.com"                 # accounts with a verified address in this domain
-  # mcpReadOnly: true       # hide the tools that change your roster or waiver claims, e.g. on a public endpoint
+  # mcpReadOnly: true       # hide the tools that change your roster, waiver claims or trade offers, e.g. on a public endpoint
   # mcpAllowedOrigins: []   # optional extra browser Origins, as scheme://host[:port], allowed alongside loopback.
   #                         # CORS preflight is refused, so a page on another origin than /mcp also needs a
   #                         # proxy that serves both on one origin or answers the preflight itself.

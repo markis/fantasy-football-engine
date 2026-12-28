@@ -14,6 +14,7 @@ import (
 // true without asking, and mcpReadOnly keeps it available.
 var stateChangingTools = []string{
 	"sleeper_create_transaction", "sleeper_submit_waiver_claim", "sleeper_cancel_waiver_claim",
+	"sleeper_propose_trade", "sleeper_cancel_trade",
 }
 
 func listedToolNames(t *testing.T, s *Server) []string {
@@ -55,7 +56,9 @@ func TestReadOnly_HidesOnlyTheToolsThatChangeSomething(t *testing.T) {
 
 // Without a token these tools can only fail, so a model must not get to choose them.
 func TestTokenToolsNeedAToken(t *testing.T) {
-	needToken := append([]string{"sleeper_league_transactions", "sleeper_my_leagues"}, stateChangingTools...)
+	needToken := append([]string{
+		"sleeper_league_transactions", "sleeper_my_leagues", "sleeper_preview_trade", "sleeper_pending_trades",
+	}, stateChangingTools...)
 	want := slices.DeleteFunc(listedToolNames(t, New(nil, &Config{HasSleeperToken: true})), func(name string) bool {
 		return slices.Contains(needToken, name)
 	})

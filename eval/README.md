@@ -414,6 +414,8 @@ Append an entry to `tests/single_tool.yaml`, `tests/multi_hop.yaml`, or `tests/e
           - sleeper_create_transaction
           - sleeper_submit_waiver_claim
           - sleeper_cancel_waiver_claim
+          - sleeper_propose_trade
+          - sleeper_cancel_trade
         allow_tool_errors: []
         expected_args:
           get_free_agents:

@@ -28,6 +28,10 @@ const (
 	paramDrop       = "drop"
 	paramWaiverBid  = "waiver_bid"
 
+	paramGive         = "give"
+	paramGet          = "get"
+	paramAllowOverpay = "allow_overpay"
+
 	// Sleeper GraphQL defaults.
 	sportNFL          = "nfl"
 	seasonTypeRegular = "regular"
