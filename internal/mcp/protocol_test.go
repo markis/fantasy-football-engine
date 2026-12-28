@@ -92,14 +92,16 @@ func TestProtocolServerListsEveryTool(t *testing.T) {
 	if len(got) == 0 || len(got) != s.toolCount {
 		t.Errorf("%d tools are listed, want %d", len(got), s.toolCount)
 	}
-	create := got["sleeper_create_transaction"]
-	if create == nil || create.Annotations == nil {
-		t.Fatalf("sleeper_create_transaction has no annotations: %+v", create)
-	}
-	hints := create.Annotations
-	if hints.ReadOnlyHint || hints.DestructiveHint == nil || !*hints.DestructiveHint ||
-		hints.OpenWorldHint == nil || !*hints.OpenWorldHint {
-		t.Errorf("sleeper_create_transaction is annotated %+v", hints)
+	for _, name := range stateChangingTools {
+		tool := got[name]
+		if tool == nil || tool.Annotations == nil {
+			t.Fatalf("%s has no annotations: %+v", name, tool)
+		}
+		hints := tool.Annotations
+		if hints.ReadOnlyHint || hints.DestructiveHint == nil || !*hints.DestructiveHint ||
+			hints.OpenWorldHint == nil || !*hints.OpenWorldHint {
+			t.Errorf("%s is annotated %+v", name, hints)
+		}
 	}
 }
 

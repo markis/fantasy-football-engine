@@ -31,6 +31,9 @@ type dispatchBackends struct {
 	statements []string // SQL with its arguments, without quotes and line breaks
 }
 
+// pendingClaim is a waiver claim of the account's own roster, filed in week 3.
+const pendingClaim = `{"transaction_id":"T8","type":"waiver","status":"pending","leg":3,"roster_ids":[4]}`
+
 func newDispatchBackends(t *testing.T) *dispatchBackends {
 	t.Helper()
 	b := &dispatchBackends{}
@@ -92,10 +95,11 @@ func (b *dispatchBackends) serveGraphQL(w http.ResponseWriter, r *http.Request) 
 		"query Me ":                `{"me":{"user_id":"7"}}`,
 		"query RosterOwners":       `{"rosters":[{"roster_id":3,"owner_id":"6"},{"roster_id":4,"owner_id":"7"}]}`,
 		"query MyLeagues":          `{"leagues":[{"league_id":"L1"}]}`,
-		"query LeagueTransactions": `{"transactions":[]}`,
+		"query League(":            `{"league":{"league_id":"L1","settings":{"waiver_type":2}}}`,
+		"query LeagueTransactions": `{"transactions":[` + pendingClaim + `]}`,
 		"Stats(":                   `{"stats":[{"player_id":"1"},{"player_id":"2"},{"player_id":"3"}]}`,
 		"query Scores":             `{"games":[]}`,
-		"mutation":                 `{"transaction":{"transaction_id":"T9"}}`,
+		"mutation":                 `{"transaction":{"transaction_id":"T9","settings":{"waiver_bid":17}}}`,
 	} {
 		if strings.Contains(request.Query, name) {
 			_, _ = io.WriteString(w, `{"data":`+data+`}`)

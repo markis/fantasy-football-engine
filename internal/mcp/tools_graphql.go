@@ -30,6 +30,20 @@ type rosterMoveArgs struct {
 	Confirm  bool     `json:"confirm"         jsonschema:"Must be true"`
 }
 
+type waiverClaimArgs struct {
+	LeagueID  string `json:"league_id"`
+	Add       string `json:"add"                  jsonschema:"Sleeper player ID, not a name"`
+	Drop      string `json:"drop,omitempty"       jsonschema:"Sleeper player ID, not a name. Dropped only if the claim succeeds"`
+	WaiverBid *int   `json:"waiver_bid,omitempty" jsonschema:"FAAB bid. Required in a FAAB league, where 0 is a valid bid; leave it out in a league with waiver priority"`
+	Confirm   bool   `json:"confirm"              jsonschema:"Must be true"`
+}
+
+type cancelClaimArgs struct {
+	LeagueID      string `json:"league_id"`
+	TransactionID string `json:"transaction_id" jsonschema:"ID of the pending claim, from sleeper_submit_waiver_claim or sleeper_league_transactions"`
+	Confirm       bool   `json:"confirm"        jsonschema:"Must be true"`
+}
+
 // statArgs are for a tool that returns stats, see statSchema.
 type statArgs struct {
 	Season   string `json:"season,omitempty"   jsonschema:"Defaults to the current season"`
@@ -185,12 +199,43 @@ func (s *Server) registerSleeperAccountTools() {
 		Name: "sleeper_create_transaction",
 		Description: "Add and/or drop players on your roster in one of your Sleeper leagues. This changes the real " +
 			"roster at once: call it only when the user has clearly asked for the move, and pass confirm=true. " +
-			"Adds are free-agent pickups. Adds and drops always apply to your own roster in the league, never to another team's.",
+			"Adds are free-agent pickups; for a player on waivers, use sleeper_submit_waiver_claim. " +
+			"Adds and drops always apply to your own roster in the league, never to another team's.",
 		InputSchema: move,
 		Annotations: &sdk.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
 	}, func(ctx context.Context, in rosterMoveArgs) (any, error) {
 		return s.query.CreateLeagueTransaction(ctx, &query.TransactionRequest{
 			LeagueID: in.LeagueID, Type: in.Type, Adds: in.Adds, Drops: in.Drops, Confirm: in.Confirm,
 		})
+	})
+	s.registerWaiverClaimTools()
+}
+
+// registerWaiverClaimTools registers the tools for players on waivers, whom
+// sleeper_create_transaction cannot add. Like it, they change a real league.
+func (s *Server) registerWaiverClaimTools() {
+	claim := argSchema[waiverClaimArgs](nil)
+	claim.Properties[paramWaiverBid].Minimum = new(0.0)
+	claim.Properties[paramDrop].Pattern = `\S` // see checkArgs
+	addTool(s, &sdk.Tool{
+		Name: "sleeper_submit_waiver_claim",
+		Description: "File a waiver claim for a player who is on waivers, optionally dropping one of yours for them. " +
+			"The claim stays pending until the league processes its waivers, and may lose to another team's. " +
+			"This acts on a real league: call it only when the user has clearly asked for the claim and, in a FAAB league, " +
+			"for the bid, and pass confirm=true. It always applies to your own roster.",
+		InputSchema: claim,
+		Annotations: &sdk.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
+	}, func(ctx context.Context, in waiverClaimArgs) (any, error) {
+		return s.query.SubmitWaiverClaim(ctx, &query.WaiverClaimRequest{
+			LeagueID: in.LeagueID, Add: in.Add, Drop: in.Drop, Bid: in.WaiverBid, Confirm: in.Confirm,
+		})
+	})
+	addTool(s, &sdk.Tool{
+		Name: "sleeper_cancel_waiver_claim",
+		Description: "Cancel a pending waiver claim of your own roster. This acts on a real league: call it only when " +
+			"the user has clearly asked for it, and pass confirm=true.",
+		Annotations: &sdk.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
+	}, func(ctx context.Context, in cancelClaimArgs) (any, error) {
+		return s.query.CancelWaiverClaim(ctx, in.LeagueID, in.TransactionID, in.Confirm)
 	})
 }

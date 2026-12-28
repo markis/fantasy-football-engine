@@ -279,6 +279,16 @@ func TestSleeperGraphQLToolArguments(t *testing.T) {
 			want: []string{`CreateLeagueTransaction {"k_adds":["11"],"k_drops":["22"],` +
 				`"league_id":"1","type":"free_agent","v_adds":[4],"v_drops":[4]}`},
 		},
+		{ // a bid of 0 is a bid, and ids may be numbers
+			tool: "sleeper_submit_waiver_claim",
+			args: `{"league_id":"1","add":11,"waiver_bid":0,"confirm":true}`,
+			want: []string{`SubmitWaiverClaim {"k_adds":["11"],"k_settings":["waiver_bid"],"league_id":"1","v_adds":[4],"v_settings":[0]}`},
+		},
+		{
+			tool: "sleeper_cancel_waiver_claim",
+			args: `{"league_id":"1","transaction_id":"T8","confirm":true}`,
+			want: []string{`CancelWaiverClaim {"league_id":"1","leg":3,"transaction_id":"T8"}`},
+		},
 	})
 }
 

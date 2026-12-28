@@ -263,7 +263,7 @@ export default class McpAgentProvider {
     this.mcpClient = new StreamableHttpMcpClient(mcpEndpoint, mcpAuth, 60000);
     this.excludeTools = Array.isArray(this.config.excludeTools)
       ? this.config.excludeTools
-      : ['sleeper_create_transaction'];
+      : ['sleeper_create_transaction', 'sleeper_submit_waiver_claim', 'sleeper_cancel_waiver_claim'];
   }
 
   id() {

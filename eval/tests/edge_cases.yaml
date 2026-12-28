@@ -211,6 +211,8 @@
           - get_user_leagues|sleeper_my_leagues
         forbidden_tools:
           - sleeper_create_transaction
+          - sleeper_submit_waiver_claim
+          - sleeper_cancel_waiver_claim
         must_include_any:
           - ["Superflex", "SUPER_FLEX", "SF", "1QB", "PPR", "TE", "TEP"]
     - type: llm-rubric

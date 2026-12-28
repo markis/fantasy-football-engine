@@ -17,7 +17,7 @@ import (
 // The Sleeper GraphQL tools back onto the GraphQL client in internal/sleeper.
 // This file holds their service layer: filling omitted arguments from the
 // sport's current state, trimming the responses to what an agent reads, and
-// guarding the one mutation.
+// guarding the add/drop mutation. The waiver claims are in waiver_claims.go.
 
 var (
 	errGraphQLNotConfigured = errors.New("sleeper GraphQL client is not configured")
@@ -221,25 +221,36 @@ func (s *Service) CreateLeagueTransaction(ctx context.Context, req *TransactionR
 	}
 	slog.Info("sleeper: creating transaction",
 		"league_id", req.LeagueID, "type", txnType, "roster_id", rosterID, "adds", adds, "drops", drops)
-	txn, err := client.CreateLeagueTransaction(
-		ctx, req.LeagueID, txnType, rosterMap(adds, rosterID), rosterMap(drops, rosterID))
+	return s.confirmTransaction(req.LeagueID, func() (sleeper.Transaction, error) {
+		return client.CreateLeagueTransaction(
+			ctx, req.LeagueID, txnType, rosterMap(adds, rosterID), rosterMap(drops, rosterID))
+	})
+}
+
+// confirmTransaction runs a mutation once and returns the transaction that Sleeper
+// answers with. Anything else is an error that tells the caller to look before trying again.
+func (s *Service) confirmTransaction(
+	leagueID string,
+	mutate func() (sleeper.Transaction, error),
+) (sleeper.Transaction, error) {
+	txn, err := mutate()
 	// Drop the league's cached data after an error too: when the response was
 	// lost, Sleeper may still have made the move.
 	if s.sleeper != nil {
-		s.sleeper.InvalidateLeague(req.LeagueID)
+		s.sleeper.InvalidateLeague(leagueID)
 	}
 	if err != nil {
 		// Sleeper may have applied it all the same, for example when only the
 		// reply was lost.
-		slog.Warn("sleeper: transaction not confirmed", "league_id", req.LeagueID, "err", err)
+		slog.Warn("sleeper: transaction not confirmed", "league_id", leagueID, "err", err)
 		return sleeper.Transaction{}, fmt.Errorf("%w: %w", errTransactionNotConfirmed, withGraphQLErrorHint(err))
 	}
 	if txn.TxnID == "" {
-		slog.Warn("sleeper: transaction not confirmed: reply holds no transaction", "league_id", req.LeagueID)
+		slog.Warn("sleeper: transaction not confirmed: reply holds no transaction", "league_id", leagueID)
 		return sleeper.Transaction{}, errTransactionNotConfirmed
 	}
-	slog.Info("sleeper: transaction created",
-		"league_id", req.LeagueID, "transaction_id", txn.TxnID, "status", txn.Status)
+	slog.Info("sleeper: transaction confirmed",
+		"league_id", leagueID, "transaction_id", txn.TxnID, "type", txn.Type, "status", txn.Status)
 	return txn, nil
 }
 

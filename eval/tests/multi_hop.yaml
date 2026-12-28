@@ -23,6 +23,8 @@
           - get_recent_news|search_news|get_player_news|get_stories|get_rankings
         forbidden_tools:
           - sleeper_create_transaction
+          - sleeper_submit_waiver_claim
+          - sleeper_cancel_waiver_claim
         must_include_any:
           - ["Superflex", "SUPER_FLEX", "2QB", "two quarterback"]
           - ["drop", "cut", "cutting", "bench", "lowest"]
@@ -55,6 +57,8 @@
           - get_free_agents
         forbidden_tools:
           - sleeper_create_transaction
+          - sleeper_submit_waiver_claim
+          - sleeper_cancel_waiver_claim
         expected_args:
           get_free_agents:
             position: QB
@@ -246,6 +250,8 @@
           - search_news|get_player_news|search_facts|get_recent_news|get_player|get_players
         forbidden_tools:
           - sleeper_create_transaction
+          - sleeper_submit_waiver_claim
+          - sleeper_cancel_waiver_claim
     - type: llm-rubric
       transform: file://assertions/judge_transform.js
       value: >

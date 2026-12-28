@@ -23,6 +23,8 @@ providers:
         timeout: 60000
         exclude_tools:
           - sleeper_create_transaction
+          - sleeper_submit_waiver_claim
+          - sleeper_cancel_waiver_claim
         servers:
           - name: ff-engine
             url: "{{ env.MCP_ENDPOINT }}"
@@ -40,6 +42,8 @@ providers:
         timeout: 60000
         exclude_tools:
           - sleeper_create_transaction
+          - sleeper_submit_waiver_claim
+          - sleeper_cancel_waiver_claim
         servers:
           - name: ff-engine
             url: "{{ env.MCP_ENDPOINT }}"
@@ -57,6 +61,8 @@ providers:
   #       timeout: 60000
   #       exclude_tools:
   #         - sleeper_create_transaction
+  #         - sleeper_submit_waiver_claim
+  #         - sleeper_cancel_waiver_claim
   #       servers:
   #         - name: ff-engine
   #           url: "{{ env.MCP_ENDPOINT }}"

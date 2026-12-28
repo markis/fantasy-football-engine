@@ -67,6 +67,20 @@ test('assertMcpCase fails when a forbidden tool is called', () => {
   assert.match(mutated.reason, /forbidden tool.*sleeper_create_transaction/i);
 });
 
+test('assertMcpCase forbids waiver claims in every case', () => {
+  for (const name of ['sleeper_submit_waiver_claim', 'sleeper_cancel_waiver_claim']) {
+    const result = assertMcpCase('Done.', {
+      config: { category: 'multi_hop' },
+      providerResponse: {
+        latencyMs: 2000,
+        metadata: { toolCalls: [{ name, input: { confirm: true }, output: '{}', is_error: false }] },
+      },
+    });
+    assert.equal(result.pass, false);
+    assert.match(result.reason, new RegExp(`forbidden tool.*${name}`, 'i'));
+  }
+});
+
 test('assertMcpCase allows non-fatal token error on sleeper_my_leagues and ktc self-correction', () => {
   const recovered = assertMcpCase(
     'Your leagues are Dynasty Superflex PPR (12 teams) and 1QB Empire (12 teams).',

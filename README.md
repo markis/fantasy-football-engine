@@ -51,9 +51,9 @@ About step 2:
 
 ## MCP tools
 
-With `server.mcpReadOnly: true`, `sleeper_create_transaction`, the only tool that
-changes something, is neither listed nor callable. Use it when `/mcp` is
-reachable by others.
+With `server.mcpReadOnly: true`, the tools that change something are neither listed
+nor callable: `sleeper_create_transaction`, `sleeper_submit_waiver_claim` and
+`sleeper_cancel_waiver_claim`. Use it when `/mcp` is reachable by others.
 
 The tools that list rows from the database return at most 500 of them. Results are
 compact JSON, because a model gets each one again on every later turn. By default, what
@@ -78,7 +78,8 @@ accents, punctuation and a suffix such as "Jr.", and a part of one, such as "Ach
 will do if it fits one active player. If a name fits several, the result lists up to ten
 of them as `candidates`, the most valuable first, instead of picking one. Only
 `evaluate_trade` settles on a namesake: the one with a trade value.
-`sleeper_create_transaction` takes IDs only, because it changes a roster.
+`sleeper_create_transaction` and `sleeper_submit_waiver_claim` take IDs only, because
+they change a roster.
 
 - `search_players` — full profiles by a part of the name, with an optional position filter
 - `get_player` — full player profile; `injury_status` is null when no injury is listed
@@ -176,6 +177,8 @@ stats names its `season` and `season_type`.
 - `sleeper_weekly_stats` — players ranked by a stat for one week, same columns and options
 - `sleeper_scores` — NFL games with teams, scores and game state
 - `sleeper_create_transaction` — add and drop players on your roster; this changes the league at once
+- `sleeper_submit_waiver_claim` — claim a player on waivers for your roster, with an optional drop. A league with FAAB needs a `waiver_bid`, any other refuses it. The claim is pending until the league processes its waivers
+- `sleeper_cancel_waiver_claim` — withdraw a pending claim of your roster
 
 ## Configuration
 

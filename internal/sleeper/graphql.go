@@ -38,6 +38,8 @@ var (
 	errWeekRequired     = errors.New("week is required")
 	errTxnTypeRequired  = errors.New("transaction type is required")
 	errTxnEmpty         = errors.New("transaction needs at least one add or drop")
+	errTxnIDRequired    = errors.New("transaction_id is required")
+	errClaimEmpty       = errors.New("waiver claim needs an add")
 	errRosterNotOwned   = errors.New("account owns no roster in league")
 
 	// ErrGraphQLUnauthorized is returned when Sleeper rejects the session
@@ -58,6 +60,9 @@ var (
 )
 
 const (
+	// SettingWaiverBid is the FAAB bid in the settings of a waiver claim.
+	SettingWaiverBid = "waiver_bid"
+
 	graphqlUserAgent = "ff-engine"
 
 	// JSON keys of a GraphQL response.
@@ -140,6 +145,23 @@ const docCreateTransaction = `mutation CreateLeagueTransaction($league_id: Snowf
 	$k_adds: [String], $v_adds: [Int], $k_drops: [String], $v_drops: [Int]) {
 	transaction: league_create_transaction(league_id: $league_id, type: $type,
 		k_adds: $k_adds, v_adds: $v_adds, k_drops: $k_drops, v_drops: $v_drops) { ` + gqlTransactionFields + ` }
+}`
+
+const docLeague = `query League($league_id: Snowflake!) {
+	league: get_league(league_id: $league_id) { ` + gqlLeagueFields + ` }
+}`
+
+// A claim has no argument of its own for the bid: it is one of the settings.
+const docSubmitWaiverClaim = `mutation SubmitWaiverClaim($league_id: Snowflake!, $k_adds: [String], $v_adds: [Int],
+	$k_drops: [String], $v_drops: [Int], $k_settings: [String], $v_settings: [Int]) {
+	transaction: submit_waiver_claim(league_id: $league_id, k_adds: $k_adds, v_adds: $v_adds,
+		k_drops: $k_drops, v_drops: $v_drops, k_settings: $k_settings, v_settings: $v_settings) { ` +
+	gqlTransactionFields + ` }
+}`
+
+const docCancelWaiverClaim = `mutation CancelWaiverClaim($league_id: Snowflake!, $leg: Int!, $transaction_id: Snowflake!) {
+	transaction: cancel_waiver_claim(league_id: $league_id, leg: $leg, transaction_id: $transaction_id) { ` +
+	gqlTransactionFields + ` }
 }`
 
 // GraphQLClient is a client for Sleeper's GraphQL API.
@@ -254,6 +276,22 @@ type createTransactionVars struct {
 	VAdds    []int    `json:"v_adds,omitempty"`
 	KDrops   []string `json:"k_drops,omitempty"`
 	VDrops   []int    `json:"v_drops,omitempty"`
+}
+
+type submitWaiverClaimVars struct {
+	LeagueID  string   `json:"league_id"`
+	KAdds     []string `json:"k_adds,omitempty"`
+	VAdds     []int    `json:"v_adds,omitempty"`
+	KDrops    []string `json:"k_drops,omitempty"`
+	VDrops    []int    `json:"v_drops,omitempty"`
+	KSettings []string `json:"k_settings,omitempty"`
+	VSettings []int    `json:"v_settings,omitempty"`
+}
+
+type cancelWaiverClaimVars struct {
+	LeagueID      string `json:"league_id"`
+	Leg           int    `json:"leg"`
+	TransactionID string `json:"transaction_id"`
 }
 
 // TransactionOptions filters LeagueTransactions. Zero values are left out of
@@ -466,6 +504,69 @@ func (c *GraphQLClient) CreateLeagueTransaction(
 	vars.KDrops, vars.VDrops = keyedValues(drops)
 	var txn Transaction
 	err := c.runObject(ctx, docCreateTransaction, vars, "transaction", &txn)
+	return txn, err
+}
+
+// League returns one league with its settings.
+func (c *GraphQLClient) League(ctx context.Context, leagueID string) (League, error) {
+	if leagueID == "" {
+		return League{}, errLeagueIDRequired
+	}
+	var league League
+	err := c.runObject(ctx, docLeague, leagueVars{LeagueID: leagueID}, "league", &league)
+	return league, err
+}
+
+// SubmitWaiverClaim files a claim for players on waivers. It stays pending until the
+// league processes its waivers. adds and drops go from a player id to the roster id that
+// adds or drops it; settings may hold a SettingWaiverBid. It needs a token. Like
+// CreateLeagueTransaction, it is never retried.
+func (c *GraphQLClient) SubmitWaiverClaim(
+	ctx context.Context,
+	leagueID string,
+	adds, drops, settings map[string]int,
+) (Transaction, error) {
+	if leagueID == "" {
+		return Transaction{}, errLeagueIDRequired
+	}
+	if len(adds) == 0 {
+		return Transaction{}, errClaimEmpty
+	}
+	if err := c.requireToken(); err != nil {
+		return Transaction{}, err
+	}
+	vars := submitWaiverClaimVars{LeagueID: leagueID}
+	vars.KAdds, vars.VAdds = keyedValues(adds)
+	vars.KDrops, vars.VDrops = keyedValues(drops)
+	vars.KSettings, vars.VSettings = keyedValues(settings)
+	var txn Transaction
+	err := c.runObject(ctx, docSubmitWaiverClaim, vars, "transaction", &txn)
+	return txn, err
+}
+
+// CancelWaiverClaim withdraws a pending claim. leg is the week that the claim was filed
+// in, which need not be the current one. It needs a token and is never retried.
+func (c *GraphQLClient) CancelWaiverClaim(
+	ctx context.Context,
+	leagueID string,
+	leg int,
+	transactionID string,
+) (Transaction, error) {
+	if leagueID == "" {
+		return Transaction{}, errLeagueIDRequired
+	}
+	if leg <= 0 {
+		return Transaction{}, errWeekRequired
+	}
+	if transactionID == "" {
+		return Transaction{}, errTxnIDRequired
+	}
+	if err := c.requireToken(); err != nil {
+		return Transaction{}, err
+	}
+	vars := cancelWaiverClaimVars{LeagueID: leagueID, Leg: leg, TransactionID: transactionID}
+	var txn Transaction
+	err := c.runObject(ctx, docCancelWaiverClaim, vars, "transaction", &txn)
 	return txn, err
 }
 

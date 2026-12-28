@@ -24,6 +24,8 @@ var sleeperGraphQLTools = []string{
 	"sleeper_weekly_stats",
 	"sleeper_scores",
 	"sleeper_create_transaction",
+	"sleeper_submit_waiver_claim",
+	"sleeper_cancel_waiver_claim",
 }
 
 // registeredToolNames lists the names of a server's tools.
