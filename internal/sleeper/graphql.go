@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"ff-engine/internal/telemetry"
+	"ff-engine/internal/util"
 )
 
 // Sleeper's GraphQL endpoint (https://api.sleeper.app/graphql) is the
@@ -41,6 +42,7 @@ var (
 	errTxnIDRequired    = errors.New("transaction_id is required")
 	errClaimEmpty       = errors.New("waiver claim needs an add")
 	errRosterNotOwned   = errors.New("account owns no roster in league")
+	errRosterAmbiguous  = errors.New("account owns no roster but co-manages several in league")
 
 	// ErrGraphQLUnauthorized is returned when Sleeper rejects the session
 	// token as missing, expired or invalid.
@@ -451,7 +453,9 @@ func (c *GraphQLClient) SportInfo(ctx context.Context, sport string) (SportInfo,
 }
 
 // MyRosterID returns the id of the roster the token's account owns or co-manages
-// in a league, preferring an owned roster. It needs a token.
+// in a league, preferring an owned roster. An account that owns none and co-manages
+// several is an error: a move would go to the first one, whichever was meant. It needs
+// a token.
 func (c *GraphQLClient) MyRosterID(ctx context.Context, leagueID string) (int, error) {
 	if leagueID == "" {
 		return 0, errLeagueIDRequired
@@ -469,10 +473,15 @@ func (c *GraphQLClient) MyRosterID(ctx context.Context, leagueID string) (int, e
 	if err != nil {
 		return 0, err
 	}
-	if idx := RosterOf(rosters, me.UserID); idx >= 0 {
-		return int(rosters[idx].RosterID), nil
+	idx := RosterOf(rosters, me.UserID)
+	if idx < 0 {
+		return 0, fmt.Errorf("%w: %s", errRosterNotOwned, leagueID)
 	}
-	return 0, fmt.Errorf("%w: %s", errRosterNotOwned, leagueID)
+	owner := string(util.ValueOrEmpty(rosters[idx].OwnerID))
+	if owner != me.UserID && RosterOf(rosters[idx+1:], me.UserID) >= 0 {
+		return 0, fmt.Errorf("%w %s: do this in the Sleeper app", errRosterAmbiguous, leagueID)
+	}
+	return int(rosters[idx].RosterID), nil
 }
 
 // CreateLeagueTransaction adds and drops players on a roster, the app's

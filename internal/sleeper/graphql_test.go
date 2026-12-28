@@ -330,6 +330,10 @@ func TestMyRosterIDFindsCoOwnedAndPrefersPrimary(t *testing.T) {
 			`[{"roster_id":2,"owner_id":"3","co_owners":["100"]},{"roster_id":5,"owner_id":"100"}]`,
 			5,
 		},
+		"primary before co-owned": {
+			`[{"roster_id":5,"owner_id":"100"},{"roster_id":7,"owner_id":"3","co_owners":["100"]}]`,
+			5,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := newGraphQLFake(t, "tok", func(query string) (int, string) {
@@ -343,6 +347,19 @@ func TestMyRosterIDFindsCoOwnedAndPrefersPrimary(t *testing.T) {
 				t.Errorf("MyRosterID = %d, %v, want %d", got, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestMyRosterIDRefusesToChooseAmongCoManaged(t *testing.T) {
+	fake := newGraphQLFake(t, "tok", func(query string) (int, string) {
+		if strings.Contains(query, "me { user_id }") {
+			return http.StatusOK, `{"data":{"me":{"user_id":"100"}}}`
+		}
+		return http.StatusOK, `{"data":{"rosters":[{"roster_id":3,"owner_id":"2","co_owners":["100"]},` +
+			`{"roster_id":7,"owner_id":"9","co_owners":["100"]}]}}`
+	})
+	if got, err := fake.client.MyRosterID(context.Background(), "1"); !errors.Is(err, errRosterAmbiguous) {
+		t.Errorf("MyRosterID = %d, %v, want errRosterAmbiguous", got, err)
 	}
 }
 

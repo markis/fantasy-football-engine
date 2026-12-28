@@ -46,7 +46,7 @@ type WaiverClaimRequest struct {
 
 // SubmitWaiverClaim files a claim for a player on waivers. The claim stays pending until
 // the league processes its waivers, and may fail then. As in CreateLeagueTransaction, the
-// roster is always the account's own.
+// roster is always the one that the account owns, or else co-manages.
 func (s *Service) SubmitWaiverClaim(ctx context.Context, req *WaiverClaimRequest) (sleeper.Transaction, error) {
 	leagueID, adds, drops, err := validateWaiverClaim(req)
 	if err != nil {
@@ -88,9 +88,9 @@ func (s *Service) SubmitWaiverClaim(ctx context.Context, req *WaiverClaimRequest
 	return txn, nil
 }
 
-// CancelWaiverClaim withdraws a pending claim of the account's own roster. The claim is
-// looked up first: a commissioner's token might cancel those of others, and Sleeper wants
-// the week that the claim was filed in.
+// CancelWaiverClaim withdraws a pending claim of the roster that the account owns, or else
+// co-manages. The claim is looked up first: a commissioner's token might cancel those of
+// others, and Sleeper wants the week that the claim was filed in.
 func (s *Service) CancelWaiverClaim(
 	ctx context.Context,
 	leagueID, transactionID string,

@@ -38,10 +38,11 @@ func TestRosterOf(t *testing.T) {
 		{RosterID: 2, OwnerID: new(FlexString("both"))},
 		{RosterID: 3, OwnerID: new(FlexString("other")), CoOwnerID: new(FlexString("co-id"))},
 		{RosterID: 4},
+		{RosterID: 5, OwnerID: new(FlexString("another")), CoOwners: FlexStringSlice{"co"}},
 	}
 	for userID, want := range map[string]int{
 		"both":     1, // their own team goes before one that they co-manage
-		"co":       0,
+		"co":       0, // the first of two
 		"co-id":    2,
 		"stranger": -1,
 		" ":        -1,

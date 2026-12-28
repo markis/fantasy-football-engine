@@ -200,7 +200,7 @@ func (s *Server) registerSleeperAccountTools() {
 		Description: "Add and/or drop players on your roster in one of your Sleeper leagues. This changes the real " +
 			"roster at once: call it only when the user has clearly asked for the move, and pass confirm=true. " +
 			"Adds are free-agent pickups; for a player on waivers, use sleeper_submit_waiver_claim. " +
-			"Adds and drops always apply to your own roster in the league, never to another team's.",
+			"Adds and drops always apply to your own roster in the league, or else to the one you co-manage, never to another team's.",
 		InputSchema: move,
 		Annotations: &sdk.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
 	}, func(ctx context.Context, in rosterMoveArgs) (any, error) {
@@ -222,7 +222,7 @@ func (s *Server) registerWaiverClaimTools() {
 		Description: "File a waiver claim for a player who is on waivers, optionally dropping one of yours for them. " +
 			"The claim stays pending until the league processes its waivers, and may lose to another team's. " +
 			"This acts on a real league: call it only when the user has clearly asked for the claim and, in a FAAB league, " +
-			"for the bid, and pass confirm=true. It always applies to your own roster.",
+			"for the bid, and pass confirm=true. It always applies to your own roster, or else to the one you co-manage.",
 		InputSchema: claim,
 		Annotations: &sdk.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
 	}, func(ctx context.Context, in waiverClaimArgs) (any, error) {
@@ -232,8 +232,8 @@ func (s *Server) registerWaiverClaimTools() {
 	})
 	addTool(s, &sdk.Tool{
 		Name: "sleeper_cancel_waiver_claim",
-		Description: "Cancel a pending waiver claim of your own roster. This acts on a real league: call it only when " +
-			"the user has clearly asked for it, and pass confirm=true.",
+		Description: "Cancel a pending waiver claim of your own roster, or else of the one you co-manage. This acts on a real " +
+			"league: call it only when the user has clearly asked for it, and pass confirm=true.",
 		Annotations: &sdk.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
 	}, func(ctx context.Context, in cancelClaimArgs) (any, error) {
 		return s.query.CancelWaiverClaim(ctx, in.LeagueID, in.TransactionID, in.Confirm)
