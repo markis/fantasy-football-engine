@@ -113,7 +113,10 @@ test('rates that cannot be a yardstick are not recorded', (t) => {
   for (const [why, files] of [
     [/no \*-rates\.json/, []],
     [/names no engine build/, [['x-rates.json', ratesOf([rate(3, 3)], { engineVersion: 'dev', engineCommit: null })]]],
+    [/filtered subset/, [['x-rates.json', ratesOf([rate(3, 3)], { smoke: true })]]],
+    [/filtered subset/, [['x-rates.json', ratesOf([rate(3, 3)], { filtered: true })]]],
     [/incomplete/, [['x-rates.json', { ...ratesOf([rate(3, 3)]), complete: false }]]],
+    [/no cases/, [['x-rates.json', ratesOf([])]]],
     [/no graded run: case/, [['x-rates.json', ratesOf([rate(0, 3, 3)])]]],
   ]) {
     const { status, output, baseline } = record(t, files);
