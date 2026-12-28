@@ -26,7 +26,7 @@ var (
 	errInvalidLeague   = errors.New("invalid league")
 	errBlankAuthToken  = errors.New("server.mcpAuthToken or FF_MCP_AUTH_TOKEN is set but resolves to a blank token")
 	errGoogleAuth      = errors.New("invalid Google sign-in: server.publicUrl (https://host[:port]), server.googleAuth.clientId and " +
-		"server.googleAuth.allowedDomain are needed together")
+		"server.googleAuth.allowedDomain are needed together, each as plain text or as one ${VAR} that is not blank")
 )
 
 // defaultSecretsDir is where Docker (and most runtimes) mount secrets.
@@ -331,15 +331,30 @@ func (c *Config) resolveGoogleAuth() error {
 	if server.PublicURL == "" && server.GoogleAuth == (GoogleAuthConfig{}) {
 		return nil
 	}
-	origin, ok := canonicalHTTPSOrigin(resolveEnvRef(server.PublicURL))
-	id := resolveEnvRef(server.GoogleAuth.ClientID)
-	domain := strings.ToLower(resolveEnvRef(server.GoogleAuth.AllowedDomain))
+	origin, ok := canonicalHTTPSOrigin(resolveGoogleSetting(server.PublicURL))
+	id := resolveGoogleSetting(server.GoogleAuth.ClientID)
+	domain := strings.ToLower(resolveGoogleSetting(server.GoogleAuth.AllowedDomain))
 	if !ok || id == "" || domain == "" || strings.Contains(domain, "@") {
 		return errGoogleAuth
 	}
 	server.PublicURL = origin
 	server.GoogleAuth = GoogleAuthConfig{ClientID: id, AllowedDomain: domain}
 	return nil
+}
+
+// resolveGoogleSetting trims a setting and expands it when it is one $VAR or ${VAR}
+// reference. It returns "" for any other text with a "$" in it, which none of these
+// settings can have: every sign-in would fail with a reference that is left as it is, and
+// a blank variable inside a longer domain could let in the accounts of another one.
+func resolveGoogleSetting(s string) string {
+	s = strings.TrimSpace(s)
+	if envReference.MatchString(s) {
+		s = strings.TrimSpace(expandEnv(s))
+	}
+	if strings.Contains(s, "$") {
+		return ""
+	}
+	return s
 }
 
 func canonicalHTTPSOrigin(s string) (string, bool) {
@@ -357,7 +372,11 @@ func canonicalHTTPSOrigin(s string) (string, bool) {
 // reference to an unset variable) is an error.
 func (c *Config) resolveMCPAuthToken() error {
 	configured, fromEnv := c.Server.MCPAuthToken, os.Getenv("FF_MCP_AUTH_TOKEN")
-	token := resolveEnvRef(configured)
+	token := strings.TrimSpace(configured)
+	// Expanding a literal token that contains a "$" would cut it short.
+	if isEnvReference(token) {
+		token = strings.TrimSpace(expandEnv(token))
+	}
 	if token == "" {
 		token = strings.TrimSpace(fromEnv)
 	}
@@ -371,16 +390,6 @@ func (c *Config) resolveMCPAuthToken() error {
 	}
 	c.Server.MCPAuthToken = token
 	return nil
-}
-
-// resolveEnvRef trims s and, when it is a single $VAR or ${VAR} reference,
-// expands it from the environment. Literal values containing "$" stay intact.
-func resolveEnvRef(s string) string {
-	s = strings.TrimSpace(s)
-	if isEnvReference(s) {
-		return strings.TrimSpace(expandEnv(s))
-	}
-	return s
 }
 
 // expandBraced replaces each ${VAR} with the environment variable's value and
