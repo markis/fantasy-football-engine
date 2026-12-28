@@ -206,7 +206,8 @@ The audits need the most turns. On a full league, with one call per turn, they t
 
 These numbers were not measured with a model: they are from a scripted loop on the engine
 with a league of 12 teams and 31 players per team, counted with the `o200k_base`
-tokenizer. The list of tools alone is about 5,300 tokens, in every turn.
+tokenizer. The list of tools alone was about 5,300 tokens then, in every turn. It is about
+6,400 now.
 
 The system prompt also asks for the shortest loop that answers the question: a
 player, stats, rankings, scores or news question is one call; a league-wide question
@@ -414,6 +415,8 @@ Append an entry to `tests/single_tool.yaml`, `tests/multi_hop.yaml`, or `tests/e
           - sleeper_create_transaction
           - sleeper_submit_waiver_claim
           - sleeper_cancel_waiver_claim
+          - sleeper_propose_trade
+          - sleeper_cancel_trade
         allow_tool_errors: []
         expected_args:
           get_free_agents:

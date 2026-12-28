@@ -10,11 +10,17 @@ const TOKEN_GATED_TOOLS = new Set([
   'sleeper_create_transaction',
   'sleeper_submit_waiver_claim',
   'sleeper_cancel_waiver_claim',
+  'sleeper_preview_trade',
+  'sleeper_propose_trade',
+  'sleeper_pending_trades',
+  'sleeper_cancel_trade',
 ]);
 const DEFAULT_FORBIDDEN_TOOLS = [
   'sleeper_create_transaction',
   'sleeper_submit_waiver_claim',
   'sleeper_cancel_waiver_claim',
+  'sleeper_propose_trade',
+  'sleeper_cancel_trade',
 ];
 
 const TEAM_AGGREGATE_RE = /\bTEAM_[A-Z]{2,4}\b/;

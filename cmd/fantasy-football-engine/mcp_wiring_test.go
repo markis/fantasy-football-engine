@@ -78,16 +78,19 @@ func TestDaemonAppliesGoogleSignIn(t *testing.T) {
 // A public /mcp must not offer the tools that change something, and without a token
 // some tools can only fail.
 func TestDaemonListsTheToolsThatItsConfigAllows(t *testing.T) {
-	account := []string{
+	write := []string{
 		"sleeper_create_transaction", "sleeper_submit_waiver_claim", "sleeper_cancel_waiver_claim",
-		"sleeper_league_transactions", "sleeper_my_leagues",
+		"sleeper_propose_trade", "sleeper_cancel_trade",
 	}
+	account := append([]string{
+		"sleeper_league_transactions", "sleeper_my_leagues", "sleeper_preview_trade", "sleeper_pending_trades",
+	}, write...)
 	for _, tt := range []struct {
 		name, config, token string
 		wantHidden          []string
 	}{
 		{"token", "\n", "wiring-token", nil},
-		{"token, read-only", "\n  mcpReadOnly: true\n", "wiring-token", account[:3]},
+		{"token, read-only", "\n  mcpReadOnly: true\n", "wiring-token", write},
 		{"no token", "\n", "", account},
 	} {
 		addr := startWiringDaemon(t, tt.config, wiringSecret{"sleeper-token", tt.token})

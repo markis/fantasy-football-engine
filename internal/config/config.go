@@ -60,8 +60,8 @@ type ServerConfig struct {
 	MCPAddr           string   `default:":3100"          yaml:"mcpAddr"`
 	MCPAuthToken      string   `yaml:"mcpAuthToken"`
 	MCPAllowedOrigins []string `yaml:"mcpAllowedOrigins"`
-	// MCPReadOnly hides the tools that change something:
-	// sleeper_create_transaction and the waiver claim tools.
+	// MCPReadOnly hides the tools that change something: sleeper_create_transaction, and those
+	// that file or cancel a waiver claim or a trade offer.
 	MCPReadOnly bool `yaml:"mcpReadOnly"`
 	// PublicURL is the origin at which clients reach the server. Google sign-in needs it.
 	PublicURL  string           `yaml:"publicUrl"`
@@ -119,7 +119,7 @@ type SleeperConfig struct {
 
 	// Token is the account's session token for the GraphQL API, read from
 	// the secret file named by TokenSecret. Without one the account-scoped
-	// tools (my leagues, transactions, roster moves) are unavailable.
+	// tools (my leagues, transactions, roster moves, trade offers) are unavailable.
 	Token       string `yaml:"token"`
 	TokenSecret string `default:"sleeper-token" yaml:"tokenSecret"`
 }

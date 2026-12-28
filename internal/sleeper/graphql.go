@@ -52,6 +52,10 @@ var (
 	// token is configured.
 	ErrGraphQLTokenMissing = errors.New("sleeper graphql token not configured")
 
+	// ErrGraphQLNotSent is returned by ProposeTrade if its context ended before
+	// the offer went out.
+	ErrGraphQLNotSent = errors.New("sleeper graphql: the request was not sent")
+
 	// ErrGraphQLNoSeason is returned by SportInfo when the sport is between
 	// seasons and has no current state.
 	ErrGraphQLNoSeason = errors.New("sleeper graphql: no current season for sport")
@@ -70,6 +74,9 @@ const (
 	// JSON keys of a GraphQL response.
 	responseKeyData   = "data"
 	responseKeyErrors = "errors"
+
+	// aliasTransaction is the field of a mutation's reply.
+	aliasTransaction = "transaction"
 
 	// GraphQLError.Code the server sends for a rejected session.
 	graphqlCodeUnauthorized = "unauthorized"
@@ -290,7 +297,8 @@ type submitWaiverClaimVars struct {
 	VSettings []int    `json:"v_settings,omitempty"`
 }
 
-type cancelWaiverClaimVars struct {
+// endTransactionVars are for a mutation that takes back a transaction, see endTransaction.
+type endTransactionVars struct {
 	LeagueID      string `json:"league_id"`
 	Leg           int    `json:"leg"`
 	TransactionID string `json:"transaction_id"`
@@ -473,12 +481,17 @@ func (c *GraphQLClient) MyRosterID(ctx context.Context, leagueID string) (int, e
 	if err != nil {
 		return 0, err
 	}
-	idx := RosterOf(rosters, me.UserID)
+	return ownRosterID(rosters, me.UserID, leagueID)
+}
+
+// ownRosterID returns the roster of a user for MyRosterID.
+func ownRosterID(rosters []Roster, userID, leagueID string) (int, error) {
+	idx := RosterOf(rosters, userID)
 	if idx < 0 {
 		return 0, fmt.Errorf("%w: %s", errRosterNotOwned, leagueID)
 	}
 	owner := string(util.ValueOrEmpty(rosters[idx].OwnerID))
-	if owner != me.UserID && RosterOf(rosters[idx+1:], me.UserID) >= 0 {
+	if owner != userID && RosterOf(rosters[idx+1:], userID) >= 0 {
 		return 0, fmt.Errorf("%w %s: do this in the Sleeper app", errRosterAmbiguous, leagueID)
 	}
 	return int(rosters[idx].RosterID), nil
@@ -510,7 +523,7 @@ func (c *GraphQLClient) CreateLeagueTransaction(
 	vars.KAdds, vars.VAdds = keyedValues(adds)
 	vars.KDrops, vars.VDrops = keyedValues(drops)
 	var txn Transaction
-	err := c.runObject(ctx, docCreateTransaction, vars, "transaction", &txn)
+	err := c.runObject(ctx, docCreateTransaction, vars, aliasTransaction, &txn)
 	return txn, err
 }
 
@@ -547,7 +560,7 @@ func (c *GraphQLClient) SubmitWaiverClaim(
 	vars.KDrops, vars.VDrops = keyedValues(drops)
 	vars.KSettings, vars.VSettings = keyedValues(settings)
 	var txn Transaction
-	err := c.runObject(ctx, docSubmitWaiverClaim, vars, "transaction", &txn)
+	err := c.runObject(ctx, docSubmitWaiverClaim, vars, aliasTransaction, &txn)
 	return txn, err
 }
 
@@ -556,6 +569,17 @@ func (c *GraphQLClient) SubmitWaiverClaim(
 func (c *GraphQLClient) CancelWaiverClaim(
 	ctx context.Context,
 	leagueID string,
+	leg int,
+	transactionID string,
+) (Transaction, error) {
+	return c.endTransaction(ctx, docCancelWaiverClaim, leagueID, leg, transactionID)
+}
+
+// endTransaction runs doc, a mutation that takes back a transaction without an outcome. If the
+// response lists errors, the transaction comes with them as far as Sleeper sent it.
+func (c *GraphQLClient) endTransaction(
+	ctx context.Context,
+	doc, leagueID string,
 	leg int,
 	transactionID string,
 ) (Transaction, error) {
@@ -571,9 +595,11 @@ func (c *GraphQLClient) CancelWaiverClaim(
 	if err := c.requireToken(); err != nil {
 		return Transaction{}, err
 	}
-	vars := cancelWaiverClaimVars{LeagueID: leagueID, Leg: leg, TransactionID: transactionID}
+	fields, err := c.runFields(ctx, doc, endTransactionVars{LeagueID: leagueID, Leg: leg, TransactionID: transactionID})
 	var txn Transaction
-	err := c.runObject(ctx, docCancelWaiverClaim, vars, "transaction", &txn)
+	if decodeErr := decodeField(fields, aliasTransaction, &txn); err == nil {
+		err = decodeErr
+	}
 	return txn, err
 }
 
@@ -613,12 +639,21 @@ func (c *GraphQLClient) runList(
 	return graphqlErrors(gerrs)
 }
 
-// runObject executes doc and decodes object field alias into target. A null
-// field leaves target untouched.
+// runObject executes doc and decodes object field alias into target, see decodeField.
 func (c *GraphQLClient) runObject(ctx context.Context, doc string, vars any, alias string, target any) error {
-	resp, err := c.post(ctx, doc, vars)
+	fields, err := c.runFields(ctx, doc, vars)
 	if err != nil {
 		return err
+	}
+	return decodeField(fields, alias, target)
+}
+
+// runFields executes doc and returns the fields of its response by alias. If the response
+// lists errors, it returns them with the fields that Sleeper sent all the same.
+func (c *GraphQLClient) runFields(ctx context.Context, doc string, vars any) (map[string]json.RawMessage, error) {
+	resp, err := c.post(ctx, doc, vars)
+	if err != nil {
+		return nil, err
 	}
 	defer resp.Body.Close()
 	var envelope struct {
@@ -626,12 +661,15 @@ func (c *GraphQLClient) runObject(ctx context.Context, doc string, vars any, ali
 		Errors []GraphQLError             `json:"errors"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxGraphQLResponseBytes)).Decode(&envelope); err != nil {
-		return fmt.Errorf("%w: %w", errGraphQLDecode, err)
+		return nil, fmt.Errorf("%w: %w", errGraphQLDecode, err)
 	}
-	if len(envelope.Errors) > 0 {
-		return graphqlErrors(envelope.Errors)
-	}
-	raw, ok := envelope.Data[alias]
+	return envelope.Data, graphqlErrors(envelope.Errors)
+}
+
+// decodeField decodes a field of a response into target. A field that is missing or null
+// leaves target untouched.
+func decodeField(fields map[string]json.RawMessage, alias string, target any) error {
+	raw, ok := fields[alias]
 	if !ok || isJSONNull(raw) {
 		return nil
 	}

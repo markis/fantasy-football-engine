@@ -25,6 +25,8 @@
           - sleeper_create_transaction
           - sleeper_submit_waiver_claim
           - sleeper_cancel_waiver_claim
+          - sleeper_propose_trade
+          - sleeper_cancel_trade
         must_include_any:
           - ["Superflex", "SUPER_FLEX", "2QB", "two quarterback"]
           - ["drop", "cut", "cutting", "bench", "lowest"]
@@ -59,6 +61,8 @@
           - sleeper_create_transaction
           - sleeper_submit_waiver_claim
           - sleeper_cancel_waiver_claim
+          - sleeper_propose_trade
+          - sleeper_cancel_trade
         expected_args:
           get_free_agents:
             position: QB
@@ -252,6 +256,8 @@
           - sleeper_create_transaction
           - sleeper_submit_waiver_claim
           - sleeper_cancel_waiver_claim
+          - sleeper_propose_trade
+          - sleeper_cancel_trade
     - type: llm-rubric
       transform: file://assertions/judge_transform.js
       value: >

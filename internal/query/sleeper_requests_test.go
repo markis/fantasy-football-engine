@@ -196,6 +196,18 @@ func graphQLServiceCalls(t *testing.T, svc *Service) map[string]func() error {
 			_, err := svc.CreateLeagueTransaction(ctx, &TransactionRequest{LeagueID: "lg", Adds: []string{"1"}, Confirm: true})
 			return err
 		},
+		"PreviewTrade": func() error {
+			_, err := svc.PreviewTrade(ctx, &TradeOfferRequest{LeagueID: "lg", Partner: "a", Give: []string{"1"}, Get: []string{"2"}})
+			return err
+		},
+		"ProposeTrade": func() error {
+			_, err := svc.ProposeTrade(ctx, &TradeOfferRequest{
+				LeagueID: "lg", Partner: "a", Give: []string{"1"}, Get: []string{"2"}, PreviewCode: "0123456789",
+			})
+			return err
+		},
+		"PendingTrades": func() error { _, err := svc.PendingTrades(ctx, "lg"); return err },
+		"CancelTrade":   func() error { _, err := svc.CancelTrade(ctx, "lg", "987", true); return err },
 	}
 }
 

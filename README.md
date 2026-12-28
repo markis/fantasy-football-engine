@@ -52,8 +52,9 @@ About step 2:
 ## MCP tools
 
 With `server.mcpReadOnly: true`, the tools that change something are neither listed
-nor callable: `sleeper_create_transaction`, `sleeper_submit_waiver_claim` and
-`sleeper_cancel_waiver_claim`. Use it when `/mcp` is reachable by others.
+nor callable: `sleeper_create_transaction`, `sleeper_submit_waiver_claim`,
+`sleeper_cancel_waiver_claim`, `sleeper_propose_trade` and `sleeper_cancel_trade`. Use it
+when `/mcp` is reachable by others.
 
 The tools that list rows from the database return at most 500 of them. Results are
 compact JSON, because a model gets each one again on every later turn. By default, what
@@ -79,7 +80,8 @@ will do if it fits one active player. If a name fits several, the result lists u
 of them as `candidates`, the most valuable first, instead of picking one. Only
 `evaluate_trade` settles on a namesake: the one with a trade value.
 `sleeper_create_transaction` and `sleeper_submit_waiver_claim` take IDs only, because
-they change a roster.
+they change a roster. A [trade offer](#trade-offers) takes names, because its preview shows
+whom they stand for.
 
 - `search_players` — full profiles by a part of the name, with an optional position filter
 - `get_player` — full player profile; `injury_status` is null when no injury is listed
@@ -166,7 +168,7 @@ the digest, `summary_source: feed` in `json`).
 ### Sleeper GraphQL
 
 These use the GraphQL API behind the Sleeper apps (`sleeper.graphqlUrl`). The tools
-for your leagues, their transactions and roster moves need a
+for your leagues, their transactions, roster moves and trade offers need a
 [Sleeper token](#configuration), and are only listed when there is one. Each row of
 stats names its `season` and `season_type`.
 
@@ -179,6 +181,26 @@ stats names its `season` and `season_type`.
 - `sleeper_create_transaction` — add and drop players on your roster; this changes the league at once
 - `sleeper_submit_waiver_claim` — claim a player on waivers for your roster, with an optional drop. A league with FAAB needs a `waiver_bid`, any other refuses it. The claim is pending until the league processes its waivers
 - `sleeper_cancel_waiver_claim` — withdraw a pending claim of your roster
+- `sleeper_preview_trade` — what a trade offer would be about, with trade values and what stands in its way; sends nothing
+- `sleeper_propose_trade` — send the offer of a preview to the other manager
+- `sleeper_pending_trades` — your open offers, those you received, and accepted trades in review
+- `sleeper_cancel_trade` — withdraw an open offer that you made
+
+#### Trade offers
+
+An accepted offer cannot be undone, so an offer takes two steps. `sleeper_preview_trade` reads
+the league from Sleeper and shows every player and pick by name, each pick with its original
+owner. `sleeper_propose_trade` takes the same offer again with the `preview_code` of the
+preview, and refuses any other.
+
+- `give` and `get` are players by name or Sleeper ID, and picks such as `2027 2nd`. Names count only among the players of the team that gives them. If a team has several picks of a round, name the original owner: `2027 2nd (alice)`
+- An offer needs `allow_overpay` if you give over 2,000 more in trade value than you get, or anything without a trade value. A pick has one if the draft is for rookies, so not in a startup draft or a keeper league, and no source has one after the fourth round. In a redraft league every offer needs `allow_overpay`, because the values are for dynasty leagues
+- The preview has a warning if an item is in another open trade, and during a draft if one of its picks may be used already
+- An offer that is open already is refused, and so is one to a team without an owner
+- An offer is sent once. If Sleeper's answer does not have the same terms, the offer is withdrawn. If there is no answer, look at `sleeper_pending_trades` and in the Sleeper app before you send it again
+- Between the season and the renewal of a dynasty or keeper league, the preview has a warning: Sleeper [says](https://support.sleeper.com/en/articles/3978678) that moves of that time are lost, so trade in the renewed league
+- Accepting and declining stay in the Sleeper app, and so do offers with FAAB, with an expiry or among three teams
+- The server cannot tell a chat from a scheduled run. Block `sleeper_propose_trade` and `sleeper_cancel_trade` in the client that runs on a schedule
 
 ## Configuration
 
@@ -228,15 +250,15 @@ valid numeric `userId` is configured.
 `assess_teams` job assesses, and the FantasyCalc market that prices their players.
 When omitted, the job assesses nothing and the tools use Dynasty Daddy values.
 
-`evaluate_roster`, `evaluate_league`, `evaluate_trade`, `get_free_agents` and
-`get_league_rosters` price a league from one source: its FantasyCalc market in
-`sleeper.leagues`, or else Dynasty Daddy. Each result names it in `source`, `format`
-(`1QB` or `superflex`) and `as_of`, the day of the values.
+`evaluate_roster`, `evaluate_league`, `evaluate_trade`, `get_free_agents`,
+`get_league_rosters` and the [trade offers](#trade-offers) price a league from one source:
+its FantasyCalc market in `sleeper.leagues`, or else Dynasty Daddy. Each result names it in
+`source`, `format` (`1QB` or `superflex`) and `as_of`, the day of the values.
 
 A market has one format. Without a market, the tools use superflex values in leagues
 that can start two quarterbacks. They take that from `numQbs` in `sleeper.leagues`,
 or else from the lineup that Sleeper has for the league, and a `superflex` argument
-overrides it.
+overrides it. The trade offers have no such argument.
 
 The sources also price the draft picks of the next three rookie drafts. Without a
 tier (`early`, `mid` or `late`), `evaluate_trade` prices a pick as a mid one and marks
@@ -258,7 +280,7 @@ UPDATE leaguemate_transaction SET is_owner_league = EXISTS (
 ```
 
 The Sleeper GraphQL token is optional. Stats and scores work without it;
-the league, transaction and roster tools need a session token for your
+the league, transaction, roster and trade offer tools need a session token for your
 account, and are not listed without one. Copy the `authorization` header value from a logged-in Sleeper
 browser session into the secret file named by `sleeper.tokenSecret`
 (`secrets/sleeper-token` by default), and uncomment `sleeper-token` in

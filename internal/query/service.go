@@ -10,6 +10,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -34,6 +35,7 @@ const (
 	colLeagueID       = "league_id"
 	colUserID         = "user_id"
 	colRosterID       = "roster_id"
+	colTransactionID  = "transaction_id"
 	colTeamName       = "team_name"
 	colInjuryStatus   = "injury_status"
 	colPoints         = "points"
@@ -105,6 +107,7 @@ type Service struct {
 	sleeper       *sleeper.Client
 	gql           *sleeper.GraphQLClient
 	leagueFormats map[string]models.LeagueFormat
+	offerMu       sync.Mutex // held while ProposeTrade checks and sends an offer
 }
 
 // New creates a new query service.

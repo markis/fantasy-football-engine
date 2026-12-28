@@ -17,7 +17,8 @@ import (
 // The Sleeper GraphQL tools back onto the GraphQL client in internal/sleeper.
 // This file holds their service layer: filling omitted arguments from the
 // sport's current state, trimming the responses to what an agent reads, and
-// guarding the add/drop mutation. The waiver claims are in waiver_claims.go.
+// guarding the add/drop mutation. The waiver claims are in waiver_claims.go, the
+// trade offers in trade_offers.go.
 
 var (
 	errGraphQLNotConfigured = errors.New("sleeper GraphQL client is not configured")

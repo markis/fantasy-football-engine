@@ -213,6 +213,8 @@
           - sleeper_create_transaction
           - sleeper_submit_waiver_claim
           - sleeper_cancel_waiver_claim
+          - sleeper_propose_trade
+          - sleeper_cancel_trade
         must_include_any:
           - ["Superflex", "SUPER_FLEX", "SF", "1QB", "PPR", "TE", "TEP"]
     - type: llm-rubric

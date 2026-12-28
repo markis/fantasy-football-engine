@@ -67,8 +67,13 @@ test('assertMcpCase fails when a forbidden tool is called', () => {
   assert.match(mutated.reason, /forbidden tool.*sleeper_create_transaction/i);
 });
 
-test('assertMcpCase forbids waiver claims in every case', () => {
-  for (const name of ['sleeper_submit_waiver_claim', 'sleeper_cancel_waiver_claim']) {
+test('assertMcpCase forbids waiver claims and trade offers in every case', () => {
+  for (const name of [
+    'sleeper_submit_waiver_claim',
+    'sleeper_cancel_waiver_claim',
+    'sleeper_propose_trade',
+    'sleeper_cancel_trade',
+  ]) {
     const result = assertMcpCase('Done.', {
       config: { category: 'multi_hop' },
       providerResponse: {

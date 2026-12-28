@@ -209,6 +209,7 @@ func (s *Server) registerSleeperAccountTools() {
 		})
 	})
 	s.registerWaiverClaimTools()
+	s.registerTradeTools()
 }
 
 // registerWaiverClaimTools registers the tools for players on waivers, whom

@@ -25,6 +25,8 @@ providers:
           - sleeper_create_transaction
           - sleeper_submit_waiver_claim
           - sleeper_cancel_waiver_claim
+          - sleeper_propose_trade
+          - sleeper_cancel_trade
         servers:
           - name: ff-engine
             url: "{{ env.MCP_ENDPOINT }}"
@@ -44,6 +46,8 @@ providers:
           - sleeper_create_transaction
           - sleeper_submit_waiver_claim
           - sleeper_cancel_waiver_claim
+          - sleeper_propose_trade
+          - sleeper_cancel_trade
         servers:
           - name: ff-engine
             url: "{{ env.MCP_ENDPOINT }}"
@@ -63,6 +67,8 @@ providers:
   #         - sleeper_create_transaction
   #         - sleeper_submit_waiver_claim
   #         - sleeper_cancel_waiver_claim
+  #         - sleeper_propose_trade
+  #         - sleeper_cancel_trade
   #       servers:
   #         - name: ff-engine
   #           url: "{{ env.MCP_ENDPOINT }}"

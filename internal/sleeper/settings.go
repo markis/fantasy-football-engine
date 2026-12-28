@@ -54,6 +54,7 @@ type Settings struct {
 	TaxiYears                FlexInt `json:"taxi_years"`
 	TaxiAllowVets            FlexInt `json:"taxi_allow_vets"`
 	TaxiDeadline             FlexInt `json:"taxi_deadline"`
+	DisableTrades            FlexInt `json:"disable_trades"`
 	TradeDeadline            FlexInt `json:"trade_deadline"`
 	TradeReviewDays          FlexInt `json:"trade_review_days"`
 	BenchLock                FlexInt `json:"bench_lock"`
@@ -62,6 +63,7 @@ type Settings struct {
 	LeagueAverageMatch       FlexInt `json:"league_average_match"`
 	OffseasonAdds            FlexInt `json:"offseason_adds"`
 	Leg                      FlexInt `json:"leg"`
+	LastScoredLeg            FlexInt `json:"last_scored_leg"`
 
 	// raw holds the full decoded object keyed by JSON name, verbatim, so
 	// MarshalJSON can re-emit exactly what Sleeper sent — including keys not

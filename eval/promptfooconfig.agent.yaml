@@ -25,6 +25,8 @@ providers:
         - sleeper_create_transaction
         - sleeper_submit_waiver_claim
         - sleeper_cancel_waiver_claim
+        - sleeper_propose_trade
+        - sleeper_cancel_trade
 
   - id: file://providers/mcp_agent_provider.mjs
     label: "gemini:{{ env.GEMINI_MODEL | default('gemini-3.8-flash') }}"
@@ -36,6 +38,8 @@ providers:
         - sleeper_create_transaction
         - sleeper_submit_waiver_claim
         - sleeper_cancel_waiver_claim
+        - sleeper_propose_trade
+        - sleeper_cancel_trade
 
 defaultTest:
   vars:

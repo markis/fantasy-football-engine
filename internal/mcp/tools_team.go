@@ -87,7 +87,7 @@ func (s *Server) registerTeamTools() {
 	})
 
 	trade := argSchema[tradeArgs](nil)
-	trade.Properties["get"].Description = trade.Properties["give"].Description
+	trade.Properties[paramGet].Description = trade.Properties[paramGive].Description
 	addTool(s, &sdk.Tool{
 		Name: "evaluate_trade",
 		Description: "Evaluate a dynasty trade proposal. Returns structured data: both sides' players and draft " +
