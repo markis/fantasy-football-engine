@@ -26,7 +26,7 @@ var (
 	errInvalidLeague   = errors.New("invalid league")
 	errBlankAuthToken  = errors.New("server.mcpAuthToken or FF_MCP_AUTH_TOKEN is set but resolves to a blank token")
 	errGoogleAuth      = errors.New("invalid Google sign-in: server.publicUrl (https://host[:port]), server.googleAuth.clientId and " +
-		"server.googleAuth.allowedDomain are needed together")
+		"server.googleAuth.allowedDomain are needed together, each as plain text or as one ${VAR} that is not blank")
 )
 
 // defaultSecretsDir is where Docker (and most runtimes) mount secrets.
@@ -331,10 +331,10 @@ func (c *Config) resolveGoogleAuth() error {
 	if server.PublicURL == "" && server.GoogleAuth == (GoogleAuthConfig{}) {
 		return nil
 	}
-	origin := strings.TrimSuffix(strings.TrimSpace(server.PublicURL), "/")
-	id := strings.TrimSpace(server.GoogleAuth.ClientID)
-	domain := strings.ToLower(strings.TrimSpace(server.GoogleAuth.AllowedDomain))
-	if !isHTTPSOrigin(origin) || id == "" || domain == "" || strings.Contains(domain, "@") {
+	origin, ok := canonicalHTTPSOrigin(resolveGoogleSetting(server.PublicURL))
+	id := resolveGoogleSetting(server.GoogleAuth.ClientID)
+	domain := strings.ToLower(resolveGoogleSetting(server.GoogleAuth.AllowedDomain))
+	if !ok || id == "" || domain == "" || strings.Contains(domain, "@") {
 		return errGoogleAuth
 	}
 	server.PublicURL = origin
@@ -342,9 +342,28 @@ func (c *Config) resolveGoogleAuth() error {
 	return nil
 }
 
-func isHTTPSOrigin(s string) bool {
+// resolveGoogleSetting trims a setting and expands it when it is one $VAR or ${VAR}
+// reference. It returns "" for any other text with a "$" in it, which none of these
+// settings can have: every sign-in would fail with a reference that is left as it is, and
+// a blank variable inside a longer domain could let in the accounts of another one.
+func resolveGoogleSetting(s string) string {
+	s = strings.TrimSpace(s)
+	if envReference.MatchString(s) {
+		s = strings.TrimSpace(expandEnv(s))
+	}
+	if strings.Contains(s, "$") {
+		return ""
+	}
+	return s
+}
+
+func canonicalHTTPSOrigin(s string) (string, bool) {
+	s = strings.TrimSuffix(s, "/")
 	u, err := url.Parse(s)
-	return err == nil && u.Hostname() != "" && s == "https://"+u.Host
+	if err != nil || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") || !strings.EqualFold(s, "https://"+u.Host) {
+		return "", false
+	}
+	return "https://" + strings.TrimSuffix(strings.ToLower(u.Host), ":443"), true
 }
 
 // resolveMCPAuthToken resolves the optional Bearer token for /mcp: the config
