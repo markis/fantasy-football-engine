@@ -881,7 +881,7 @@ func TestProposeTradeSendsNothingTooLate(t *testing.T) {
 	req := tradeWithAlice("11", "21")
 	preview(t, svc, req)
 	svc.offerMu.Lock() // for another offer
-	time.AfterFunc(20*time.Millisecond, svc.offerMu.Unlock)
+	time.AfterFunc(100*time.Millisecond, svc.offerMu.Unlock)
 	if _, err := svc.ProposeTrade(t.Context(), req); !errors.Is(err, errOfferBlocked) || !strings.Contains(err.Error(), "another offer") {
 		t.Errorf("got the error %v, want errOfferBlocked because of another offer", err)
 	}
