@@ -67,6 +67,8 @@ func (v pickValues) store(ctx context.Context, pool *db.Pool, source string, mar
 	return nil
 }
 
+// positive returns a trade value of a feed, nil for 0. The feeds have that for a player
+// or pick that they know no value for, which does not make it worthless.
 func positive(n *int) *int {
 	if n == nil || *n <= 0 {
 		return nil

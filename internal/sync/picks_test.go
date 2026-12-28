@@ -48,6 +48,40 @@ func syncPickFeeds(t *testing.T, pool *db.Pool, dynastyDaddy, fantasyCalc string
 	return rankings, formats
 }
 
+// The feeds have players that they know no value for at 0. That does not make them
+// worthless: a trade that gives one away for a little more than nothing is no good deal.
+func TestIntegration_PlayersAtZeroHaveNoValue(t *testing.T) {
+	pool := dbtest.Migrated(t)
+	storePlayers(t, pool, "1", "2", "3")
+	// Yesterday, player 2 still had a value.
+	dbtest.Exec(t, pool, `
+		INSERT INTO player_ranking (player_id, trade_value, sf_trade_value)
+		SELECT id, 500, 500 FROM player WHERE sleeper_player_id = '2'`)
+	syncPickFeeds(t, pool, `[
+		{"sleeper_id":"1","trade_value":7000,"sf_trade_value":9000},
+		{"sleeper_id":"2","trade_value":0,"sf_trade_value":0},
+		{"sleeper_id":"3","trade_value":"0","sf_trade_value":1439}]`, `[
+		{"player":{"sleeperId":"1"},"value":9500},
+		{"player":{"sleeperId":"2"},"value":0}]`)
+
+	got := dbtest.Rows[string](t, pool, `
+		SELECT concat_ws(' ', sleeper_player_id, source, COALESCE(trade_value::text, '-'), COALESCE(sf_trade_value::text, '-'))
+		FROM player_ranking JOIN player ON player.id = player_id WHERE market IN (1, 14) ORDER BY 1`)
+	want := []string{
+		"1 Dynasty Daddy 7000 9000", "1 FantasyCalc 9500 -", "2 Dynasty Daddy - -", "2 FantasyCalc - -", "3 Dynasty Daddy - 1439",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("stored the values %q, want %q", got, want)
+	}
+	trade, err := query.New(pool, nil, nil).EvaluateTrade(t.Context(), []string{"2"}, []string{"3"}, "", new(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if delta, ok := trade["value_delta"]; ok {
+		t.Errorf("the trade has the difference %v and the verdict %q, want none without a value", delta, trade["recommendation"])
+	}
+}
+
 func TestIntegration_TradePricesThePicksOfTheFeeds(t *testing.T) {
 	pool := dbtest.Migrated(t)
 	storePlayers(t, pool, "1")

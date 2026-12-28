@@ -323,7 +323,7 @@ func TestServiceEvaluateRosterResults(t *testing.T) {
 		},
 		"roster": []map[string]any{
 			{"player_id": "4046", "full_name": "Patrick Mahomes", "position": "QB", "team": "KC", "age": 31, "trade_value": 7000},
-			{"player_id": "1", "full_name": "Unranked Player", "position": "WR", "team": "SF", "trade_value": 0},
+			{"player_id": "1", "full_name": "Unranked Player", "position": "WR", "team": "SF"},
 			{"player_id": "404", "found": false},
 		},
 	})

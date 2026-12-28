@@ -104,7 +104,7 @@ func newTradeService(t *testing.T, fields map[string]string) (*Service, *trading
 	t.Helper()
 	player := func(n int, id, name, position, team, value string) []string {
 		return []string{
-			id, name, position, team, "Active", "t", "26", "4", position, "NULL", "NULL", "NULL", strconv.Itoa(n), value,
+			id, name, position, team, "Active", "t", "26", "4", position, "NULL", "NULL", "NULL", strconv.Itoa(n), "t", value,
 		}
 	}
 	pick := func(season, round, value string) stagedReply {

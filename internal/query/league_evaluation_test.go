@@ -95,6 +95,25 @@ func assertPricedSummary(t *testing.T, team map[string]any, total, count int) {
 	}
 }
 
+// In a short list, nothing else would tell a player without a value from a worthless one.
+func TestEvaluateLeagueTopPlayersWithoutAValue(t *testing.T) {
+	db := newStagedDB(t, `[{"roster_id":1,"owner_id":"u1","players":["1","2"]}]`, stagedReply{"LEFT JOIN player_ranking r", fakeResult{
+		types: []uint32{pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.Int4OID, pgtype.Int4OID},
+		rows:  [][]string{{"1", "New Rookie", "WR", "SF", "22", "NULL"}, {"2", "Josh Allen", "QB", "BUF", "30", "9000"}},
+	}})
+	teams, err := db.svc.EvaluateLeague(t.Context(), "lg", LeagueEvaluationOptions{Superflex: new(true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSameJSON(t, "top_players", teams[0]["top_players"], []map[string]any{
+		{"player_id": "2", "full_name": "Josh Allen", "position": "QB", "trade_value": 9000},
+		{"player_id": "1", "full_name": "New Rookie", "position": "WR"},
+	})
+	if teams[0]["total_value"] != 9000 {
+		t.Errorf("total_value = %v, want 9000", teams[0]["total_value"])
+	}
+}
+
 func TestEvaluateLeagueFollowsTheRequestedUsers(t *testing.T) {
 	service, _ := newLeagueEvaluationService(t)
 

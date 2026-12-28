@@ -55,6 +55,9 @@ const (
 	// descUnclearName goes with a tool that has an argument for a player.
 	descUnclearName = "A name that fits several active players returns them as candidates, the most valuable first."
 
+	// descNoValue goes with every tool that shows trade values.
+	descNoValue = "A missing trade_value is unknown, not 0. "
+
 	// descValueSource goes with every tool that prices the players of a league.
-	descValueSource = "source, format (1QB or superflex) and as_of name the trade values used. "
+	descValueSource = "source, format (1QB or superflex) and as_of name the trade values used. " + descNoValue
 )

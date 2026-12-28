@@ -160,12 +160,12 @@ func TestGetLeagueRostersWithPlayersResolvesEachRoster(t *testing.T) {
 	}
 }
 
-// A player without a ranking must not look like one that is worth nothing.
+// A player without a value must not look like one that is worth nothing.
 func TestGetLeagueRosterWithPlayersLeavesOutMissingValues(t *testing.T) {
 	const rosters = `[{"roster_id":1,"owner_id":"u1","players":["1","2"]}]`
 	db := newStagedDB(t, rosters, stagedReply{"LEFT JOIN player_ranking r", fakeResult{
 		types: []uint32{pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.Int4OID, pgtype.Int4OID},
-		rows:  [][]string{{"1", "New Rookie", "WR", "SF", "22", "NULL"}, {"2", "Deep Bench", "WR", "SF", "28", "0"}},
+		rows:  [][]string{{"1", "New Rookie", "WR", "SF", "22", "NULL"}, {"2", "Deep Bench", "WR", "SF", "28", "5"}},
 	}})
 
 	got, err := db.svc.GetLeagueRosterWithPlayers(t.Context(), "lg", 1, new(true))
@@ -174,7 +174,7 @@ func TestGetLeagueRosterWithPlayersLeavesOutMissingValues(t *testing.T) {
 	}
 	assertSameJSON(t, "player_details", got[0]["player_details"], []map[string]any{
 		{"player_id": "1", "full_name": "New Rookie", "position": "WR", "team": "SF", "age": 22},
-		{"player_id": "2", "full_name": "Deep Bench", "position": "WR", "team": "SF", "age": 28, "trade_value": 0},
+		{"player_id": "2", "full_name": "Deep Bench", "position": "WR", "team": "SF", "age": 28, "trade_value": 5},
 	})
 	db.assertLastStatement(t, []string{"r.sf_trade_value"}, nil)
 }

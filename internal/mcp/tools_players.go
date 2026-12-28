@@ -133,7 +133,7 @@ func (s *Server) registerPlayerTools() {
 			"source is derived. With no args, defaults to Dynasty Daddy market 14. " +
 			"superflex applies to Dynasty Daddy and KeepTradeCut only: for FantasyCalc choose market 2 or 3 " +
 			"instead, and FantasyPros ECR always returns its standard ranks. " +
-			"Rows sort by trade_value desc, or for FantasyPros by its rank (asc). " +
+			"Rows sort by trade_value desc, or for FantasyPros by its rank (asc). " + descNoValue +
 			"Returns a bare list by default, as before; pass envelope=true for {items,total,offset,next_offset}. " +
 			"limit is capped at 500.",
 		InputSchema: argSchema[rankingsArgs](map[string]any{

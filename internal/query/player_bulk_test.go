@@ -12,21 +12,22 @@ import (
 )
 
 // playerRowTypes are the types of playerColumns, and playerMatchTypes those of
-// playerSearchSQL, which adds the reference that a row belongs to and a trade value.
+// playerSearchSQL, which adds the reference that a row belongs to, whether the value
+// source lists the player, and the trade value.
 var (
 	playerRowTypes = []uint32{
 		pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
 		pgtype.BoolOID, pgtype.Int4OID, pgtype.Int4OID,
 		pgtype.TextOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID,
 	}
-	playerMatchTypes = append(slices.Clone(playerRowTypes), pgtype.Int4OID, pgtype.Int4OID)
+	playerMatchTypes = append(slices.Clone(playerRowTypes), pgtype.Int4OID, pgtype.BoolOID, pgtype.Int4OID)
 )
 
 // svcPlayerMatch is the player that the nth reference of a request stands for.
 func svcPlayerMatch(n int, id, name, pos, team string, age, yearsExp int) []string {
 	return []string{
 		id, name, pos, team, "Active", "t", strconv.Itoa(age), strconv.Itoa(yearsExp),
-		pos, "", svcWireNull, svcWireNull, strconv.Itoa(n), svcWireNull,
+		pos, "", svcWireNull, svcWireNull, strconv.Itoa(n), "t", svcWireNull,
 	}
 }
 

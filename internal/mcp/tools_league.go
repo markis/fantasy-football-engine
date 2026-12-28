@@ -33,7 +33,7 @@ type leagueRostersArgs struct {
 	leagueArg
 
 	RosterID       int  `json:"roster_id,omitempty"       jsonschema:"Only this roster"`
-	IncludePlayers bool `json:"include_players,omitempty" jsonschema:"Resolve every roster player to name, position and trade value in player_details. A player without a ranking has no trade_value"`
+	IncludePlayers bool `json:"include_players,omitempty" jsonschema:"Resolve every roster player to name, position and trade value in player_details. A missing trade_value is unknown, not 0"`
 	Limit          int  `json:"limit,omitempty"           jsonschema:"Teams per page with include_players, about 4 KB each"`
 	Offset         int  `json:"offset,omitempty"`
 	superflexArg

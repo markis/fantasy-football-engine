@@ -489,7 +489,7 @@ func buildSearchPlayersQuery(query string, position *string, limit int) (string,
 	// The table also holds retired players: without an order they push out active
 	// ones when a common name has more matches than the limit.
 	params = append(params, limit)
-	sql += fmt.Sprintf(" ORDER BY p.active DESC, r.trade_value DESC NULLS LAST, p.sleeper_player_id LIMIT $%d", len(params))
+	sql += fmt.Sprintf(" ORDER BY p.active DESC, %s LIMIT $%d", byValueSQL(rankColTradeValue), len(params))
 	return sql, params
 }
 
@@ -1088,8 +1088,8 @@ func pricedRoster(leagueID string, roster *sleeper.Roster, found map[string]rost
 			rosterItems = append(rosterItems, map[string]any{colPlayerID: sid, statusFound: false})
 			continue
 		}
-		val, item := rosterPlayerItem(sid, r)
-		value.add(r, val)
+		item := rosterPlayerItem(sid, r)
+		value.add(r, intField(item, colTradeValue))
 		rosterItems = append(rosterItems, item)
 	}
 	return map[string]any{
@@ -1244,13 +1244,15 @@ func topRosterPlayers(players []map[string]any, n int) []map[string]any {
 		if p[statusFound] == false {
 			continue
 		}
-		value := intField(p, colTradeValue)
-		ranked = append(ranked, map[string]any{
-			colPlayerID:   p[colPlayerID],
-			colFullName:   p[colFullName],
-			colPosition:   p[colPosition],
-			colTradeValue: value,
-		})
+		item := map[string]any{
+			colPlayerID: p[colPlayerID],
+			colFullName: p[colFullName],
+			colPosition: p[colPosition],
+		}
+		if value, ok := p[colTradeValue]; ok {
+			item[colTradeValue] = value
+		}
+		ranked = append(ranked, item)
 	}
 	slices.SortStableFunc(ranked, func(a, b map[string]any) int {
 		return cmp.Compare(intField(b, colTradeValue), intField(a, colTradeValue))
@@ -1258,24 +1260,22 @@ func topRosterPlayers(players []map[string]any, n int) []map[string]any {
 	return ranked[:min(n, len(ranked))]
 }
 
-// rosterPlayerItem returns the trade value and the tool-facing fields of one
-// roster player.
-func rosterPlayerItem(sid string, r rosterRow) (int, map[string]any) {
-	val := 0
-	if r.tradeValue != nil {
-		val = *r.tradeValue
-	}
+// rosterPlayerItem returns the tool-facing fields of one roster player. One without a
+// value has no trade_value, so that nobody takes them for worthless.
+func rosterPlayerItem(sid string, r rosterRow) map[string]any {
 	item := map[string]any{
-		colPlayerID:   sid,
-		colFullName:   util.StrOrEmpty(r.fullName),
-		colPosition:   util.StrOrEmpty(r.pos),
-		colTeam:       util.StrOrEmpty(r.team),
-		colTradeValue: val,
+		colPlayerID: sid,
+		colFullName: util.StrOrEmpty(r.fullName),
+		colPosition: util.StrOrEmpty(r.pos),
+		colTeam:     util.StrOrEmpty(r.team),
+	}
+	if r.tradeValue != nil {
+		item[colTradeValue] = *r.tradeValue
 	}
 	if r.age != nil {
 		item["age"] = *r.age
 	}
-	return val, item
+	return item
 }
 
 // rosterPlayerSlots is the capacity hint for the player IDs of a league: a
@@ -1345,9 +1345,8 @@ func (s *Service) GetLeagueRosterWithPlayers(
 // resolveRosters returns rosters with their players resolved to names, positions and
 // trade values. The player IDs stay in players and starters, so a caller can still
 // tell starters from bench, and player_details holds one entry per player in the
-// same order, with found=false for an ID the player table does not know. A player
-// without a ranking has no trade_value, so that nobody takes it for a worthless one.
-// The values are the ones that leagueValues selects.
+// same order, with found=false for an ID the player table does not know. The values
+// are the ones that leagueValues selects.
 func (s *Service) resolveRosters(
 	ctx context.Context, leagueID string, rosters []sleeper.Roster, superflex *bool,
 ) ([]map[string]any, error) {
@@ -1384,11 +1383,7 @@ func (s *Service) resolveRosters(
 				details = append(details, map[string]any{colPlayerID: sid, statusFound: false})
 				continue
 			}
-			_, item := rosterPlayerItem(sid, row)
-			if row.tradeValue == nil {
-				delete(item, colTradeValue)
-			}
-			details = append(details, item)
+			details = append(details, rosterPlayerItem(sid, row))
 		}
 		items[i]["player_details"] = details
 		values.describe(items[i])

@@ -27,6 +27,7 @@ type rankingColType int
 const (
 	colTypeInt rankingColType = iota
 	colTypeText
+	colTypeValue // an integer, see positive
 )
 
 type rankingCol struct {
@@ -45,8 +46,8 @@ var rankingDataCols = []rankingCol{
 	{"position_rank", colTypeInt},
 	{"sf_overall_rank", colTypeInt},
 	{"sf_position_rank", colTypeInt},
-	{"trade_value", colTypeInt},
-	{"sf_trade_value", colTypeInt},
+	{"trade_value", colTypeValue},
+	{"sf_trade_value", colTypeValue},
 	{"all_time_high", colTypeInt},
 	{"all_time_low", colTypeInt},
 	{"all_time_high_sf", colTypeInt},
@@ -229,6 +230,8 @@ func buildRankingParams(pid uuid.UUID, source string, market int, p map[string]a
 			params = append(params, coerceTextPtr(p[col.name]))
 		case colTypeInt:
 			params = append(params, toInt(p[col.name]))
+		case colTypeValue:
+			params = append(params, positive(toInt(p[col.name])))
 		}
 	}
 	params = append(params, coerceTimestamp(p["date"]))
