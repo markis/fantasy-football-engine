@@ -3,8 +3,11 @@
 package sleeper
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -227,7 +230,8 @@ func (m *Matchup) Score() *FlexFloat {
 // are *EpochMs (nil -> SQL NULL); when marshaled to JSON they serialize as
 // RFC3339 (not the raw epoch-ms number). DraftPicks is a typed slice.
 // WaiverBudget is the opaque array of {sender,receiver,amount} objects, kept
-// as any. Settings/Metadata are the opaque nested objects.
+// as any; over GraphQL these are "sender,receiver,amount" strings.
+// Settings/Metadata are the opaque nested objects.
 type Transaction struct {
 	TxnID         FlexString       `json:"transaction_id"`
 	Type          FlexString       `json:"type"`
@@ -253,6 +257,41 @@ type TradeDraftPick struct {
 	RosterID        FlexInt    `json:"roster_id"`
 	PreviousOwnerID FlexInt    `json:"previous_owner_id"`
 	OwnerID         FlexInt    `json:"owner_id"`
+}
+
+var errTradePickDecode = errors.New("unreadable draft pick in a trade")
+
+// UnmarshalJSON reads both forms that Sleeper has for a pick in a trade: the object of
+// its REST API, and the string of its GraphQL API, which is "original owner,season,round,
+// new owner,previous owner" with roster ids for the owners. Any other string is an error:
+// with a part of it read as 0, it would name another pick.
+func (p *TradeDraftPick) UnmarshalJSON(b []byte) error {
+	if string(b) == jsonNull {
+		return nil
+	}
+	var form string
+	if json.Unmarshal(b, &form) != nil {
+		type object TradeDraftPick // without this method
+		if err := json.Unmarshal(b, (*object)(p)); err != nil {
+			return fmt.Errorf("%w: %w", errTradePickDecode, err)
+		}
+		return nil
+	}
+	parts := strings.Split(form, ",")
+	if len(parts) != 5 || parts[1] == "" {
+		return fmt.Errorf("%w: %q", errTradePickDecode, form)
+	}
+	pick := TradeDraftPick{Season: FlexString(parts[1])}
+	numbers := []*FlexInt{&pick.RosterID, &pick.Round, &pick.OwnerID, &pick.PreviousOwnerID}
+	for i, part := range slices.Delete(parts, 1, 2) {
+		number, err := strconv.Atoi(part)
+		if err != nil || number <= 0 {
+			return fmt.Errorf("%w: %q", errTradePickDecode, form)
+		}
+		*numbers[i] = FlexInt(number)
+	}
+	*p = pick
+	return nil
 }
 
 // TradedPick models one entry from /league/<id>/traded_picks. Season/Round/
