@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
@@ -44,6 +45,11 @@ var (
 	// ErrForbidden is returned for a valid token of another client or of an account
 	// that is not allowed.
 	ErrForbidden = errors.New("Google account or client not allowed") //nolint:staticcheck // a name
+
+	errWrongClient     = fmt.Errorf("%w: wrong OAuth client", ErrForbidden)
+	errMissingEmail    = fmt.Errorf("%w: token has no email", ErrForbidden)
+	errUnverifiedEmail = fmt.Errorf("%w: email is not verified", ErrForbidden)
+	errWrongDomain     = fmt.Errorf("%w: email domain is not allowed", ErrForbidden)
 
 	errBusy   = errors.New("too many Google token checks at the same time")
 	errStatus = errors.New("unexpected status of Google's token check")
@@ -181,7 +187,7 @@ func (v *Verifier) judge(body []byte) (time.Time, error) {
 	if err := decoder.Decode(&claims); err != nil {
 		return time.Time{}, fmt.Errorf("parse Google's token check: %w", err)
 	}
-	seconds, err := strconv.ParseInt(fmt.Sprint(claims["exp"]), 10, 64)
+	seconds, err := strconv.ParseInt(claimString(claims, "exp"), 10, 64)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("expiry in Google's token check: %w", err)
 	}
@@ -189,16 +195,49 @@ func (v *Verifier) judge(body []byte) (time.Time, error) {
 	if !v.now().Before(expires) {
 		return time.Time{}, ErrInvalidToken
 	}
-	email := fmt.Sprint(claims["email"])
-	if claims["aud"] != v.cfg.ClientID || fmt.Sprint(claims["email_verified"]) != "true" || !v.isAllowedEmail(email) {
-		return time.Time{}, ErrForbidden
+	if err := v.checkClaims(claims); err != nil {
+		return time.Time{}, err
 	}
 	return expires, nil
 }
 
-func (v *Verifier) isAllowedEmail(email string) bool {
+func (v *Verifier) checkClaims(claims map[string]any) error {
+	if aud := claimString(claims, "aud"); aud != v.cfg.ClientID {
+		slog.Warn("refused Google token", "err", errWrongClient, "client_id", aud)
+		return errWrongClient
+	}
+	email := strings.TrimSpace(claimString(claims, "email"))
+	if email == "" {
+		slog.Warn("refused Google token", "err", errMissingEmail)
+		return errMissingEmail
+	}
+	if claimString(claims, "email_verified") != "true" {
+		slog.Warn("refused Google token", "err", errUnverifiedEmail)
+		return errUnverifiedEmail
+	}
+	domain, ok := emailDomain(email)
+	if !ok || !strings.EqualFold(domain, v.cfg.AllowedDomain) {
+		slog.Warn("refused Google token", "err", errWrongDomain, "domain", domain)
+		return errWrongDomain
+	}
+	return nil
+}
+
+func claimString(claims map[string]any, key string) string {
+	if value, ok := claims[key]; ok && value != nil {
+		return fmt.Sprint(value)
+	}
+	return ""
+}
+
+// emailDomain returns the domain of an address with one "@" and non-empty parts.
+// Anything else returns an empty domain so a malformed value never leaks a local part.
+func emailDomain(email string) (string, bool) {
 	name, domain, ok := strings.Cut(email, "@")
-	return ok && name != "" && strings.EqualFold(domain, v.cfg.AllowedDomain)
+	if !ok || name == "" || domain == "" || strings.Contains(domain, "@") {
+		return "", false
+	}
+	return domain, true
 }
 
 func (v *Verifier) cached(key tokenKey) (verdict, bool) {

@@ -1,10 +1,12 @@
 package googleauth
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -315,5 +317,79 @@ func TestSlowGoogleIsGivenUpOn(t *testing.T) {
 func TestTokensGoToGoogle(t *testing.T) {
 	if got := New(Config{}, http.DefaultClient).endpoint; got != "https://oauth2.googleapis.com/tokeninfo" {
 		t.Errorf("tokens go to %s", got)
+	}
+}
+
+func TestForbiddenReasonsAreLoggedOnceWithoutLeakingSecrets(t *testing.T) {
+	exp := time.Now().Add(time.Hour).Unix()
+	for _, tt := range []struct {
+		name    string
+		body    string
+		wantErr error
+		wantLog []string
+	}{
+		{
+			name:    "wrong client",
+			body:    claims(time.Hour, "other-client", "secret.user@rkis.cc", `"true"`),
+			wantErr: errWrongClient,
+			wantLog: []string{"wrong OAuth client", "client_id=other-client"},
+		},
+		{
+			name:    "no email scope",
+			body:    fmt.Sprintf(`{"aud":"client","exp":"%d"}`, exp),
+			wantErr: errMissingEmail,
+			wantLog: []string{"token has no email"},
+		},
+		{
+			name:    "unverified email",
+			body:    claims(time.Hour, "client", "secret.user@rkis.cc", `"false"`),
+			wantErr: errUnverifiedEmail,
+			wantLog: []string{"email is not verified"},
+		},
+		{
+			name:    "wrong domain",
+			body:    claims(time.Hour, "client", "secret.user@other.example", `"true"`),
+			wantErr: errWrongDomain,
+			wantLog: []string{"email domain is not allowed", "domain=other.example"},
+		},
+		{
+			name:    "malformed multi-at email",
+			body:    claims(time.Hour, "client", "secret.user@rkis.cc@other.example", `"true"`),
+			wantErr: errWrongDomain,
+			wantLog: []string{"email domain is not allowed", `domain=""`},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+
+			v := newVerifier(t, &fakeGoogle{status: 200, body: tt.body})
+			now := time.Now()
+			v.now = func() time.Time { return now }
+
+			for range 3 {
+				err := v.Verify(t.Context(), "ya29.s3cret-token")
+				if !errors.Is(err, ErrForbidden) || !errors.Is(err, tt.wantErr) {
+					t.Fatalf("got %v, want %v (wrapping ErrForbidden)", err, tt.wantErr)
+				}
+			}
+
+			out := logs.String()
+			if lines := strings.Count(strings.TrimSpace(out), "\n") + 1; strings.TrimSpace(out) == "" || lines != 1 {
+				t.Errorf("got %d log lines, want 1 while cached:\n%s", lines, out)
+			}
+			for _, part := range tt.wantLog {
+				if !strings.Contains(out, part) {
+					t.Errorf("log %q lacks %q", out, part)
+				}
+			}
+			for _, secret := range []string{"ya29.s3cret-token", "secret.user"} {
+				if strings.Contains(out, secret) {
+					t.Errorf("log %q leaked %q", out, secret)
+				}
+			}
+		})
 	}
 }
