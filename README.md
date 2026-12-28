@@ -194,9 +194,10 @@ owner. `sleeper_propose_trade` takes the same offer again with the `preview_code
 preview, and refuses any other.
 
 - `give` and `get` are players by name or Sleeper ID, and picks such as `2027 2nd`. Names count only among the players of the team that gives them. If a team has several picks of a round, name the original owner: `2027 2nd (alice)`
-- An offer needs `allow_overpay` if you give over 2,000 more in trade value than you get, or anything without a trade value. FantasyCalc has none for picks of the fifth round
+- An offer needs `allow_overpay` if you give over 2,000 more in trade value than you get, or anything without a trade value. A pick has one if the draft is for rookies, so not in a startup draft or a keeper league, and no source has one after the fourth round
 - The preview has a warning if an item is in another open trade. The same offer cannot be open twice
-- An offer is sent once. If Sleeper's answer does not have the same terms, the offer is withdrawn. If there is no answer, look at `sleeper_pending_trades`
+- An offer is sent once. If Sleeper's answer does not have the same terms, the offer is withdrawn. If there is no answer, look at `sleeper_pending_trades` and in the Sleeper app before you send it again
+- Between the season and the renewal of a dynasty or keeper league, the preview has a warning: Sleeper [says](https://support.sleeper.com/en/articles/3978678) that moves of that time are lost, so trade in the renewed league
 - Accepting and declining stay in the Sleeper app, and so do offers with FAAB, with an expiry or among three teams
 - The server cannot tell a chat from a scheduled run. Block `sleeper_propose_trade` and `sleeper_cancel_trade` in the client that runs on a schedule
 

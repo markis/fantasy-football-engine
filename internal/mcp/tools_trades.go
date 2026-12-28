@@ -57,8 +57,8 @@ func (s *Server) registerTradeTools() {
 			"the user wants to make an offer; to judge a trade, use evaluate_trade. It reads the current rosters and picks from " +
 			"Sleeper and returns every player and pick that would change hands, a pick with its original_owner, with trade " +
 			"values and value_delta (positive if the user gives more). " + descValueSource + "warnings name other open " +
-			"trades with one of the items. An offer that is blocked cannot be sent; any other has a preview_code for " +
-			"sleeper_propose_trade. Show the user the whole preview and ask before you send the offer.",
+			"trades with one of the items, or a season that is over. An offer that is blocked cannot be sent; any other has " +
+			"a preview_code for sleeper_propose_trade. Show the user the whole preview and ask before you send the offer.",
 		InputSchema: tradeOfferSchema[tradeOfferArgs](nil),
 		Annotations: readOnly,
 	}, func(ctx context.Context, in tradeOfferArgs) (any, error) {
@@ -69,8 +69,9 @@ func (s *Server) registerTradeTools() {
 		Description: "Send a trade offer to another manager in one of your Sleeper leagues, exactly as sleeper_preview_trade " +
 			"showed it: pass the same arguments and its preview_code. The manager can accept at once, and an accepted trade " +
 			"cannot be undone. Call it only after the user has seen the whole preview and agreed to send this offer in this " +
-			"conversation, never in a scheduled run or on your own initiative. If it is unclear whether the offer went out, " +
-			"look at sleeper_pending_trades before anything else. Only the user accepts and declines offers, in the Sleeper app.",
+			"conversation, never in a scheduled run or on your own initiative. If there is no clear answer, do not send the " +
+			"offer again: look at sleeper_pending_trades, and tell the user. Only the user accepts and declines offers, in " +
+			"the Sleeper app.",
 		InputSchema: tradeOfferSchema[proposeTradeArgs](map[string]any{paramAllowOverpay: false}),
 		Annotations: &sdk.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
 	}, func(ctx context.Context, in proposeTradeArgs) (any, error) {

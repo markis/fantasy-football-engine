@@ -16,6 +16,8 @@ import (
 var (
 	errTradeTeam = errors.New("cannot tell which team is meant")
 	errTradePick = errors.New("cannot trade this pick")
+
+	errTradeSport = errors.New("only the players of the NFL are known here")
 )
 
 const (
@@ -24,9 +26,13 @@ const (
 
 	txnTypeTrade = "trade"
 
-	// Statuses of a trade besides txnStatusPending, which is one in review.
-	txnStatusProposed = "proposed"
-	txnStatusComplete = "complete"
+	// Statuses of a trade besides txnStatusPending, which is one in review. Nobody can accept an
+	// offer with one of the last three.
+	txnStatusProposed  = "proposed"
+	txnStatusComplete  = "complete"
+	txnStatusRejected  = "rejected"
+	txnStatusCancelled = "cancelled" //nolint:misspell // as Sleeper spells it
+	txnStatusFailed    = "failed"
 )
 
 // tradeLeague tells who is who in a league, and who has which draft pick, for a trade in it.
@@ -71,13 +77,27 @@ func (l *tradeLeague) userNames(userID string) (string, string) {
 // part of a name is not enough.
 func (l *tradeLeague) findTeam(ref string) (int, error) {
 	ref = strings.TrimSpace(ref)
+	switch found := l.teamsCalled(ref); len(found) {
+	case 0:
+		all := make([]int, len(l.Rosters))
+		for i := range l.Rosters {
+			all[i] = int(l.Rosters[i].RosterID)
+		}
+		return 0, fmt.Errorf("%w: nobody in this league is called %q, only %s", errTradeTeam, ref, l.listTeams(all))
+	case 1:
+		return found[0], nil
+	default:
+		return 0, fmt.Errorf("%w: %q fits %s", errTradeTeam, ref, l.listTeams(found))
+	}
+}
+
+// teamsCalled returns the rosters that findTeam finds for a name.
+func (l *tradeLeague) teamsCalled(ref string) []int {
 	isRef := func(name string) bool { return name != "" && strings.EqualFold(name, ref) }
 	var found, byOtherName []int
-	all := make([]int, 0, len(l.Rosters))
 	for i := range l.Rosters {
 		roster := &l.Rosters[i]
 		id := int(roster.RosterID)
-		all = append(all, id)
 		switch {
 		case ref == strconv.Itoa(id), isRef(rosterName(id)), isRef(l.teamName(id)):
 			found = append(found, id)
@@ -86,16 +106,9 @@ func (l *tradeLeague) findTeam(ref string) (int, error) {
 		}
 	}
 	if len(found) == 0 {
-		found = byOtherName
+		return byOtherName
 	}
-	switch len(found) {
-	case 0:
-		return 0, fmt.Errorf("%w: nobody in this league is called %q, only %s", errTradeTeam, ref, l.listTeams(all))
-	case 1:
-		return found[0], nil
-	default:
-		return 0, fmt.Errorf("%w: %q fits %s", errTradeTeam, ref, l.listTeams(found))
-	}
+	return found
 }
 
 // otherNames returns what a team can be called besides its teamName.
@@ -133,14 +146,14 @@ type askedPick struct {
 }
 
 // parseAskedPick reads a draft pick. It reports false for anything else, such as a player.
-func parseAskedPick(ref string) (askedPick, bool) {
-	// First without an owner: in "2027 1st (Late)", the brackets hold the tier.
-	if pick, ok := models.ParsePick(ref); ok {
+func (l *tradeLeague) parseAskedPick(ref string) (askedPick, bool) {
+	name, owner, _ := strings.Cut(ref, "(")
+	owner = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(owner), ")"))
+	// In "2027 1st (Late)" the brackets hold the tier, unless somebody is called that.
+	if pick, ok := models.ParsePick(ref); ok && (owner == "" || len(l.teamsCalled(owner)) == 0) {
 		return askedPick{Pick: pick}, true
 	}
-	name, owner, _ := strings.Cut(ref, "(")
 	pick, ok := models.ParsePick(name)
-	owner = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(owner), ")"))
 	if !ok || owner == "" {
 		return askedPick{}, false
 	}

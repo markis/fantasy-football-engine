@@ -34,12 +34,18 @@ var (
 	errOfferCodeRequired    = errors.New("preview_code is required: preview the offer first and show it to the user")
 
 	errOfferBlocked = errors.New("nothing was sent")
-	errOfferChanged = errors.New("nothing was sent: preview_code is for another offer than this one. " +
+	errOfferChanged = errors.New("nothing was sent: this is not the offer that the preview with this preview_code showed. " +
 		"Preview this one, and ask the user again")
 	errOfferOverpay = errors.New("nothing was sent: only with allow_overpay, if the user agrees")
 
+	// These come after the offer went out. Another one could be too much for the other manager.
+	errOfferRefused = errors.New("refused by Sleeper (to be sure that it is not open, see sleeper_pending_trades)")
+	errOfferUnclear = errors.New("nobody knows whether the offer went out. Do not send it again: look at " +
+		"sleeper_pending_trades, and ask the user to look in the Sleeper app too")
 	errOfferNotAsSent = errors.New("could not confirm that the offer is the one that was sent")
-	errOfferStillOpen = errors.New("the offer is not withdrawn")
+	errOfferNoReply   = errors.New("the answer has no offer in it")
+
+	errOfferNotWithdrawn = errors.New("the answer does not say that the offer is withdrawn")
 
 	errOfferCancelConfirm = errors.New("confirm must be true to withdraw an offer")
 	errOfferNotFound      = errors.New("no open trade has this transaction_id, see sleeper_pending_trades")
@@ -68,8 +74,9 @@ type tradeOffer struct {
 	items    []offerItem
 	view     map[string]any // what the user sees of it
 
-	blocked string // why it cannot be sent, "" if it can
-	overpay string // why it needs AllowOverpay, "" if it does not
+	warnings []string // what the user should know before it is sent
+	blocked  string   // why it cannot be sent, "" if it can
+	overpay  string   // why it needs AllowOverpay, "" if it does not
 }
 
 // offerItem is a player or a pick in an offer.
@@ -128,9 +135,7 @@ func (s *Service) ProposeTrade(ctx context.Context, req *TradeOfferRequest) (map
 	case offer.overpay != "" && !req.AllowOverpay:
 		return nil, fmt.Errorf("%w: %s", errOfferOverpay, offer.overpay)
 	}
-	// From here on the caller cannot stop it: Sleeper may have the offer, and somebody has to
-	// look at the reply.
-	filed, err := s.sendOffer(context.WithoutCancel(ctx), offer)
+	filed, err := s.sendOffer(ctx, offer)
 	if err != nil {
 		return nil, err
 	}
@@ -167,6 +172,10 @@ func (s *Service) loadTradeLeague(ctx context.Context, leagueID string) (*tradeL
 	trades, err := client.LeagueTrades(ctx, leagueID)
 	if err != nil {
 		return nil, withGraphQLErrorHint(err)
+	}
+	// The same id is another player in another sport.
+	if sport := util.ValueOrEmpty(trades.League.Sport); sport != sportNFL {
+		return nil, fmt.Errorf("%w: league %s is for %q", errTradeSport, leagueID, sport)
 	}
 	return &tradeLeague{trades}, nil
 }
@@ -212,6 +221,14 @@ func (s *Service) resolveOffer(ctx context.Context, req *TradeOfferRequest) (*tr
 	offer.view["you"], offer.view[colPartner] = league.teamName(league.MyRosterID), league.teamName(partner)
 	offer.overpay = overpayReason(&give, &get, unknown)
 	offer.compareWithOpenTrades(league.openTrades(time.Now()))
+	if league.League.SeasonOver() {
+		offer.warnings = append(offer.warnings,
+			"the season of this league is over. Sleeper says that what changes before the league is renewed is lost with "+
+				"the new season, so trade in the renewed league instead")
+	}
+	if len(offer.warnings) > 0 {
+		offer.view["warnings"] = offer.warnings
+	}
 	if closed := league.League.TradesClosed(); closed != "" {
 		offer.blocked = closed
 	}
@@ -225,7 +242,7 @@ func (s *Service) resolveOfferSide(
 ) (pricedSide, error) {
 	side := pricedSide{items: []map[string]any{}, priced: true}
 	var team []playerMatch
-	isPlayer := func(ref string) bool { _, isPick := parseAskedPick(ref); return !isPick }
+	isPlayer := func(ref string) bool { _, isPick := offer.league.parseAskedPick(ref); return !isPick }
 	if slices.ContainsFunc(refs, isPlayer) {
 		var err error
 		if team, err = s.teamPlayers(ctx, values, offer.league, from); err != nil {
@@ -235,7 +252,7 @@ func (s *Service) resolveOfferSide(
 	for _, ref := range refs {
 		ref = strings.TrimSpace(ref)
 		var err error
-		if asked, isPick := parseAskedPick(ref); isPick {
+		if asked, isPick := offer.league.parseAskedPick(ref); isPick {
 			err = s.resolvePick(ctx, values, offer, &side, asked, from, to)
 		} else {
 			err = offer.resolvePlayer(&side, team, ref, from, to)
@@ -368,9 +385,11 @@ func (s *Service) resolvePick(
 		return fmt.Errorf("%w: %s is in it twice", errOfferItem, name)
 	}
 	item := map[string]any{colName: name, "original_owner": offer.league.teamName(original)}
-	value, err := s.pricePick(ctx, values, asked.Pick, item)
-	if err != nil {
-		return fmt.Errorf("price %s: %w", name, err)
+	var value *int
+	if offer.league.League.RookieDraft(asked.Season) {
+		if value, err = s.pricePick(ctx, values, asked.Pick, item); err != nil {
+			return fmt.Errorf("price %s: %w", name, err)
+		}
 	}
 	offer.terms.Picks = append(offer.terms.Picks, pick)
 	offer.items = append(offer.items, offerItem{name: name, pick: &pick, priced: value != nil})
@@ -401,7 +420,6 @@ func overpayReason(give, get *pricedSide, unknown []string) string {
 // compareWithOpenTrades looks for the items of an offer in the open trades of the league. The
 // very same trade blocks the offer, and any other with one of the items is a warning.
 func (o *tradeOffer) compareWithOpenTrades(open []sleeper.Transaction) {
-	var warnings []string
 	for i := range open {
 		txn := &open[i]
 		if slices.Equal(transactionLines(txn), o.lines()) {
@@ -418,11 +436,8 @@ func (o *tradeOffer) compareWithOpenTrades(open []sleeper.Transaction) {
 			}
 		}
 		if len(shared) > 0 {
-			warnings = append(warnings, "also in "+o.league.describeTrade(txn)+": "+strings.Join(shared, ", "))
+			o.warnings = append(o.warnings, "also in "+o.league.describeTrade(txn)+": "+strings.Join(shared, ", "))
 		}
-	}
-	if len(warnings) > 0 {
-		o.view["warnings"] = warnings
 	}
 }
 
@@ -468,63 +483,82 @@ func transactionLines(txn *sleeper.Transaction) []string {
 	return lines
 }
 
-// code stands for the terms of an offer, so that ProposeTrade can tell whether it is the one of
-// a preview.
+// code stands for the terms of an offer and the reason why it needs AllowOverpay, so that
+// ProposeTrade can tell whether it is the one of a preview. The warnings are not in it: the first
+// of several offers for a player gives the others a new one.
 func (o *tradeOffer) code() string {
 	teams := fmt.Sprintf("%s %d %d", o.leagueID, o.league.MyRosterID, o.partner)
-	sum := sha256.Sum256([]byte(strings.Join(append([]string{teams}, o.lines()...), "\n")))
+	seen := slices.Concat([]string{teams}, o.lines(), []string{"overpay: " + o.overpay})
+	sum := sha256.Sum256([]byte(strings.Join(seen, "\n")))
 	return hex.EncodeToString(sum[:])[:10]
 }
 
 // --- Sending ---
 
-// sendOffer sends an offer once, and compares what Sleeper has then with what was sent.
+// sendOffer sends an offer once, and compares what Sleeper has then with what was sent. The end of
+// ctx stops it only until it is out.
 func (s *Service) sendOffer(ctx context.Context, offer *tradeOffer) (sleeper.Transaction, error) {
 	want := offer.lines()
 	slog.Info("sleeper: proposing trade",
 		"league_id", offer.leagueID, "roster_id", offer.league.MyRosterID, "partner", offer.partner, "terms", want)
 	var filed sleeper.Transaction // also of a reply that is an error
+	var sendErr error
 	_, err := s.confirmTransaction(offer.leagueID, func() (sleeper.Transaction, error) {
-		var sendErr error
 		filed, sendErr = s.gql.ProposeTrade(ctx, offer.leagueID, &offer.terms)
 		return filed, sendErr
 	})
-	if filed.TxnID == "" {
-		return sleeper.Transaction{}, fmt.Errorf("%w (see sleeper_pending_trades, the offer may be open)", err)
-	}
 	got := transactionLines(&filed)
-	if err == nil && filed.Status == txnStatusProposed && slices.Equal(got, want) {
+	switch {
+	case err == nil && filed.Status == txnStatusProposed && slices.Equal(got, want):
 		return filed, nil
+	case filed.TxnID != "":
+		reason := fmt.Sprintf("sent %q, got %q with the status %q", want, got, filed.Status)
+		if sendErr != nil {
+			reason = sendErr.Error()
+		}
+		return sleeper.Transaction{}, s.takeBackOffer(context.WithoutCancel(ctx), offer.leagueID, &filed, reason)
+	case errors.Is(sendErr, sleeper.ErrGraphQLNotSent):
+		return sleeper.Transaction{}, fmt.Errorf("%w: %w", errOfferBlocked, sendErr)
+	case sleeper.Refused(sendErr):
+		return sleeper.Transaction{}, fmt.Errorf("%w: %w", errOfferRefused, withGraphQLErrorHint(sendErr))
+	case sendErr == nil:
+		sendErr = errOfferNoReply
 	}
-	reason := fmt.Sprintf("sent %q, got %q with the status %q", want, got, filed.Status)
-	if err != nil {
-		reason = err.Error()
-	}
+	return sleeper.Transaction{}, fmt.Errorf("%w: %w", errOfferUnclear, sendErr)
+}
+
+// takeBackOffer withdraws an offer that is not confirmed to be the one that was sent, for the
+// given reason. It returns the error that tells the caller about it.
+func (s *Service) takeBackOffer(ctx context.Context, leagueID string, filed *sleeper.Transaction, reason string) error {
 	slog.Warn("sleeper: offer is not the one that was sent, withdrawing it",
-		"league_id", offer.leagueID, "transaction_id", filed.TxnID, "reason", reason)
-	if err := s.withdrawOffer(ctx, offer.leagueID, int(filed.Leg), string(filed.TxnID)); err != nil {
-		return sleeper.Transaction{}, fmt.Errorf(
-			"%w, and could not withdraw it: withdraw offer %s in the Sleeper app now (%s): %w",
-			errOfferNotAsSent, filed.TxnID, reason, err)
+		"league_id", leagueID, "transaction_id", filed.TxnID, "reason", reason)
+	if err := s.withdrawOffer(ctx, leagueID, int(filed.Leg), string(filed.TxnID)); err != nil {
+		return fmt.Errorf("%w, and could not withdraw it. Do not send it again. Tell the user to look at offer %s "+
+			"in the Sleeper app now, and to withdraw it there if it is still open: %w (%s)",
+			errOfferNotAsSent, filed.TxnID, err, reason)
 	}
-	return sleeper.Transaction{}, fmt.Errorf("%w, so it was withdrawn: %s", errOfferNotAsSent, reason)
+	return fmt.Errorf("%w, so it was withdrawn. Do not send it again, and tell the user: %s", errOfferNotAsSent, reason)
 }
 
 // withdrawOffer takes back an open offer of the account. leg is the week that it is from. For the
 // offer of another team, the same request would decline it: the caller has to know whose it is.
 func (s *Service) withdrawOffer(ctx context.Context, leagueID string, leg int, transactionID string) error {
-	txn, err := s.confirmTransaction(leagueID, func() (sleeper.Transaction, error) {
-		return s.gql.RejectTrade(ctx, leagueID, leg, transactionID)
+	var ended sleeper.Transaction // also of a reply that lists errors
+	_, err := s.confirmTransaction(leagueID, func() (sleeper.Transaction, error) {
+		var rejectErr error
+		ended, rejectErr = s.gql.RejectTrade(ctx, leagueID, leg, transactionID)
+		return ended, rejectErr
 	})
+	switch ended.Status {
+	case txnStatusRejected, txnStatusCancelled, txnStatusFailed:
+		return nil
+	case txnStatusPending, txnStatusComplete:
+		return fmt.Errorf("%w: the other manager has accepted it, and its status is %q", errOfferAccepted, ended.Status)
+	}
 	if err != nil {
 		return err
 	}
-	switch txn.Status {
-	case txnStatusProposed, txnStatusPending, txnStatusComplete:
-		return fmt.Errorf("%w: Sleeper says that its status is %q", errOfferStillOpen, txn.Status)
-	default:
-		return nil
-	}
+	return fmt.Errorf("%w: its status is %q", errOfferNotWithdrawn, ended.Status)
 }
 
 // --- Open trades ---

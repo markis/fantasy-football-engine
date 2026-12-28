@@ -1,11 +1,13 @@
 package sleeper
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 // leagueTradesReply answers for a league of three teams. The account 100 owns roster 4.
@@ -210,6 +212,70 @@ func TestRejectTradePayload(t *testing.T) {
 	if want := map[string]any{"league_id": "lg-1", "leg": 17.0, "transaction_id": "987"}; !equalJSON(calls[0].variables, want) {
 		t.Errorf("variables: got %v, want %v", calls[0].variables, want)
 	}
+	// A part of the offer that is not readable would hide whether it is withdrawn.
+	if strings.Contains(calls[0].query, "draft_picks") {
+		t.Errorf("the request asks for more than the outcome: %s", calls[0].query)
+	}
+}
+
+func TestRejectTradeKeepsTheStatusOfAReplyWithErrors(t *testing.T) {
+	fake := newGraphQLFake(t, "tok", ok(
+		`{"data":{"transaction":{"transaction_id":"987","status":"rejected"}},"errors":[{"message":"no push"}]}`))
+	txn, err := fake.client.RejectTrade(t.Context(), "lg-1", 17, "987")
+	if txn.Status != "rejected" || !errors.Is(err, errGraphQLResponse) {
+		t.Errorf("got %+v with error %v, want the status and the error", txn, err)
+	}
+}
+
+// Until the offer is out, hanging up stops it. After that, somebody has to read the reply.
+func TestProposeTradeCanOnlyBeStoppedBeforeItIsSent(t *testing.T) {
+	terms := &TradeTerms{Adds: map[string]int{"11": 4}}
+	ctx, hangUp := context.WithCancel(t.Context())
+	fake := newGraphQLFake(t, "tok", func(string) (int, string) {
+		hangUp()
+		return http.StatusOK, `{"data":{"transaction":{"transaction_id":"987"}}}`
+	})
+	fake.client.SetRateLimiter(NewRateLimiter(1)) // the first offer is the only one of this minute
+	start := time.Now()
+	if txn, err := fake.client.ProposeTrade(ctx, "lg-1", terms); err != nil || txn.TxnID != "987" {
+		t.Errorf("hanging up afterwards: got %+v with error %v, want the offer", txn, err)
+	}
+	if taken := fake.client.limiter.next.Sub(start); taken >= 2*time.Minute {
+		t.Errorf("one offer took %v of the rate limit, so it waited again when nobody could stop it", taken)
+	}
+
+	waiting, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := fake.client.ProposeTrade(waiting, "lg-1", terms); !errors.Is(err, ErrGraphQLNotSent) {
+		t.Errorf("hanging up while it waits: got %v, want ErrGraphQLNotSent", err)
+	}
+	fake.client.SetRateLimiter(nil)
+	if _, err := fake.client.ProposeTrade(ctx, "lg-1", terms); !errors.Is(err, ErrGraphQLNotSent) {
+		t.Errorf("hanging up before: got %v, want ErrGraphQLNotSent", err)
+	}
+	if n := len(fake.recorded()); n != 1 {
+		t.Errorf("sent %d offers, want only the first", n)
+	}
+}
+
+func TestRefused(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		reply  string
+		want   bool
+	}{
+		"an error":         {http.StatusOK, `{"data":{"transaction":null},"errors":[{"message":"no such player"}]}`, true},
+		"no longer signed": {http.StatusOK, `{"data":null,"errors":[{"message":"Your token is invalid."}]}`, true},
+		"no answer to it":  {http.StatusOK, `{"data":{"transaction":null}}`, false},
+		"not readable":     {http.StatusOK, `<html>`, false},
+		"gateway":          {http.StatusBadGateway, `bad gateway`, false},
+	} {
+		fake := newGraphQLFake(t, "tok", func(string) (int, string) { return tc.status, tc.reply })
+		_, err := fake.client.ProposeTrade(t.Context(), "lg-1", &TradeTerms{Adds: map[string]int{"11": 4}})
+		if got := Refused(err); got != tc.want {
+			t.Errorf("%s: got %v for %v, want %v", name, got, err, tc.want)
+		}
+	}
 }
 
 func TestTradesValidateFirst(t *testing.T) {
@@ -274,7 +340,6 @@ func leagueFrom(t *testing.T, raw string) *League {
 }
 
 func TestTradesClosed(t *testing.T) {
-	const renewal = "renewed"
 	for name, tc := range map[string]struct{ league, want string }{ // want is a part of the reason, "" for open
 		"in season":          {`{"status":"in_season","settings":{"type":2,"last_scored_leg":13,"trade_deadline":14}}`, ""},
 		"at the deadline":    {`{"status":"in_season","settings":{"type":2,"last_scored_leg":14,"trade_deadline":14}}`, "week 14"},
@@ -286,11 +351,17 @@ func TestTradesClosed(t *testing.T) {
 		"disabled, before the draft": {
 			`{"status":"pre_draft","settings":{"type":2,"disable_trades":1}}`, "disabled",
 		},
-		"dynasty before its draft":         {`{"status":"pre_draft","settings":{"type":2}}`, ""},
-		"keeper during its draft":          {`{"status":"drafting","settings":{"type":1}}`, ""},
-		"redraft before its draft":         {`{"status":"pre_draft","settings":{"type":0}}`, "after the draft"},
-		"redraft that trades picks":        {`{"status":"pre_draft","settings":{"type":0,"pick_trading":1}}`, ""},
-		"dynasty between two seasons":      {`{"status":"complete","settings":{"type":2,"trade_deadline":99}}`, renewal},
+		"dynasty before its draft":  {`{"status":"pre_draft","settings":{"type":2}}`, ""},
+		"keeper during its draft":   {`{"status":"drafting","settings":{"type":1}}`, ""},
+		"redraft before its draft":  {`{"status":"pre_draft","settings":{"type":0}}`, "after the draft"},
+		"redraft that trades picks": {`{"status":"pre_draft","settings":{"type":0,"pick_trading":1}}`, ""},
+		// Its teams go on, so the deadline of the last season no longer counts.
+		"dynasty after its season": {`{"status":"complete","settings":{"type":2,"last_scored_leg":17,"trade_deadline":14}}`, ""},
+		"keeper after its season":  {`{"status":"complete","settings":{"type":1,"trade_deadline":99}}`, ""},
+		"redraft after its season": {`{"status":"complete","settings":{"type":0,"trade_deadline":99,"pick_trading":1}}`, "season"},
+		"disabled, after the season": {
+			`{"status":"complete","settings":{"type":2,"disable_trades":1}}`, "disabled",
+		},
 		"a status that nobody knows about": {`{"status":"paused","settings":{"type":2}}`, `"paused"`},
 		"no status":                        {`{"settings":{"type":2}}`, `""`},
 		"no settings":                      {`{"status":"in_season"}`, "settings"},
@@ -298,6 +369,27 @@ func TestTradesClosed(t *testing.T) {
 		got := leagueFrom(t, tc.league).TradesClosed()
 		if tc.want == "" && got != "" || !strings.Contains(got, tc.want) {
 			t.Errorf("%s: got the reason %q, want one with %q", name, got, tc.want)
+		}
+	}
+}
+
+func TestRookieDraft(t *testing.T) {
+	for name, tc := range map[string]struct {
+		league string
+		season int
+		want   bool
+	}{
+		"dynasty":                     {`{"season":"2026","status":"in_season","settings":{"type":2}}`, 2027, true},
+		"dynasty before its draft":    {`{"season":"2026","status":"pre_draft","previous_league_id":"7","settings":{"type":2}}`, 2026, true},
+		"startup":                     {`{"season":"2026","status":"pre_draft","settings":{"type":2}}`, 2026, false},
+		"startup, first id":           {`{"season":"2026","status":"drafting","previous_league_id":"0","settings":{"type":2}}`, 2026, false},
+		"startup, the year after":     {`{"season":"2026","status":"pre_draft","settings":{"type":2}}`, 2027, true},
+		"keeper, which drafts anyone": {`{"season":"2026","status":"in_season","previous_league_id":"7","settings":{"type":1}}`, 2027, false},
+		"redraft":                     {`{"season":"2026","status":"pre_draft","settings":{"type":0,"pick_trading":1}}`, 2026, false},
+		"no settings":                 {`{"season":"2026","status":"in_season"}`, 2027, false},
+	} {
+		if got := leagueFrom(t, tc.league).RookieDraft(tc.season); got != tc.want {
+			t.Errorf("%s: got %v, want %v", name, got, tc.want)
 		}
 	}
 }

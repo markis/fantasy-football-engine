@@ -52,6 +52,10 @@ var (
 	// token is configured.
 	ErrGraphQLTokenMissing = errors.New("sleeper graphql token not configured")
 
+	// ErrGraphQLNotSent is returned by ProposeTrade if its context ended before
+	// the offer went out.
+	ErrGraphQLNotSent = errors.New("sleeper graphql: the request was not sent")
+
 	// ErrGraphQLNoSeason is returned by SportInfo when the sport is between
 	// seasons and has no current state.
 	ErrGraphQLNoSeason = errors.New("sleeper graphql: no current season for sport")
@@ -571,7 +575,8 @@ func (c *GraphQLClient) CancelWaiverClaim(
 	return c.endTransaction(ctx, docCancelWaiverClaim, leagueID, leg, transactionID)
 }
 
-// endTransaction runs doc, a mutation that takes back a transaction without an outcome.
+// endTransaction runs doc, a mutation that takes back a transaction without an outcome. If the
+// response lists errors, the transaction comes with them as far as Sleeper sent it.
 func (c *GraphQLClient) endTransaction(
 	ctx context.Context,
 	doc, leagueID string,
@@ -590,9 +595,11 @@ func (c *GraphQLClient) endTransaction(
 	if err := c.requireToken(); err != nil {
 		return Transaction{}, err
 	}
-	vars := endTransactionVars{LeagueID: leagueID, Leg: leg, TransactionID: transactionID}
+	fields, err := c.runFields(ctx, doc, endTransactionVars{LeagueID: leagueID, Leg: leg, TransactionID: transactionID})
 	var txn Transaction
-	err := c.runObject(ctx, doc, vars, aliasTransaction, &txn)
+	if decodeErr := decodeField(fields, aliasTransaction, &txn); err == nil {
+		err = decodeErr
+	}
 	return txn, err
 }
 

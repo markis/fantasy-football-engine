@@ -33,9 +33,11 @@ const docProposeTrade = `mutation ProposeTrade($league_id: Snowflake!, $k_adds: 
 	gqlTransactionFields + ` }
 }`
 
+// The reply has only the outcome: if a pick made it unreadable, nobody would know how the offer ended.
 const docRejectTrade = `mutation RejectTrade($league_id: Snowflake!, $leg: Int!, $transaction_id: Snowflake!) {
-	transaction: reject_trade(league_id: $league_id, leg: $leg, transaction_id: $transaction_id) { ` +
-	gqlTransactionFields + ` }
+	transaction: reject_trade(league_id: $league_id, leg: $leg, transaction_id: $transaction_id) {
+		transaction_id type status
+	}
 }`
 
 // proposeTradeVars always has every list, also an empty one, as the app sends them.
@@ -116,6 +118,9 @@ type TradeTerms struct {
 // ProposeTrade offers a trade to the other teams in it. It stays open until they answer, and
 // takes effect without another question if they accept. It needs a token and is never retried.
 //
+// The end of ctx only stops an offer that is still waiting for the rate limit, which is then an
+// ErrGraphQLNotSent. Once it is out, somebody has to read the reply.
+//
 // If Sleeper's reply is not readable, the offer is open all the same. The transaction that
 // comes with the error then has its TxnID and Leg, as far as the reply has them, so that it can
 // be withdrawn.
@@ -135,7 +140,15 @@ func (c *GraphQLClient) ProposeTrade(ctx context.Context, leagueID string, terms
 	for _, pick := range terms.Picks {
 		vars.DraftPicks = append(vars.DraftPicks, pick.String())
 	}
-	fields, err := c.runFields(ctx, docProposeTrade, vars)
+	if err := c.limiter.wait(ctx); err != nil {
+		return Transaction{}, fmt.Errorf("%w: %w", ErrGraphQLNotSent, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return Transaction{}, fmt.Errorf("%w: %w", ErrGraphQLNotSent, err)
+	}
+	now := *c
+	now.limiter = nil // it has waited
+	fields, err := now.runFields(context.WithoutCancel(ctx), docProposeTrade, vars)
 	var txn Transaction
 	if err == nil {
 		err = decodeField(fields, aliasTransaction, &txn)
@@ -161,9 +174,16 @@ func filedTransaction(fields map[string]json.RawMessage) Transaction {
 
 // RejectTrade ends an open offer: it withdraws one of the account's own, and declines that of
 // another team. leg is the week that the offer was made in, which need not be the current one.
-// It needs a token and is never retried.
+// Of the transaction, only TxnID, Type and Status are set, also next to an error as far as the
+// reply has them. It needs a token and is never retried.
 func (c *GraphQLClient) RejectTrade(ctx context.Context, leagueID string, leg int, transactionID string) (Transaction, error) {
 	return c.endTransaction(ctx, docRejectTrade, leagueID, leg, transactionID)
+}
+
+// Refused reports whether Sleeper answered a request with an error, and not with something that
+// is not readable or not at all.
+func Refused(err error) bool {
+	return errors.Is(err, errGraphQLResponse) || errors.Is(err, ErrGraphQLUnauthorized)
 }
 
 // Statuses of a league. After its last week it stays complete: the next season is another
@@ -182,7 +202,14 @@ func (l *League) beforeSeason() bool {
 	return status == leaguePreDraft || status == leagueDrafting
 }
 
-// TradesClosed returns why the teams of the league cannot trade now, or "" if they can.
+// SeasonOver reports whether the last week of the league is over.
+func (l *League) SeasonOver() bool {
+	return util.ValueOrEmpty(l.Status) == leagueComplete
+}
+
+// TradesClosed returns why the teams of the league cannot trade now, or "" if they can. Dynasty and
+// keeper leagues count as open after their season, as on the team page of the app. Sleeper's help
+// says that they open when they are renewed, and that what changes before is lost, see SeasonOver.
 func (l *League) TradesClosed() string {
 	if l.Settings == nil {
 		return "Sleeper did not send the settings of the league"
@@ -203,10 +230,24 @@ func (l *League) TradesClosed() string {
 		}
 		return "this league can trade after the draft"
 	case leagueComplete:
-		return "the season of this league is over: it can trade again once it is renewed for the next one"
+		if l.KeepsPlayers() {
+			return ""
+		}
+		return "the season of this league is over"
 	default:
 		return fmt.Sprintf("nobody knows whether a league with the status %q can trade", status)
 	}
+}
+
+// RookieDraft reports whether the league drafts only rookies for a season, as the trade values of
+// picks assume. A dynasty does, except in its first draft. The others draft everybody.
+func (l *League) RookieDraft(season int) bool {
+	if l.Settings == nil || l.Settings.Type != leagueTypeDynasty {
+		return false
+	}
+	previous := string(util.ValueOrEmpty(l.PreviousLeagueID))
+	isFirst := l.beforeSeason() && (previous == "" || previous == "0")
+	return !isFirst || strconv.Itoa(season) != string(util.ValueOrEmpty(l.Season))
 }
 
 // PickWindow is the range of draft picks that the teams of a league can trade: rounds 1 to

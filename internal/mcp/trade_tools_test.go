@@ -82,7 +82,8 @@ func (k *offerKeeper) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		k.offer = ""
 	default:
 		_, _ = io.WriteString(w, `{"data":{"me":{"user_id":"7"},"picks":[],"open":[`+k.offer+`],
-			"league":{"league_id":"L1","name":"Test Dynasty","season":"2026","status":"in_season","settings":{"type":2,"pick_trading":1}},
+			"league":{"league_id":"L1","name":"Test Dynasty","sport":"nfl","season":"2026","status":"in_season",
+				"settings":{"type":2,"pick_trading":1}},
 			"rosters":[{"roster_id":3,"owner_id":"6","players":[]},{"roster_id":4,"owner_id":"7","players":[]}],
 			"users":[{"user_id":"6","display_name":"alice"},{"user_id":"7","display_name":"me"}]}}`)
 		return
@@ -116,7 +117,7 @@ func TestTradeToolsFromPreviewToWithdrawal(t *testing.T) {
 	if seen["partner"] != "alice" || code == "" || seen["needs_allow_overpay"] == nil {
 		t.Fatalf("got the preview %v", seen)
 	}
-	call(proposeTrade, `{`+offer+`,"allow_overpay":true,"preview_code":"0000000000"}`, true, "preview_code is for another offer")
+	call(proposeTrade, `{`+offer+`,"allow_overpay":true,"preview_code":"0000000000"}`, true, "not the offer that the preview")
 	call(proposeTrade, `{`+offer+`,"preview_code":"`+code+`"}`, true, "allow_overpay")
 	if len(keeper.sent) != 0 {
 		t.Fatalf("sent %q before the offer was right", keeper.sent)
@@ -141,8 +142,8 @@ func TestTradeToolsFromPreviewToWithdrawal(t *testing.T) {
 func TestTradeToolsSayWhenToSend(t *testing.T) {
 	tools := listTools(t, connectClient(t, New(nil, &Config{HasSleeperToken: true})))
 	for name, parts := range map[string][]string{
-		previewTrade:  {"evaluate_trade", "Show the user"},
-		proposeTrade:  {"cannot be undone", "agreed", "scheduled", pendingTrades, "Sleeper app"},
+		previewTrade:  {"evaluate_trade", "season that is over", "Show the user"},
+		proposeTrade:  {"cannot be undone", "agreed", "scheduled", "do not send the offer again", pendingTrades, "Sleeper app"},
 		pendingTrades: {cancelTrade, "Sleeper app"},
 		cancelTrade:   {"confirm=true", "decline"},
 	} {

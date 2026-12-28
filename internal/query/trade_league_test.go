@@ -1,6 +1,7 @@
 package query
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -14,7 +15,7 @@ import (
 // for it. The account 100 owns roster 1, whose first-round pick of 2027 is with Bob.
 var tradeLeagueFields = map[string]string{
 	"me": `{"user_id":"100"}`,
-	"league": `{"league_id":"lg-1","name":"Test Dynasty","season":"2026","status":"in_season","settings":
+	"league": `{"league_id":"lg-1","name":"Test Dynasty","sport":"nfl","season":"2026","status":"in_season","settings":
 		{"type":2,"pick_trading":1,"draft_rounds":5,"trade_deadline":99,"last_scored_leg":12}}`,
 	"rosters": `[{"roster_id":1,"owner_id":"100","players":["11","12","13","14","15","BUF"]},
 		{"roster_id":2,"owner_id":"200","co_owners":["250"],"players":["21","22","23","24"]},
@@ -126,6 +127,7 @@ func TestTeamNameFindsItsTeam(t *testing.T) {
 }
 
 func TestParseAskedPick(t *testing.T) {
+	league := newTestTradeLeague(t, nil)
 	for ref, want := range map[string]askedPick{
 		"2027 2nd":                   {Pick: models.Pick{Season: 2027, Round: 2}},
 		"2027 2nd (alice)":           {models.Pick{Season: 2027, Round: 2}, "alice"},
@@ -135,13 +137,53 @@ func TestParseAskedPick(t *testing.T) {
 		"2027 1st (Late)":            {Pick: models.Pick{Season: 2027, Round: 1, Tier: models.PickLate}}, // as evaluate_trade
 		"2027 1st (Late Round QB)":   {models.Pick{Season: 2027, Round: 1}, "Late Round QB"},
 	} {
-		if got, ok := parseAskedPick(ref); !ok || got != want {
+		if got, ok := league.parseAskedPick(ref); !ok || got != want {
 			t.Errorf("%q: got %+v, %v, want %+v", ref, got, ok, want)
 		}
 	}
 	for _, ref := range []string{"", "Josh Allen", "Josh Allen (alice)", "4984", "2027 (alice)", "alice's 2027 2nd"} {
-		if got, ok := parseAskedPick(ref); ok {
+		if got, ok := league.parseAskedPick(ref); ok {
 			t.Errorf("%q: got %+v, want no pick", ref, got)
+		}
+	}
+}
+
+// Taken for a tier or a filler, the name would be lost, and the pick of somebody else found.
+func TestParseAskedPickOfAManagerCalledLikeAPickWord(t *testing.T) {
+	league := newTestTradeLeague(t, map[string]string{
+		"users": `[{"user_id":"100","display_name":"Owner"},{"user_id":"200","display_name":"Rookie","metadata":{"team_name":"The Pick"}},
+			{"user_id":"300","display_name":"Mid"},{"user_id":"400","display_name":"carol","metadata":{"team_name":"mid"}}]`,
+	})
+	for ref, want := range map[string]askedPick{
+		"2027 1st (Rookie)":       {models.Pick{Season: 2027, Round: 1}, "Rookie"},
+		"2027 late 1st (rookie)":  {models.Pick{Season: 2027, Round: 1, Tier: models.PickLate}, "rookie"},
+		"2027 1st ( the pick )":   {models.Pick{Season: 2027, Round: 1}, "the pick"},
+		"2027 1st (Mid)":          {models.Pick{Season: 2027, Round: 1}, "Mid"},
+		"2027 1st (Late)":         {Pick: models.Pick{Season: 2027, Round: 1, Tier: models.PickLate}},
+		"2027 rookie 1st":         {Pick: models.Pick{Season: 2027, Round: 1}},
+		"2027 mid 1st (Owner)":    {models.Pick{Season: 2027, Round: 1, Tier: models.PickMid}, "Owner"},
+		"2027 early 1st (Rookie)": {models.Pick{Season: 2027, Round: 1, Tier: models.PickEarly}, "Rookie"},
+	} {
+		if got, ok := league.parseAskedPick(ref); !ok || got != want {
+			t.Errorf("%q: got %+v, %v, want %+v", ref, got, ok, want)
+		}
+	}
+}
+
+func TestTradesNeedAnNFLLeague(t *testing.T) {
+	for _, sport := range []string{`"nba"`, `null`} {
+		svc, fake := newTradeService(t, map[string]string{
+			"league": `{"league_id":"lg-1","sport":` + sport + `,"season":"2026","status":"in_season","settings":{"type":2,"pick_trading":1}}`,
+		})
+		// The database has NFL players only, and would name them for the ids of others.
+		if got, err := svc.PreviewTrade(t.Context(), tradeWithAlice("11", "21")); !errors.Is(err, errTradeSport) {
+			t.Errorf("%s: got the preview %v with error %v, want errTradeSport", sport, got, err)
+		}
+		if got, err := svc.PendingTrades(t.Context(), "lg-1"); !errors.Is(err, errTradeSport) {
+			t.Errorf("%s: got the trades %v with error %v, want errTradeSport", sport, got, err)
+		}
+		if sent := fake.sent(); len(sent) != 0 {
+			t.Errorf("%s: sent %v", sport, sent)
 		}
 	}
 }
@@ -164,7 +206,7 @@ func TestOriginalOwner(t *testing.T) {
 		"fifth round":                      {"2029 5th", me, me},
 		"a tier is only for the price":     {"2027 late 3rd", me, me},
 	} {
-		asked, ok := parseAskedPick(tc.ref)
+		asked, ok := league.parseAskedPick(tc.ref)
 		if !ok {
 			t.Fatalf("%s: %q is no pick", name, tc.ref)
 		}
@@ -205,11 +247,12 @@ func TestOriginalOwnerRefuses(t *testing.T) {
 			[]string{"no draft picks"},
 		},
 	} {
-		asked, ok := parseAskedPick(tc.ref)
+		league := newTestTradeLeague(t, tc.changes)
+		asked, ok := league.parseAskedPick(tc.ref)
 		if !ok {
 			t.Fatalf("%s: %q is no pick", name, tc.ref)
 		}
-		got, err := newTestTradeLeague(t, tc.changes).originalOwner(asked, tc.from)
+		got, err := league.originalOwner(asked, tc.from)
 		if err == nil {
 			t.Errorf("%s: got roster %d, want an error", name, got)
 			continue
