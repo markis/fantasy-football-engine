@@ -331,10 +331,10 @@ func (c *Config) resolveGoogleAuth() error {
 	if server.PublicURL == "" && server.GoogleAuth == (GoogleAuthConfig{}) {
 		return nil
 	}
-	origin := strings.TrimSuffix(strings.TrimSpace(server.PublicURL), "/")
-	id := strings.TrimSpace(server.GoogleAuth.ClientID)
-	domain := strings.ToLower(strings.TrimSpace(server.GoogleAuth.AllowedDomain))
-	if !isHTTPSOrigin(origin) || id == "" || domain == "" || strings.Contains(domain, "@") {
+	origin, ok := canonicalHTTPSOrigin(resolveEnvRef(server.PublicURL))
+	id := resolveEnvRef(server.GoogleAuth.ClientID)
+	domain := strings.ToLower(resolveEnvRef(server.GoogleAuth.AllowedDomain))
+	if !ok || id == "" || domain == "" || strings.Contains(domain, "@") {
 		return errGoogleAuth
 	}
 	server.PublicURL = origin
@@ -342,9 +342,13 @@ func (c *Config) resolveGoogleAuth() error {
 	return nil
 }
 
-func isHTTPSOrigin(s string) bool {
+func canonicalHTTPSOrigin(s string) (string, bool) {
+	s = strings.TrimSuffix(s, "/")
 	u, err := url.Parse(s)
-	return err == nil && u.Hostname() != "" && s == "https://"+u.Host
+	if err != nil || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") || !strings.EqualFold(s, "https://"+u.Host) {
+		return "", false
+	}
+	return "https://" + strings.TrimSuffix(strings.ToLower(u.Host), ":443"), true
 }
 
 // resolveMCPAuthToken resolves the optional Bearer token for /mcp: the config
@@ -353,11 +357,7 @@ func isHTTPSOrigin(s string) bool {
 // reference to an unset variable) is an error.
 func (c *Config) resolveMCPAuthToken() error {
 	configured, fromEnv := c.Server.MCPAuthToken, os.Getenv("FF_MCP_AUTH_TOKEN")
-	token := strings.TrimSpace(configured)
-	// Expanding a literal token that contains a "$" would cut it short.
-	if isEnvReference(token) {
-		token = strings.TrimSpace(expandEnv(token))
-	}
+	token := resolveEnvRef(configured)
 	if token == "" {
 		token = strings.TrimSpace(fromEnv)
 	}
@@ -371,6 +371,16 @@ func (c *Config) resolveMCPAuthToken() error {
 	}
 	c.Server.MCPAuthToken = token
 	return nil
+}
+
+// resolveEnvRef trims s and, when it is a single $VAR or ${VAR} reference,
+// expands it from the environment. Literal values containing "$" stay intact.
+func resolveEnvRef(s string) string {
+	s = strings.TrimSpace(s)
+	if isEnvReference(s) {
+		return strings.TrimSpace(expandEnv(s))
+	}
+	return s
 }
 
 // expandBraced replaces each ${VAR} with the environment variable's value and

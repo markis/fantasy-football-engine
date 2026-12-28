@@ -4,7 +4,7 @@
 server:
   mcpAddr: ":3100"          # MCP Streamable HTTP endpoint; use "127.0.0.1:3100" outside a container
   # mcpAuthToken: ""        # optional Bearer token for /mcp, or one "${VAR}" (or env FF_MCP_AUTH_TOKEN)
-  # publicUrl: "https://ff.example.com"  # Google sign-in for /mcp: all three settings, or none of them
+  # publicUrl: "https://ff.example.com"  # Google sign-in for /mcp: all three settings (or "${VAR}"), or none of them
   # googleAuth:
   #   clientId: "<id>.apps.googleusercontent.com"  # the OAuth client that the MCP clients use
   #   allowedDomain: "example.com"                 # accounts with a verified address in this domain

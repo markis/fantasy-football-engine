@@ -265,12 +265,21 @@ func TestServerConfig_GoogleAuth(t *testing.T) {
 	const url, id, domain = "https://ff.example", "id", "rkis.cc"
 	for _, tt := range []struct {
 		name, url, id, domain string
+		wantURL               string
 		wantEnabled, wantErr  bool
 	}{
 		{name: "absent"},
-		{name: "complete", url: url, id: id, domain: domain, wantEnabled: true},
-		{name: "normalized", url: " https://ff.example/ ", id: " id ", domain: " RKIS.cc ", wantEnabled: true},
-		// Partly set must not start the server with /mcp open.
+		{name: "complete", url: url, id: id, domain: domain, wantURL: url, wantEnabled: true},
+		{name: "normalized", url: " HTTPS://FF.Example:443/ ", id: " id ", domain: " RKIS.cc ", wantURL: url, wantEnabled: true},
+		{name: "custom port", url: "https://FF.Example:8443/", id: id, domain: domain, wantURL: "https://ff.example:8443", wantEnabled: true},
+		{
+			name: "env references", url: "${FF_TEST_PUBLIC_URL}", id: "${FF_TEST_GOOGLE_ID}",
+			domain: "$FF_TEST_GOOGLE_DOMAIN", wantURL: url, wantEnabled: true,
+		},
+		// Partly set or unresolved references must not start the server with /mcp open or broken.
+		{name: "unset URL ref", url: "${FF_TEST_GOOGLE_UNSET}", id: id, domain: domain, wantErr: true},
+		{name: "unset client ref", url: url, id: "${FF_TEST_GOOGLE_UNSET}", domain: domain, wantErr: true},
+		{name: "unset domain ref", url: url, id: id, domain: "${FF_TEST_GOOGLE_UNSET}", wantErr: true},
 		{name: "no URL", id: id, domain: domain, wantErr: true},
 		{name: "no client", url: url, domain: domain, wantErr: true},
 		{name: "no domain", url: url, id: id, wantErr: true},
@@ -281,10 +290,15 @@ func TestServerConfig_GoogleAuth(t *testing.T) {
 		{name: "path", url: "https://ff.example/mcp", id: id, domain: domain, wantErr: true},
 		{name: "no scheme", url: "ff.example", id: id, domain: domain, wantErr: true},
 		{name: "no host", url: "https://:443", id: id, domain: domain, wantErr: true},
+		{name: "empty port", url: "https://ff.example:", id: id, domain: domain, wantErr: true},
 		{name: "address for a domain", url: url, id: id, domain: "@rkis.cc", wantErr: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("SLEEPER_USER_ID", "42")
+			t.Setenv("FF_TEST_PUBLIC_URL", " https://FF.Example:443/ ")
+			t.Setenv("FF_TEST_GOOGLE_ID", " id ")
+			t.Setenv("FF_TEST_GOOGLE_DOMAIN", " RKIS.cc ")
+			t.Setenv("FF_TEST_GOOGLE_UNSET", "")
 			raw := "server:\n  mcpAddr: \":3100\"\n"
 			if tt.name != "absent" {
 				raw += fmt.Sprintf("  publicUrl: %q\n  googleAuth:\n    clientId: %q\n    allowedDomain: %q\n", tt.url, tt.id, tt.domain)
@@ -307,8 +321,8 @@ func TestServerConfig_GoogleAuth(t *testing.T) {
 				t.Errorf("Enabled() = %v, want %v", got, tt.wantEnabled)
 			}
 			want := GoogleAuthConfig{ClientID: id, AllowedDomain: domain}
-			if tt.wantEnabled && (cfg.Server.PublicURL != url || cfg.Server.GoogleAuth != want) {
-				t.Errorf("got %q and %+v, want %q and %+v", cfg.Server.PublicURL, cfg.Server.GoogleAuth, url, want)
+			if tt.wantEnabled && (cfg.Server.PublicURL != tt.wantURL || cfg.Server.GoogleAuth != want) {
+				t.Errorf("got %q and %+v, want %q and %+v", cfg.Server.PublicURL, cfg.Server.GoogleAuth, tt.wantURL, want)
 			}
 		})
 	}
