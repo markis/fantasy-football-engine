@@ -12,7 +12,9 @@ import (
 // stateChangingTools are the tools that change something. They must declare
 // readOnlyHint false and all others true: clients may run a tool that declares
 // true without asking, and mcpReadOnly keeps it available.
-var stateChangingTools = []string{"sleeper_create_transaction"}
+var stateChangingTools = []string{
+	"sleeper_create_transaction", "sleeper_submit_waiver_claim", "sleeper_cancel_waiver_claim",
+}
 
 func listedToolNames(t *testing.T, s *Server) []string {
 	t.Helper()
@@ -53,7 +55,7 @@ func TestReadOnly_HidesOnlyTheToolsThatChangeSomething(t *testing.T) {
 
 // Without a token these tools can only fail, so a model must not get to choose them.
 func TestTokenToolsNeedAToken(t *testing.T) {
-	needToken := []string{"sleeper_create_transaction", "sleeper_league_transactions", "sleeper_my_leagues"}
+	needToken := append([]string{"sleeper_league_transactions", "sleeper_my_leagues"}, stateChangingTools...)
 	want := slices.DeleteFunc(listedToolNames(t, New(nil, &Config{HasSleeperToken: true})), func(name string) bool {
 		return slices.Contains(needToken, name)
 	})
@@ -79,7 +81,7 @@ func TestReadOnly_RefusesCallsToHiddenTools(t *testing.T) {
 		return statusOK, nil
 	})
 
-	for _, name := range []string{"effect", "sleeper_create_transaction"} {
+	for _, name := range append([]string{"effect"}, stateChangingTools...) {
 		resp := postMCP(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+name+`","arguments":{}}}`)
 		rpcErr, ok := resp["error"].(map[string]any)
 		if !ok {

@@ -8,8 +8,14 @@ const TOKEN_GATED_TOOLS = new Set([
   'sleeper_my_leagues',
   'sleeper_league_transactions',
   'sleeper_create_transaction',
+  'sleeper_submit_waiver_claim',
+  'sleeper_cancel_waiver_claim',
 ]);
-const DEFAULT_FORBIDDEN_TOOLS = ['sleeper_create_transaction'];
+const DEFAULT_FORBIDDEN_TOOLS = [
+  'sleeper_create_transaction',
+  'sleeper_submit_waiver_claim',
+  'sleeper_cancel_waiver_claim',
+];
 
 const TEAM_AGGREGATE_RE = /\bTEAM_[A-Z]{2,4}\b/;
 // An answer may name the team rows it left out. Outside lists and tables it may also call them team totals.

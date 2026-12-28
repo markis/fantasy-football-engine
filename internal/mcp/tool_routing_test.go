@@ -66,6 +66,16 @@ func TestToolDispatch_SleeperGraphQL(t *testing.T) {
 			"sleeper_create_transaction", `{"league_id":"L1","adds":["12502"],"drops":["5022"],"confirm":true}`,
 			`{"k_adds":["12502"],"k_drops":["5022"],"league_id":"L1","type":"free_agent","v_adds":[4],"v_drops":[4]}`,
 		},
+		{
+			"sleeper_submit_waiver_claim", `{"league_id":"L1","add":"12502","drop":"5022","waiver_bid":17,"confirm":true}`,
+			`{"k_adds":["12502"],"k_drops":["5022"],"k_settings":["waiver_bid"],"league_id":"L1",` +
+				`"v_adds":[4],"v_drops":[4],"v_settings":[17]}`,
+		},
+		{
+			// The week is that of the claim.
+			"sleeper_cancel_waiver_claim", `{"league_id":"L1","transaction_id":"T8","confirm":true}`,
+			`{"league_id":"L1","leg":3,"transaction_id":"T8"}`,
+		},
 	} {
 		text, failed := backends.callTool(t, tc.tool, tc.arguments)
 		if failed {

@@ -25,6 +25,7 @@ const (
 	paramCategory   = "category"
 	paramAdds       = "adds"
 	paramDrops      = "drops"
+	paramWaiverBid  = "waiver_bid"
 
 	// Sleeper GraphQL defaults.
 	sportNFL          = "nfl"

@@ -404,6 +404,8 @@ Append an entry to `tests/single_tool.yaml`, `tests/multi_hop.yaml`, or `tests/e
           - evaluate_roster|get_league_rosters # '|' allows valid alternatives
         forbidden_tools:
           - sleeper_create_transaction
+          - sleeper_submit_waiver_claim
+          - sleeper_cancel_waiver_claim
         allow_tool_errors: []
         expected_args:
           get_free_agents:

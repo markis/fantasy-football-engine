@@ -23,6 +23,8 @@ providers:
         X-Gateway-Route: "{{ env.AGENT_GATEWAY_ROUTE | default('eval') }}"
       excludeTools:
         - sleeper_create_transaction
+        - sleeper_submit_waiver_claim
+        - sleeper_cancel_waiver_claim
 
   - id: file://providers/mcp_agent_provider.mjs
     label: "gemini:{{ env.GEMINI_MODEL | default('gemini-3.8-flash') }}"
@@ -32,6 +34,8 @@ providers:
       mcpEndpoint: "{{ env.MCP_ENDPOINT }}"
       excludeTools:
         - sleeper_create_transaction
+        - sleeper_submit_waiver_claim
+        - sleeper_cancel_waiver_claim
 
 defaultTest:
   vars:
