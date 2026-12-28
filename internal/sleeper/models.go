@@ -261,9 +261,14 @@ type TradeDraftPick struct {
 
 var errTradePickDecode = errors.New("unreadable draft pick in a trade")
 
-// UnmarshalJSON reads both forms that Sleeper has for a pick in a trade: the object of
-// its REST API, and the string of its GraphQL API, which is "original owner,season,round,
-// new owner,previous owner" with roster ids for the owners. Any other string is an error:
+// String returns the pick as Sleeper's GraphQL API writes it: "original owner,season,round,
+// new owner,previous owner", with roster ids for the owners.
+func (p TradeDraftPick) String() string {
+	return fmt.Sprintf("%d,%s,%d,%d,%d", p.RosterID, p.Season, p.Round, p.OwnerID, p.PreviousOwnerID)
+}
+
+// UnmarshalJSON reads both forms that Sleeper has for a pick in a trade: the object of its
+// REST API, and the string of its GraphQL API, see String. Any other string is an error:
 // with a part of it read as 0, it would name another pick.
 func (p *TradeDraftPick) UnmarshalJSON(b []byte) error {
 	if string(b) == jsonNull {
