@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -111,6 +112,35 @@ func TestLeagueTradesRefusesAnIncompleteReply(t *testing.T) {
 	fake := newGraphQLFake(t, "tok", ok(`{"data":{"me":null,"open":null},"errors":[{"code":"unauthorized","message":"Unauthorized"}]}`))
 	if _, err := fake.client.LeagueTrades(t.Context(), "lg-1"); !errors.Is(err, ErrGraphQLUnauthorized) {
 		t.Errorf("rejected token: got %v, want ErrGraphQLUnauthorized", err)
+	}
+}
+
+// It can be in a trade of two other teams, and must not keep the user from their own offers.
+func TestLeagueTradesKeepsAPickThatIsNotReadable(t *testing.T) {
+	fake := newGraphQLFake(t, "tok", ok(leagueTradesReply(map[string]string{"open": `[
+		{"transaction_id":"5","type":"trade","draft_picks":["4,2027,1,3,4","4,2027,1,3,4,0",null,7,"3,2028,2,4,3"]},
+		{"transaction_id":"6","type":"trade","draft_picks":null},{"transaction_id":"7","type":"trade","draft_picks":[]}]`})))
+	got, err := fake.client.LeagueTrades(t.Context(), "lg-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Open) != 3 || got.Open[0].TxnID != "5" || got.Open[2].TxnID != "7" {
+		t.Fatalf("got the trades %+v, want all three", got.Open)
+	}
+	picks := make([]string, len(got.Open[0].DraftPicks))
+	for i, pick := range got.Open[0].DraftPicks {
+		picks[i] = pick.String()
+	}
+	if want := []string{"4,2027,1,3,4", "3,2028,2,4,3"}; !slices.Equal(picks, want) {
+		t.Errorf("got the picks %q, want %q", picks, want)
+	}
+	if want := []any{"4,2027,1,3,4,0", nil, 7}; !equalJSON(got.Open[0].UnknownPicks, want) {
+		t.Errorf("got the unknown picks %s, want %v", got.Open[0].UnknownPicks, want)
+	}
+	for _, txn := range got.Open[1:] {
+		if len(txn.DraftPicks)+len(txn.UnknownPicks) != 0 {
+			t.Errorf("got the picks %v and %s in the trade %s without any", txn.DraftPicks, txn.UnknownPicks, txn.TxnID)
+		}
 	}
 }
 

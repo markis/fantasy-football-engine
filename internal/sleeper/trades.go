@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 
 	"ff-engine/internal/util"
@@ -78,19 +79,45 @@ func (c *GraphQLClient) LeagueTrades(ctx context.Context, leagueID string) (*Lea
 	var me struct {
 		UserID string `json:"user_id"`
 	}
+	var open []openTrade
 	err = decodeFields(fields, map[string]any{
 		"me": &me, "league": &trades.League, "rosters": &trades.Rosters, "users": &trades.Users,
-		"picks": &trades.Picks, "open": &trades.Open,
+		"picks": &trades.Picks, "open": &open,
 	})
 	if err != nil {
 		return nil, err
 	}
 	trades.UserID = me.UserID
+	for i := range open {
+		trades.Open = append(trades.Open, open[i].transaction(leagueID))
+	}
 	trades.MyRosterID, err = ownRosterID(trades.Rosters, me.UserID, leagueID)
 	if err != nil {
 		return nil, err
 	}
 	return &trades, nil
+}
+
+// openTrade is a trade that can be read although a pick in it cannot. Between other teams, or
+// next to an offer of the account, one such pick must not hide everything else.
+type openTrade struct {
+	Transaction
+	DraftPicks []json.RawMessage `json:"draft_picks"`
+}
+
+func (t *openTrade) transaction(leagueID string) Transaction {
+	txn := t.Transaction
+	for _, raw := range t.DraftPicks {
+		var pick TradeDraftPick
+		if !isJSONNull(raw) && json.Unmarshal(raw, &pick) == nil {
+			txn.DraftPicks = append(txn.DraftPicks, pick)
+			continue
+		}
+		slog.Warn("sleeper: unreadable draft pick in an open trade",
+			"league_id", leagueID, "transaction_id", string(txn.TxnID), "pick", string(raw))
+		txn.UnknownPicks = append(txn.UnknownPicks, raw)
+	}
+	return txn
 }
 
 // decodeFields decodes fields of a response by alias, and wants every one of them. Sleeper
@@ -202,6 +229,11 @@ func (l *League) beforeSeason() bool {
 	return status == leaguePreDraft || status == leagueDrafting
 }
 
+// Drafting reports whether a draft of the league is under way.
+func (l *League) Drafting() bool {
+	return util.ValueOrEmpty(l.Status) == leagueDrafting
+}
+
 // SeasonOver reports whether the last week of the league is over.
 func (l *League) SeasonOver() bool {
 	return util.ValueOrEmpty(l.Status) == leagueComplete
@@ -239,22 +271,26 @@ func (l *League) TradesClosed() string {
 	}
 }
 
+// FirstDraft reports whether the draft for a season is the first one of the league, and not over
+// yet. It fills the teams, and has other rounds than the drafts after it.
+func (l *League) FirstDraft(season int) bool {
+	previous := string(util.ValueOrEmpty(l.PreviousLeagueID))
+	return l.beforeSeason() && (previous == "" || previous == "0") &&
+		strconv.Itoa(season) == string(util.ValueOrEmpty(l.Season))
+}
+
 // RookieDraft reports whether the league drafts only rookies for a season, as the trade values of
 // picks assume. A dynasty does, except in its first draft. The others draft everybody.
 func (l *League) RookieDraft(season int) bool {
-	if l.Settings == nil || l.Settings.Type != leagueTypeDynasty {
-		return false
-	}
-	previous := string(util.ValueOrEmpty(l.PreviousLeagueID))
-	isFirst := l.beforeSeason() && (previous == "" || previous == "0")
-	return !isFirst || strconv.Itoa(season) != string(util.ValueOrEmpty(l.Season))
+	return l.Settings != nil && l.Settings.Type == leagueTypeDynasty && !l.FirstDraft(season)
 }
 
 // PickWindow is the range of draft picks that the teams of a league can trade: rounds 1 to
 // Rounds of the drafts from FirstSeason to LastSeason. Without any it is zero.
 type PickWindow struct{ FirstSeason, LastSeason, Rounds int }
 
-// TradablePicks returns the draft picks that can be traded in the league.
+// TradablePicks returns the draft picks that can be traded in the league. A FirstDraft can have
+// more rounds: only the draft itself says how many.
 func (l *League) TradablePicks() PickWindow {
 	season, err := strconv.Atoi(string(util.ValueOrEmpty(l.Season)))
 	if err != nil || l.Settings == nil || l.Settings.PickTrading == 0 {

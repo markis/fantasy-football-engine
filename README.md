@@ -194,8 +194,9 @@ owner. `sleeper_propose_trade` takes the same offer again with the `preview_code
 preview, and refuses any other.
 
 - `give` and `get` are players by name or Sleeper ID, and picks such as `2027 2nd`. Names count only among the players of the team that gives them. If a team has several picks of a round, name the original owner: `2027 2nd (alice)`
-- An offer needs `allow_overpay` if you give over 2,000 more in trade value than you get, or anything without a trade value. A pick has one if the draft is for rookies, so not in a startup draft or a keeper league, and no source has one after the fourth round
-- The preview has a warning if an item is in another open trade. The same offer cannot be open twice
+- An offer needs `allow_overpay` if you give over 2,000 more in trade value than you get, or anything without a trade value. A pick has one if the draft is for rookies, so not in a startup draft or a keeper league, and no source has one after the fourth round. In a redraft league every offer needs `allow_overpay`, because the values are for dynasty leagues
+- The preview has a warning if an item is in another open trade, and during a draft if one of its picks may be used already
+- An offer that is open already is refused, and so is one to a team without an owner
 - An offer is sent once. If Sleeper's answer does not have the same terms, the offer is withdrawn. If there is no answer, look at `sleeper_pending_trades` and in the Sleeper app before you send it again
 - Between the season and the renewal of a dynasty or keeper league, the preview has a warning: Sleeper [says](https://support.sleeper.com/en/articles/3978678) that moves of that time are lost, so trade in the renewed league
 - Accepting and declining stay in the Sleeper app, and so do offers with FAAB, with an expiry or among three teams
@@ -249,15 +250,15 @@ valid numeric `userId` is configured.
 `assess_teams` job assesses, and the FantasyCalc market that prices their players.
 When omitted, the job assesses nothing and the tools use Dynasty Daddy values.
 
-`evaluate_roster`, `evaluate_league`, `evaluate_trade`, `get_free_agents` and
-`get_league_rosters` price a league from one source: its FantasyCalc market in
-`sleeper.leagues`, or else Dynasty Daddy. Each result names it in `source`, `format`
-(`1QB` or `superflex`) and `as_of`, the day of the values.
+`evaluate_roster`, `evaluate_league`, `evaluate_trade`, `get_free_agents`,
+`get_league_rosters` and the [trade offers](#trade-offers) price a league from one source:
+its FantasyCalc market in `sleeper.leagues`, or else Dynasty Daddy. Each result names it in
+`source`, `format` (`1QB` or `superflex`) and `as_of`, the day of the values.
 
 A market has one format. Without a market, the tools use superflex values in leagues
 that can start two quarterbacks. They take that from `numQbs` in `sleeper.leagues`,
 or else from the lineup that Sleeper has for the league, and a `superflex` argument
-overrides it.
+overrides it. The trade offers have no such argument.
 
 The sources also price the draft picks of the next three rookie drafts. Without a
 tier (`early`, `mid` or `late`), `evaluate_trade` prices a pick as a mid one and marks
@@ -279,7 +280,7 @@ UPDATE leaguemate_transaction SET is_owner_league = EXISTS (
 ```
 
 The Sleeper GraphQL token is optional. Stats and scores work without it;
-the league, transaction and roster tools need a session token for your
+the league, transaction, roster and trade offer tools need a session token for your
 account, and are not listed without one. Copy the `authorization` header value from a logged-in Sleeper
 browser session into the secret file named by `sleeper.tokenSecret`
 (`secrets/sleeper-token` by default), and uncomment `sleeper-token` in

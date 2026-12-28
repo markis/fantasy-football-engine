@@ -26,6 +26,14 @@ import (
 // player often costs more.
 const overpayLimit = 2000
 
+// offerTime is how long ProposeTrade can take until the offer goes out. Callers give up after a
+// minute or two. One that goes out later would be open without anybody knowing.
+var offerTime = 30 * time.Second
+
+// offerDynastyValues is why no value tells what a player is worth in a redraft league.
+const offerDynastyValues = "the trade values are for dynasty leagues. In this league nobody keeps players for the " +
+	"next season, so an older one can be worth far more"
+
 var (
 	errOfferPartnerRequired = errors.New("partner is required: the manager to trade with")
 	errOfferOneSided        = errors.New("an offer needs at least one player or pick on each side")
@@ -110,8 +118,8 @@ func (s *Service) PreviewTrade(ctx context.Context, req *TradeOfferRequest) (map
 }
 
 // ProposeTrade sends an offer that PreviewTrade has shown. The other manager can accept it from
-// then on, and nothing asks the user again. If Sleeper does not confirm just these terms, the
-// offer is withdrawn.
+// then on, and nothing asks the user again. If Sleeper has other terms then, the offer is
+// withdrawn. The error says so if that fails, or if nobody knows whether the offer went out.
 func (s *Service) ProposeTrade(ctx context.Context, req *TradeOfferRequest) (map[string]any, error) {
 	if err := validateOffer(req); err != nil {
 		return nil, err
@@ -120,12 +128,17 @@ func (s *Service) ProposeTrade(ctx context.Context, req *TradeOfferRequest) (map
 	if code == "" {
 		return nil, errOfferCodeRequired
 	}
+	ctx, cancel := context.WithTimeout(ctx, offerTime)
+	defer cancel()
 	// One at a time: a second call for the same offer has to find the first one open.
 	s.offerMu.Lock()
 	defer s.offerMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%w: another offer took too long: %w", errOfferBlocked, err)
+	}
 	offer, err := s.resolveOffer(ctx, req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errOfferBlocked, err)
 	}
 	switch {
 	case offer.blocked != "":
@@ -194,7 +207,7 @@ func (s *Service) resolveOffer(ctx context.Context, req *TradeOfferRequest) (*tr
 	if partner == league.MyRosterID {
 		return nil, fmt.Errorf("%w: %s", errOfferOwnTeam, league.teamName(partner))
 	}
-	values, err := s.leagueValues(ctx, leagueID, nil)
+	values, err := s.leagueValues(ctx, leagueID, s.lineupSuperflex(leagueID, &league.League))
 	if err != nil {
 		return nil, err
 	}
@@ -219,20 +232,33 @@ func (s *Service) resolveOffer(ctx context.Context, req *TradeOfferRequest) (*tr
 	offer.view = values.compareSides(&give, &get)
 	offer.view[colLeagueID], offer.view["league"] = leagueID, string(util.ValueOrEmpty(league.League.Name))
 	offer.view["you"], offer.view[colPartner] = league.teamName(league.MyRosterID), league.teamName(partner)
-	offer.overpay = overpayReason(&give, &get, unknown)
-	offer.compareWithOpenTrades(league.openTrades(time.Now()))
-	if league.League.SeasonOver() {
-		offer.warnings = append(offer.warnings,
-			"the season of this league is over. Sleeper says that what changes before the league is renewed is lost with "+
-				"the new season, so trade in the renewed league instead")
+	offer.overpay = overpayReason(&league.League, &give, &get, unknown)
+	if !league.League.KeepsPlayers() {
+		offer.view["recommendation"] = "unclear: " + offerDynastyValues
 	}
+	offer.compareWithOpenTrades(league.openTrades(time.Now()))
+	offer.compareWithSeason()
 	if len(offer.warnings) > 0 {
 		offer.view["warnings"] = offer.warnings
+	}
+	if !league.hasOwner(partner) {
+		offer.blocked = league.teamName(partner) + " has no owner who could accept it. The commissioner has to assign one first"
 	}
 	if closed := league.League.TradesClosed(); closed != "" {
 		offer.blocked = closed
 	}
 	return offer, nil
+}
+
+// lineupSuperflex returns for leagueValues whether the lineup of a league can hold two
+// quarterbacks. It is nil if that does not count, because the format is configured, or if Sleeper
+// did not send the lineup.
+func (s *Service) lineupSuperflex(leagueID string, league *sleeper.League) *bool {
+	configured := s.leagueFormats[leagueID]
+	if configuredQbs(&configured) > 0 || len(league.RosterPositions) == 0 {
+		return nil
+	}
+	return new(league.StartsTwoQuarterbacks())
 }
 
 // resolveOfferSide adds what one team gives to the other to the terms and items of an offer,
@@ -401,43 +427,99 @@ func (s *Service) resolvePick(
 
 // overpayReason says why an offer needs AllowOverpay, or "" if it does not. unknown are the
 // items that the user gives without a trade value: they can be worth anything. Such an item on
-// the other side counts as nothing.
-func overpayReason(give, get *pricedSide, unknown []string) string {
+// the other side counts as nothing. In a redraft league, the values do not fit.
+func overpayReason(league *sleeper.League, give, get *pricedSide, unknown []string) string {
+	var reasons []string
+	if extra := give.total - get.total; extra > overpayLimit {
+		reason := fmt.Sprintf("you give %d more than you get, and the limit is %d", extra, overpayLimit)
+		if !give.priced || !get.priced {
+			reason += ", not counting what has no trade value"
+		}
+		reasons = append(reasons, reason)
+	}
 	if len(unknown) > 0 {
-		return "no trade value is known for what you give: " + strings.Join(unknown, ", ")
+		names := strings.Join(slices.Sorted(slices.Values(unknown)), ", ") // in any order, it is the same offer
+		reasons = append(reasons, "no trade value is known for what you give: "+names)
 	}
-	extra := give.total - get.total
-	if extra <= overpayLimit {
-		return ""
+	if !league.KeepsPlayers() {
+		reasons = append(reasons, offerDynastyValues)
 	}
-	reason := fmt.Sprintf("you give %d more than you get, and the limit is %d", extra, overpayLimit)
-	if !get.priced {
-		reason += ", not counting what has no trade value"
-	}
-	return reason
+	return strings.Join(reasons, "; ")
 }
 
 // compareWithOpenTrades looks for the items of an offer in the open trades of the league. The
-// very same trade blocks the offer, and any other with one of the items is a warning.
+// very same trade blocks the offer, also if only a pick that is not readable leaves that open.
+// Any other with one of the items is a warning.
 func (o *tradeOffer) compareWithOpenTrades(open []sleeper.Transaction) {
 	for i := range open {
 		txn := &open[i]
-		if slices.Equal(transactionLines(txn), o.lines()) {
+		switch {
+		case slices.Equal(transactionLines(txn), o.lines()):
 			o.blocked = "the same trade is there already: " + o.league.describeTrade(txn)
 			if txn.Status == txnStatusProposed && o.league.creatorTeam(txn) == o.partner {
 				o.blocked += ", which you can accept in the Sleeper app"
 			}
-			continue
+		case o.mayBe(txn):
+			o.blocked = fmt.Sprintf("the same trade may be there already: %s. Look at it in the Sleeper app, because its picks "+
+				"are not readable here: %s", o.league.describeTrade(txn), txn.UnknownPicks)
+		default:
+			o.compareItems(txn)
 		}
-		var shared []string
-		for _, item := range o.items {
-			if item.isIn(txn) {
-				shared = append(shared, item.name)
-			}
+	}
+}
+
+// mayBe reports whether an open trade can be the offer itself: it is between the same two teams
+// and has as many picks, of which not all are readable, and everything else in it is the same.
+func (o *tradeOffer) mayBe(txn *sleeper.Transaction) bool {
+	if len(txn.UnknownPicks) == 0 || len(txn.DraftPicks)+len(txn.UnknownPicks) != len(o.terms.Picks) ||
+		len(txn.RosterIDs) != 2 || !slices.Contains(txn.RosterIDs, o.league.MyRosterID) || !slices.Contains(txn.RosterIDs, o.partner) {
+		return false
+	}
+	readable := *txn
+	readable.UnknownPicks = nil
+	lines, want := transactionLines(&readable), o.lines()
+	isOther := func(line string) bool { return !slices.Contains(want, line) }
+	return len(lines)+len(txn.UnknownPicks) == len(want) && !slices.ContainsFunc(lines, isOther)
+}
+
+// compareItems adds a warning if an open trade has an item of the offer, or can have a pick of it.
+func (o *tradeOffer) compareItems(txn *sleeper.Transaction) {
+	var shared []string
+	for _, item := range o.items {
+		if item.isIn(txn) {
+			shared = append(shared, item.name)
 		}
-		if len(shared) > 0 {
-			o.warnings = append(o.warnings, "also in "+o.league.describeTrade(txn)+": "+strings.Join(shared, ", "))
+	}
+	if len(shared) > 0 {
+		o.warnings = append(o.warnings, "also in "+o.league.describeTrade(txn)+": "+strings.Join(shared, ", "))
+	}
+	isInOffer := func(rosterID int) bool { return rosterID == o.league.MyRosterID || rosterID == o.partner }
+	if len(txn.UnknownPicks) > 0 && len(o.terms.Picks) > 0 && slices.ContainsFunc(txn.RosterIDs, isInOffer) {
+		o.warnings = append(o.warnings, fmt.Sprintf("a pick may also be in %s, because its picks are not readable here: %s",
+			o.league.describeTrade(txn), txn.UnknownPicks))
+	}
+}
+
+// compareWithSeason adds a warning if the season makes the offer doubtful.
+func (o *tradeOffer) compareWithSeason() {
+	league := &o.league.League
+	if league.SeasonOver() {
+		o.warnings = append(o.warnings,
+			"the season of this league is over. Sleeper says that what changes before the league is renewed is lost with "+
+				"the new season, so trade in the renewed league instead")
+	}
+	if !league.Drafting() {
+		return
+	}
+	var picks []string
+	for _, item := range o.items {
+		if item.pick != nil && item.pick.Season == util.ValueOrEmpty(league.Season) {
+			picks = append(picks, item.name)
 		}
+	}
+	if len(picks) > 0 {
+		o.warnings = append(o.warnings, "the draft is under way, and a pick may be used already. Look at the draft in the "+
+			"Sleeper app first: "+strings.Join(picks, ", "))
 	}
 }
 
@@ -479,6 +561,9 @@ func transactionLines(txn *sleeper.Transaction) []string {
 	lines := tradeLines(txn.Adds, txn.Drops, txn.DraftPicks)
 	if faab, isList := txn.WaiverBudget.([]any); txn.WaiverBudget != nil && (!isList || len(faab) > 0) {
 		lines = append(lines, fmt.Sprintf("FAAB %v", txn.WaiverBudget))
+	}
+	for _, pick := range txn.UnknownPicks {
+		lines = append(lines, "pick "+string(pick))
 	}
 	return lines
 }

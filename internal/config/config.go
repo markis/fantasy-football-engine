@@ -119,7 +119,7 @@ type SleeperConfig struct {
 
 	// Token is the account's session token for the GraphQL API, read from
 	// the secret file named by TokenSecret. Without one the account-scoped
-	// tools (my leagues, transactions, roster moves) are unavailable.
+	// tools (my leagues, transactions, roster moves, trade offers) are unavailable.
 	Token       string `yaml:"token"`
 	TokenSecret string `default:"sleeper-token" yaml:"tokenSecret"`
 }

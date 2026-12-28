@@ -248,6 +248,10 @@ type Transaction struct {
 	Metadata      map[string]any   `json:"metadata"`
 	Created       *EpochMs         `json:"created"`
 	StatusUpdated *EpochMs         `json:"status_updated"`
+
+	// UnknownPicks has those of the draft_picks that are in no known form, as Sleeper sent them.
+	// Only the open trades of LeagueTrades have any. Elsewhere, such a pick is an error.
+	UnknownPicks []json.RawMessage `json:"-"`
 }
 
 // TradeDraftPick is one entry in a transaction's draft_picks array.

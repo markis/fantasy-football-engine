@@ -56,9 +56,10 @@ func (s *Server) registerTradeTools() {
 		Description: "Preview a trade offer to another manager in one of your Sleeper leagues. It sends nothing. Use it when " +
 			"the user wants to make an offer; to judge a trade, use evaluate_trade. It reads the current rosters and picks from " +
 			"Sleeper and returns every player and pick that would change hands, a pick with its original_owner, with trade " +
-			"values and value_delta (positive if the user gives more). " + descValueSource + "warnings name other open " +
-			"trades with one of the items, or a season that is over. An offer that is blocked cannot be sent; any other has " +
-			"a preview_code for sleeper_propose_trade. Show the user the whole preview and ask before you send the offer.",
+			"values and value_delta (positive if the user gives more). If an item has no trade value, there is no " +
+			"value_delta. " + descValueSource + "warnings name other open trades with one of the items, picks of a draft " +
+			"that is under way, or a season that is over. An offer that is blocked cannot be sent; any other has a " +
+			"preview_code for sleeper_propose_trade. Show the user the whole preview and ask before you send the offer.",
 		InputSchema: tradeOfferSchema[tradeOfferArgs](nil),
 		Annotations: readOnly,
 	}, func(ctx context.Context, in tradeOfferArgs) (any, error) {

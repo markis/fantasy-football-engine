@@ -42,7 +42,8 @@ func (s *Service) EvaluateTrade(
 	return result, nil
 }
 
-// compareSides returns the items of both sides of a trade, their totals and the difference.
+// compareSides returns the items of both sides of a trade and their totals, and the difference if
+// every item has a value.
 func (v valueSource) compareSides(give, get *pricedSide) map[string]any {
 	result := map[string]any{
 		"give":           give.items,

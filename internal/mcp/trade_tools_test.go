@@ -142,7 +142,7 @@ func TestTradeToolsFromPreviewToWithdrawal(t *testing.T) {
 func TestTradeToolsSayWhenToSend(t *testing.T) {
 	tools := listTools(t, connectClient(t, New(nil, &Config{HasSleeperToken: true})))
 	for name, parts := range map[string][]string{
-		previewTrade:  {"evaluate_trade", "season that is over", "Show the user"},
+		previewTrade:  {"evaluate_trade", "there is no value_delta", "season that is over", "draft that is under way", "Show the user"},
 		proposeTrade:  {"cannot be undone", "agreed", "scheduled", "do not send the offer again", pendingTrades, "Sleeper app"},
 		pendingTrades: {cancelTrade, "Sleeper app"},
 		cancelTrade:   {"confirm=true", "decline"},

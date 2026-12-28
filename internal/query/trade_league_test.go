@@ -241,6 +241,29 @@ func TestOriginalOwnerRefuses(t *testing.T) {
 			"2027 5th", me,
 			[]string{"2027 5th", "1 to 4"},
 		},
+		// It has the rounds of its own draft, not those of the later ones.
+		"first draft": {
+			map[string]string{"league": `{"season":"2026","status":"pre_draft","settings":{"type":2,"pick_trading":1,"draft_rounds":4}}`},
+			"2026 5th", me,
+			[]string{"2026 5th", "first draft", "an auction has none", "Sleeper app"},
+		},
+		"first draft of a keeper league": {
+			map[string]string{"league": `{"season":"2026","status":"drafting","previous_league_id":"0","roster_positions":["QB","RB"],
+				"settings":{"type":1,"pick_trading":1}}`},
+			"2026 3rd", me,
+			[]string{"2026 3rd", "first draft", "Sleeper app"},
+		},
+		"the draft after the first": {
+			map[string]string{"league": `{"season":"2026","status":"pre_draft","settings":{"type":2,"pick_trading":1,"draft_rounds":4}}`},
+			"2027 5th", me,
+			[]string{"2027 5th", "2026 to 2028", "1 to 4"},
+		},
+		"not the first draft": {
+			map[string]string{"league": `{"season":"2026","status":"pre_draft","previous_league_id":"7",
+				"settings":{"type":2,"pick_trading":1,"draft_rounds":4}}`},
+			"2026 5th", me,
+			[]string{"2026 5th", "2026 to 2028", "1 to 4"},
+		},
 		"no trading of picks": {
 			map[string]string{"league": `{"season":"2026","status":"in_season","settings":{"type":2}}`},
 			"2027 1st", me,
@@ -281,6 +304,18 @@ func TestPickName(t *testing.T) {
 	}
 }
 
+// A caller copies the name of a pick from the open trades or from an error.
+func TestParseAskedPickReadsPickName(t *testing.T) {
+	league := newTestTradeLeague(t, nil)
+	for round := 1; round <= 30; round++ {
+		name := league.pickName(sleeper.TradeDraftPick{Season: "2027", Round: sleeper.FlexInt(round), RosterID: 5})
+		want := askedPick{models.Pick{Season: 2027, Round: round}, "roster 5"}
+		if got, ok := league.parseAskedPick(name); !ok || got != want {
+			t.Errorf("%q: got %+v, %v, want %+v", name, got, ok, want)
+		}
+	}
+}
+
 // Sleeper leaves an offer that ran out as proposed.
 func TestOpenTrades(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
@@ -291,13 +326,39 @@ func TestOpenTrades(t *testing.T) {
 		{"transaction_id":"4","type":"trade","status":"pending","settings":{"expires_at":1700000000}},
 		{"transaction_id":"5","type":"trade","status":"complete"},
 		{"transaction_id":"6","type":"trade","status":"rejected"},
-		{"transaction_id":"7","type":"waiver","status":"pending"}]`})
+		{"transaction_id":"7","type":"waiver","status":"pending"},
+		{"transaction_id":"8","type":"trade","status":"proposed","settings":{"expires_at":0}}]`}) // for the app, 0 is no expiry
 	open := league.openTrades(now)
 	got := make([]string, len(open))
 	for i := range open {
 		got[i] = string(open[i].TxnID)
 	}
-	if want := []string{"1", "2", "4"}; !slices.Equal(got, want) {
+	if want := []string{"1", "2", "4", "8"}; !slices.Equal(got, want) {
 		t.Errorf("got the trades %v, want %v: an offer that expired is not open, an accepted trade is", got, want)
+	}
+}
+
+// The manager of one team can help with another, and both can be in the same trade.
+func TestCreatorTeam(t *testing.T) {
+	const helpsOther = `[{"roster_id":1,"owner_id":"100","co_owners":["200"]},{"roster_id":2,"owner_id":"200","co_owners":["100"]},
+		{"roster_id":3,"owner_id":"300","co_owners":["400"]}]`
+	for name, tc := range map[string]struct {
+		creator string
+		teams   []int
+		want    int
+	}{
+		"owner of the first":            {"100", []int{1, 2}, 1},
+		"owner of the second":           {"200", []int{1, 2}, 2},
+		"whatever the order":            {"100", []int{2, 1}, 1},
+		"only a co-manager in it":       {"400", []int{2, 3}, 3},
+		"owns a team that is not in it": {"200", []int{1, 3}, 1},
+		"in none of them":               {"400", []int{1, 2}, 0},
+		"nobody":                        {"", []int{1, 2}, 0},
+	} {
+		league := newTestTradeLeague(t, map[string]string{"rosters": helpsOther})
+		txn := &sleeper.Transaction{Creator: sleeper.FlexString(tc.creator), RosterIDs: tc.teams}
+		if got := league.creatorTeam(txn); got != tc.want {
+			t.Errorf("%s: got the team %d, want %d", name, got, tc.want)
+		}
 	}
 }

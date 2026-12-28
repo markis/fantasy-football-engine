@@ -11,6 +11,7 @@ import (
 
 	"ff-engine/internal/models"
 	"ff-engine/internal/sleeper"
+	"ff-engine/internal/util"
 )
 
 var (
@@ -73,8 +74,8 @@ func (l *tradeLeague) userNames(userID string) (string, string) {
 }
 
 // findTeam returns the roster that a caller means with the name of a manager or of their
-// team, or with its number. teamName comes first, so that it always finds the same team. A
-// part of a name is not enough.
+// team, or with its number. teamName comes first, so that it finds the same team again, unless
+// another one is called that too. A part of a name is not enough.
 func (l *tradeLeague) findTeam(ref string) (int, error) {
 	ref = strings.TrimSpace(ref)
 	switch found := l.teamsCalled(ref); len(found) {
@@ -125,6 +126,17 @@ func (l *tradeLeague) otherNames(roster *sleeper.Roster) []string {
 	return names
 }
 
+// hasOwner reports whether somebody owns a team. The app offers no trades with the others, also
+// if they have a co-manager.
+func (l *tradeLeague) hasOwner(rosterID int) bool {
+	for i := range l.Rosters {
+		if int(l.Rosters[i].RosterID) == rosterID {
+			return util.ValueOrEmpty(l.Rosters[i].OwnerID) != ""
+		}
+	}
+	return false
+}
+
 // listTeams names teams together with the numbers that tell them apart.
 func (l *tradeLeague) listTeams(rosterIDs []int) string {
 	teams := make([]string, len(rosterIDs))
@@ -167,6 +179,10 @@ func (l *tradeLeague) originalOwner(asked askedPick, from int) (int, error) {
 	window := l.League.TradablePicks()
 	if window.Rounds == 0 {
 		return 0, fmt.Errorf("%w: no draft picks can be traded in this league now", errTradePick)
+	}
+	if asked.Round > window.Rounds && l.League.FirstDraft(asked.Season) {
+		return 0, fmt.Errorf("%w: %s is in the first draft of this league. Only that draft says how many rounds it has, and "+
+			"an auction has none. Look in the Sleeper app whether it can be traded", errTradePick, round)
 	}
 	if asked.Season < window.FirstSeason || asked.Season > window.LastSeason || asked.Round > window.Rounds {
 		return 0, fmt.Errorf("%w: %s, this league trades those of %d to %d, rounds 1 to %d",
@@ -218,26 +234,11 @@ func (l *tradeLeague) originalOwners(season, round, team int) []int {
 
 // pickName returns the name of a pick as parseAskedPick reads it.
 func (l *tradeLeague) pickName(pick sleeper.TradeDraftPick) string {
-	return fmt.Sprintf("%s %s (%s)", pick.Season, ordinal(int(pick.Round)), l.teamName(int(pick.RosterID)))
+	return fmt.Sprintf("%s %s (%s)", pick.Season, models.Ordinal(int(pick.Round)), l.teamName(int(pick.RosterID)))
 }
 
 func roundName(season, round int) string {
-	return strconv.Itoa(season) + " " + ordinal(round)
-}
-
-func ordinal(n int) string {
-	suffix := "th"
-	if n%100 < 11 || n%100 > 13 {
-		switch n % 10 {
-		case 1:
-			suffix = "st"
-		case 2:
-			suffix = "nd"
-		case 3:
-			suffix = "rd"
-		}
-	}
-	return strconv.Itoa(n) + suffix
+	return strconv.Itoa(season) + " " + models.Ordinal(round)
 }
 
 // --- Open trades ---
@@ -257,22 +258,27 @@ func (l *tradeLeague) openTrades(now time.Time) []sleeper.Transaction {
 	return open
 }
 
-// offerExpiry returns when an offer ends without an answer, or zero if it does not.
+// offerExpiry returns when an offer ends without an answer, or zero if it does not. For the app,
+// an expires_at of 0 is none.
 func offerExpiry(txn *sleeper.Transaction) time.Time {
 	seconds, limited := txn.Settings["expires_at"].(float64)
-	if !limited {
+	if !limited || seconds == 0 {
 		return time.Time{}
 	}
 	return time.Unix(int64(seconds), 0).UTC()
 }
 
-// creatorTeam returns which team in a trade proposed it, or 0.
+// creatorTeam returns which team in a trade proposed it, or 0. If its creator owns one of them
+// and co-manages another, it is their own.
 func (l *tradeLeague) creatorTeam(txn *sleeper.Transaction) int {
+	var teams []sleeper.Roster
 	for i := range l.Rosters {
-		rosterID := int(l.Rosters[i].RosterID)
-		if slices.Contains(txn.RosterIDs, rosterID) && sleeper.RosterOf(l.Rosters[i:i+1], string(txn.Creator)) == 0 {
-			return rosterID
+		if slices.Contains(txn.RosterIDs, int(l.Rosters[i].RosterID)) {
+			teams = append(teams, l.Rosters[i])
 		}
+	}
+	if found := sleeper.RosterOf(teams, string(txn.Creator)); found >= 0 {
+		return int(teams[found].RosterID)
 	}
 	return 0
 }
@@ -323,7 +329,7 @@ func (l *tradeLeague) pendingTrade(txn *sleeper.Transaction, players map[string]
 		colPartner:       l.tradeTeams(txn, l.MyRosterID),
 	}
 	if txn.Status == txnStatusProposed {
-		row[colStatus], row["can_cancel"] = "open", l.isOwnOffer(txn)
+		row[colStatus], row["can_cancel"] = "open", l.isOwnOffer(txn) && txn.Leg > 0 // see CancelTrade
 		if expires := offerExpiry(txn); !expires.IsZero() {
 			row["expires_at"] = expires.Format(time.RFC3339)
 		}
@@ -340,10 +346,24 @@ func (l *tradeLeague) pendingTrade(txn *sleeper.Transaction, players map[string]
 			get = append(get, l.pickName(pick))
 		}
 	}
+	if len(txn.UnknownPicks) > 0 {
+		row["unknown_picks"] = txn.UnknownPicks
+	}
+	giveFAAB, getFAAB, unknown := l.ownFAAB(txn)
+	if len(unknown) > 0 {
+		row["unknown_faab"] = unknown
+	}
+	row["give"], row["get"] = append(give, giveFAAB...), append(get, getFAAB...)
+	return row
+}
+
+// ownFAAB returns what FAAB the user gives and gets in a trade, and what of it is in no known form.
+func (l *tradeLeague) ownFAAB(txn *sleeper.Transaction) ([]string, []string, []any) {
 	faab, isList := txn.WaiverBudget.([]any)
 	if !isList && txn.WaiverBudget != nil {
 		faab = []any{txn.WaiverBudget}
 	}
+	var give, get []string
 	var unknown []any
 	for _, entry := range faab {
 		sender, receiver, amount, ok := parseFAAB(entry)
@@ -356,11 +376,7 @@ func (l *tradeLeague) pendingTrade(txn *sleeper.Transaction, players map[string]
 			get = append(get, amount+" FAAB")
 		}
 	}
-	if len(unknown) > 0 {
-		row["unknown_faab"] = unknown
-	}
-	row["give"], row["get"] = give, get
-	return row
+	return give, get, unknown
 }
 
 // ownPlayers names those of the players that a trade maps to the user's roster.

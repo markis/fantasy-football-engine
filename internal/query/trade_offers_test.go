@@ -305,6 +305,11 @@ func TestPreviewTradeWarnsAndBlocks(t *testing.T) {
 	league := func(status string) string {
 		return `{"league_id":"lg-1","name":"Test Dynasty","sport":"nfl","season":"2026","status":` + status + `}`
 	}
+	newSeason := func(status string) string {
+		return `{"league_id":"lg-1","name":"Test Dynasty","sport":"nfl","season":"2027","previous_league_id":"7","status":"` + status +
+			`","settings":{"type":2,"pick_trading":1}}`
+	}
+	const samePlayers = `"adds":{"11":2,"21":1},"drops":{"11":1,"21":2}`
 	for name, tc := range map[string]struct {
 		field, value  string
 		warns, blocks []string // parts of the texts, none if there is no text
@@ -339,6 +344,50 @@ func TestPreviewTradeWarnsAndBlocks(t *testing.T) {
 		"season over": {"league", league(`"complete","settings":{"type":2,"pick_trading":1}`), []string{"lost", "in the renewed league"}, nil},
 		"season over, no more": {
 			"league", league(`"complete","settings":{"type":2,"disable_trades":1,"pick_trading":1}`), []string{"lost"}, []string{"disabled"},
+		},
+		"draft under way": {
+			"league", newSeason("drafting"), []string{"draft", "2027 1st (alice)", "in the Sleeper app"}, nil,
+		},
+		"draft to come":                     {"league", newSeason("pre_draft"), nil, nil},
+		"draft of another season under way": {"league", league(`"drafting","settings":{"type":2,"pick_trading":1}`), nil, nil},
+		// It may be the same, and nobody can tell here.
+		"unreadable pick, else the same": {
+			"open", openTrade("555", "proposed", "100", "[1,2]", samePlayers+`,"draft_picks":["2,2027,1,2,1,0"]`),
+			nil,
+			[]string{"may be there already", "your open offer 555 to alice", "Sleeper app"},
+		},
+		"unreadable pick, else the same with FAAB": {
+			"open", openTrade("555", "proposed", "100", "[1,2]", samePlayers+`,"draft_picks":["2,2027,1,2,1,0"],"waiver_budget":["1,2,5"]`),
+			[]string{"D'Andre Swift", "a pick may also be in your open offer 555 to alice"},
+			nil,
+		},
+		"unreadable pick on top of the same": {
+			"open", openTrade("555", "proposed", "100", "[1,2]", samePlayers+`,"draft_picks":["2,2027,1,2,1","2,2028,1,2,1,0"]`),
+			[]string{"D'Andre Swift", "2027 1st (alice)", "a pick may also be in your open offer 555 to alice"},
+			nil,
+		},
+		"unreadable picks, one too many": {
+			"open", openTrade("555", "proposed", "100", "[1,2]", samePlayers+`,"draft_picks":["2,2027,1,2,1,0","?"]`),
+			[]string{"D'Andre Swift", "a pick may also be in your open offer 555 to alice"},
+			nil,
+		},
+		"unreadable pick, one player less": {
+			"open", openTrade("555", "proposed", "100", "[1,2]", `"adds":{"21":1},"drops":{"21":2},"draft_picks":["2,2027,1,2,1,0"]`),
+			[]string{"a pick may also be in your open offer 555 to alice"},
+			nil,
+		},
+		"unreadable picks instead of a player": {
+			"open", openTrade("555", "proposed", "100", "[1,2]", `"adds":{"21":1},"drops":{"21":2},"draft_picks":["?","?","?"]`),
+			[]string{"a pick may also be in your open offer 555 to alice"},
+			nil,
+		},
+		"unreadable pick, other players": {
+			"open", openTrade("555", "proposed", "300", "[3,1]", `"adds":{"31":1},"drops":{"31":3},"draft_picks":["2,2027,1,3,1,0"]`),
+			[]string{"open offer 555 from Bob", "2,2027,1,3,1,0"},
+			nil,
+		},
+		"unreadable pick between others": {
+			"open", openTrade("555", "proposed", "300", "[3,4]", `"adds":null,"drops":null,"draft_picks":["3,2027,1,4,3,0"]`), nil, nil,
 		},
 		"trade deadline has come": {
 			"league", league(`"in_season","settings":{"type":2,"pick_trading":1,"trade_deadline":11,"last_scored_leg":12}`),
@@ -459,6 +508,36 @@ func TestPreviewCodeIsForOneLeague(t *testing.T) {
 	}
 }
 
+// The reason to ask is in the code as well. Where offers have none, only the terms tell them apart.
+func TestPreviewCodeIsForTheTerms(t *testing.T) {
+	svc, fake := newTradeService(t, nil)
+	seen, other := tradeWithAlice("11", "2029 1st"), tradeWithAlice("11", "2029 1st, 21")
+	for _, req := range []*TradeOfferRequest{seen, other} {
+		if got := preview(t, svc, req); got["needs_allow_overpay"] != nil {
+			t.Fatalf("got the preview %v, want one that needs no allow_overpay", got)
+		}
+	}
+	other.PreviewCode = seen.PreviewCode
+	if _, err := svc.ProposeTrade(t.Context(), other); !errors.Is(err, errOfferChanged) {
+		t.Errorf("got %v, want errOfferChanged", err)
+	}
+	if sent := fake.sent(); len(sent) != 0 {
+		t.Errorf("sent %v", sent)
+	}
+}
+
+// The code stands for the trade, also if the reason to ask names several items.
+func TestPreviewCodeIsForAnyOrderOfTheItems(t *testing.T) {
+	svc, fake := newTradeService(t, nil)
+	req := tradeWithAlice("BUF, 2029 5th", "21")
+	preview(t, svc, req)
+	slices.Reverse(req.Give)
+	req.AllowOverpay = true
+	if _, err := svc.ProposeTrade(t.Context(), req); err != nil || len(fake.sent()) != 1 {
+		t.Errorf("sent %v with error %v, want the offer sent", fake.sent(), err)
+	}
+}
+
 // The tier of a pick is not in what is sent. With another one, the offer would need no permission.
 func TestPreviewCodeIsForOneReasonToAsk(t *testing.T) {
 	for _, allow := range []bool{false, true} {
@@ -499,6 +578,122 @@ func TestPreviewCodeOutlastsAWarning(t *testing.T) {
 	}
 	if n := len(fake.sent()["propose_trade"]); n != 2 {
 		t.Errorf("sent %d offers, want 2", n)
+	}
+}
+
+// Without players in them, only the teams and the readable picks tell two such trades apart.
+func TestPreviewTradeOfPicksNextToOnesThatAreNotReadable(t *testing.T) {
+	const given, other = `"2,2027,1,2,1"`, `"1,2028,1,2,1"` // of the two that the user has, one is in the offer
+	for name, tc := range map[string]struct {
+		rosters, picks         string
+		wantBlocked, wantWarns bool
+	}{
+		"none readable":             {rosters: "[1,2]", picks: `"?","2,2027,1,2,1,0"`, wantBlocked: true},
+		"the teams the other way":   {rosters: "[2,1]", picks: `"?","2,2027,1,2,1,0"`, wantBlocked: true},
+		"one readable, in both":     {rosters: "[1,2]", picks: given + `,"?"`, wantBlocked: true},
+		"one readable, in one only": {rosters: "[1,2]", picks: other + `,"?"`, wantWarns: true},
+		"three teams":               {rosters: "[1,2,3]", picks: `"?","2,2027,1,2,1,0"`, wantWarns: true},
+		"with Bob":                  {rosters: "[1,3]", picks: `"?","2,2027,1,2,1,0"`, wantWarns: true},
+		"of alice":                  {rosters: "[4,2]", picks: `"?","2,2027,1,2,1,0"`, wantWarns: true},
+		"between others":            {rosters: "[4,3]", picks: `"?","2,2027,1,2,1,0"`},
+	} {
+		svc, _ := newTradeService(t, map[string]string{
+			"open": `[` + openTrade("555", "proposed", "100", tc.rosters, `"adds":null,"drops":null,"draft_picks":[`+tc.picks+`]`) + `]`,
+		})
+		got := preview(t, svc, tradeWithAlice("2027 1st", "2027 2nd (alice)"))
+		if isBlocked := got["preview_code"] == nil; isBlocked != tc.wantBlocked {
+			t.Errorf("%s: got the reason %q, want one: %v", name, got["blocked"], tc.wantBlocked)
+		}
+		if warnings, _ := got["warnings"].([]string); (len(warnings) > 0) != tc.wantWarns {
+			t.Errorf("%s: got the warnings %q, want some: %v", name, warnings, tc.wantWarns)
+		}
+	}
+}
+
+// Nobody could accept it, until the commissioner gives the team to somebody.
+func TestPreviewTradeBlocksATeamWithoutAnOwner(t *testing.T) {
+	for _, owner := range []string{`null`, `""`, `null,"co_owners":["250"]`} {
+		svc, fake := newTradeService(t, map[string]string{
+			"rosters": `[{"roster_id":1,"owner_id":"100","players":["11","12","13","14","15","BUF"]},
+				{"roster_id":2,"owner_id":` + owner + `,"players":["21","22","23","24"]}]`,
+		})
+		req := tradeWith("2", "11", "21")
+		got := preview(t, svc, req)
+		if blocked := strField(got, "blocked"); !strings.Contains(blocked, "roster 2 has no owner") || req.PreviewCode != "" {
+			t.Errorf("owner %s: got the reason %q and the code %q", owner, blocked, req.PreviewCode)
+		}
+		req.PreviewCode = "0123456789"
+		if _, err := svc.ProposeTrade(t.Context(), req); !errors.Is(err, errOfferBlocked) {
+			t.Errorf("owner %s: sending it got the error %v, want errOfferBlocked", owner, err)
+		}
+		if sent := fake.sent(); len(sent) != 0 {
+			t.Errorf("owner %s: sent %v", owner, sent)
+		}
+	}
+}
+
+// The lineup comes with the teams and picks. Asked for a second time, it could be older, or fail
+// with the advice to pass an argument that the tool does not have.
+func TestPreviewTradeTakesTheFormatFromTheLineup(t *testing.T) {
+	const superflex, oneQB = `["QB","RB","SUPER_FLEX"]`, `["QB","RB","FLEX"]`
+	for name, tc := range map[string]struct {
+		configured   *models.LeagueFormat // nil if the league is not
+		lineup       string
+		source, want string
+	}{
+		"superflex":                    {nil, superflex, srcDynastyDaddy, formatSuperflex},
+		"one quarterback":              {nil, oneQB, srcDynastyDaddy, formatOneQB},
+		"configured without a format":  {&models.LeagueFormat{Type: "dynasty"}, superflex, srcDynastyDaddy, formatSuperflex},
+		"configured one quarterback":   {&models.LeagueFormat{NumQbs: 1}, superflex, srcDynastyDaddy, formatOneQB},
+		"configured two quarterbacks":  {&models.LeagueFormat{NumQbs: 2}, oneQB, srcDynastyDaddy, formatSuperflex},
+		"configured market of one":     {&models.LeagueFormat{Market: new(1)}, superflex, srcFantasyCalc, formatOneQB},
+		"configured market of two":     {&models.LeagueFormat{Market: new(3)}, oneQB, srcFantasyCalc, formatSuperflex},
+		"no lineup, as Sleeper's REST": {nil, `null`, srcDynastyDaddy, formatSuperflex},
+	} {
+		svc, _ := newTradeService(t, map[string]string{"league": `{"league_id":"lg-1","name":"Test Dynasty","sport":"nfl","season":"2026",
+			"status":"in_season","roster_positions":` + tc.lineup + `,"settings":{"type":2,"pick_trading":1}}`})
+		formats := map[string]models.LeagueFormat{}
+		if tc.configured != nil {
+			formats["lg-1"] = *tc.configured
+		}
+		svc.SetLeagueFormats(formats)
+		if tc.lineup == `null` {
+			svc.sleeper = sleeper.New(newStubServer(t, `{"league_id":"lg-1","roster_positions":`+superflex+`}`))
+		}
+		got := preview(t, svc, tradeWithAlice("11", "21"))
+		if got["source"] != tc.source || got["format"] != tc.want {
+			t.Errorf("%s: got the %v values of %v, want the %s values of %s", name, got["format"], got["source"], tc.want, tc.source)
+		}
+	}
+}
+
+// The values are those of dynasty leagues, where an old star is worth little.
+func TestTradeInARedraftLeagueNeedsAllowOverpay(t *testing.T) {
+	for kind, unclear := range map[string]bool{"0": true, "1": false, "2": false, "3": true} {
+		svc, fake := newTradeService(t, map[string]string{"league": `{"league_id":"lg-1","name":"Test","sport":"nfl","season":"2026",
+			"status":"in_season","settings":{"type":` + kind + `}}`})
+		req := tradeWithAlice("11", "21")
+		got := preview(t, svc, req)
+		reason := strField(got, "needs_allow_overpay")
+		if strings.Contains(reason, "dynasty") != unclear || strings.Contains(strField(got, "recommendation"), "good deal") == unclear {
+			t.Errorf("type %s: got the reason %q and the recommendation %q", kind, reason, got["recommendation"])
+		}
+		_, err := svc.ProposeTrade(t.Context(), req)
+		if errors.Is(err, errOfferOverpay) != unclear || len(fake.sent()) != 0 == unclear {
+			t.Errorf("type %s: sent %v with error %v", kind, fake.sent(), err)
+		}
+		if !unclear {
+			continue
+		}
+		// What is known to be too much still has to be said.
+		reason = strField(preview(t, svc, tradeWithAlice("12", "22")), "needs_allow_overpay")
+		if !strings.Contains(reason, "4500") || !strings.Contains(reason, "dynasty") {
+			t.Errorf("type %s: got the reason %q, want one with the difference too", kind, reason)
+		}
+		req.AllowOverpay = true
+		if _, err := svc.ProposeTrade(t.Context(), req); err != nil || len(fake.sent()) != 1 {
+			t.Errorf("type %s, allowed: sent %v with error %v", kind, fake.sent(), err)
+		}
 	}
 }
 
@@ -544,7 +739,11 @@ func TestProposeTradeNeedsAllowOverpay(t *testing.T) {
 		"less":                {"11", "21", nil},
 		"no value, given":     {"BUF", "21", []string{"Buffalo Bills"}},
 		"no price for a pick": {"11, 2029 5th", "21", []string{"2029 5th (Owner)"}},
-		"no value, received":  {"2027 1st, 2027 3rd", "22, 24", nil},
+		// The item without a value must not hide what is known to be too much.
+		"no value, given on top of a lot": {
+			"12, BUF", "2029 1st", []string{"6000", "not counting what has no trade value", "Buffalo Bills"},
+		},
+		"no value, received": {"2027 1st, 2027 3rd", "22, 24", nil},
 		// Whatever they are worth, the user should know.
 		"no value, received for a lot": {"14", "24", []string{"4000", "not counting what has no trade value"}},
 	} {
@@ -567,7 +766,7 @@ func TestProposeTradeNeedsAllowOverpay(t *testing.T) {
 				t.Errorf("%s: got the reason %q and the error %v, want %q in both", name, reason, err, part)
 			}
 		}
-		if strings.Contains(reason, "not counting") != (name == "no value, received for a lot") {
+		if strings.Contains(reason, "not counting") != slices.Contains(tc.want, "not counting what has no trade value") {
 			t.Errorf("%s: got the reason %q", name, reason)
 		}
 		if len(fake.sent()) != 0 {
@@ -671,6 +870,41 @@ func TestProposeTradeSaysThatSleeperRefused(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "retrying") || !strings.Contains(err.Error(), "sleeper_pending_trades") {
 		t.Errorf("got %v, want an error that says where to look, and not to retry", err)
+	}
+}
+
+// Its caller has given up by then, and would not learn that it is open.
+func TestProposeTradeSendsNothingTooLate(t *testing.T) {
+	defer func(limit time.Duration) { offerTime = limit }(offerTime)
+	offerTime = time.Millisecond
+	svc, fake := newTradeService(t, nil)
+	req := tradeWithAlice("11", "21")
+	preview(t, svc, req)
+	svc.offerMu.Lock() // for another offer
+	time.AfterFunc(20*time.Millisecond, svc.offerMu.Unlock)
+	if _, err := svc.ProposeTrade(t.Context(), req); !errors.Is(err, errOfferBlocked) || !strings.Contains(err.Error(), "another offer") {
+		t.Errorf("got the error %v, want errOfferBlocked because of another offer", err)
+	}
+	if calls := fake.recorded(); len(calls) != 1 {
+		t.Errorf("sent %d requests, want only the one of the preview", len(calls))
+	}
+}
+
+// Without that in it, an error leaves open whether the offer went out.
+func TestProposeTradeSaysThatNothingWasSent(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fields map[string]string
+		give   string
+	}{
+		"league not readable": {map[string]string{"league": "null"}, "11"},
+		"no such player":      {nil, "Nobody"},
+	} {
+		svc, fake := newTradeService(t, tc.fields)
+		req := tradeWithAlice(tc.give, "21")
+		req.PreviewCode = "0123456789abcdef"
+		if _, err := svc.ProposeTrade(t.Context(), req); !errors.Is(err, errOfferBlocked) || len(fake.sent()) != 0 {
+			t.Errorf("%s: sent %v with the error %v, want errOfferBlocked", name, fake.sent(), err)
+		}
 	}
 }
 
@@ -836,6 +1070,42 @@ func TestPendingTradesShowsUnknownFAAB(t *testing.T) {
 		"transaction_id": "1", "status": "open", "offered_by": "Bob", "can_cancel": false, "partner": "Bob",
 		"give": []string{"5 FAAB"}, "get": []string{"Drake Maye"}, "unknown_faab": []string{"1-3-15"},
 	}})
+}
+
+func TestPendingTradesShowsUnknownPicks(t *testing.T) {
+	svc, fake := newTradeService(t, map[string]string{"open": `[` + strings.Join([]string{
+		openTrade("1", "proposed", "300", "[3,1]", `"adds":{"31":1},"drops":{"31":3},"draft_picks":["1,2027,2,3,1","1-2028-1-3-1",null]`),
+		openTrade("2", "proposed", "300", "[3,4]", `"adds":null,"drops":null,"draft_picks":["3,2027,2,4,3,0"]`),
+		openTrade("987", "proposed", "100", "[1,2]", `"adds":{"11":2},"drops":{"11":1}`),
+	}, ",") + `]`})
+	got, err := svc.PendingTrades(t.Context(), "lg-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSameJSON(t, "pending trades", got, []map[string]any{
+		{
+			"transaction_id": "1", "status": "open", "offered_by": "Bob", "can_cancel": false, "partner": "Bob",
+			"give": []string{"2027 2nd (Owner)"}, "get": []string{"Drake Maye"}, "unknown_picks": []any{"1-2028-1-3-1", nil},
+		},
+		{
+			"transaction_id": "987", "status": "open", "offered_by": "Owner", "can_cancel": true, "partner": "alice",
+			"give": []string{"D'Andre Swift"}, "get": []string{},
+		},
+	})
+	if _, err := svc.CancelTrade(t.Context(), "lg-1", "987", true); err != nil || len(fake.sent()["reject_trade"]) != 1 {
+		t.Errorf("withdrawing the own offer next to them: sent %v with error %v", fake.sent(), err)
+	}
+}
+
+// CancelTrade needs the week of an offer.
+func TestPendingTradesWithoutAWeekCannotBeCanceled(t *testing.T) {
+	svc, _ := newTradeService(t, map[string]string{
+		"open": `[{"transaction_id":"987","type":"trade","status":"proposed","creator":"100","roster_ids":[1,2]}]`,
+	})
+	got, err := svc.PendingTrades(t.Context(), "lg-1")
+	if err != nil || len(got) != 1 || got[0]["can_cancel"] != false {
+		t.Errorf("got %v with error %v, want one that cannot be canceled", got, err)
+	}
 }
 
 func TestCancelTrade(t *testing.T) {
