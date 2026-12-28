@@ -34,7 +34,7 @@ type waiverClaimArgs struct {
 	LeagueID  string `json:"league_id"`
 	Add       string `json:"add"                  jsonschema:"Sleeper player ID, not a name"`
 	Drop      string `json:"drop,omitempty"       jsonschema:"Sleeper player ID, not a name. Dropped only if the claim succeeds"`
-	WaiverBid *int   `json:"waiver_bid,omitempty" jsonschema:"FAAB bid. Required in a FAAB league, where 0 is a valid bid; leave it out in a league with waiver priority"`
+	WaiverBid *int   `json:"waiver_bid,omitempty" jsonschema:"FAAB bid. Required in a FAAB league (at least the league's waiver_bid_min, 0 when unset); leave it out in a league with waiver priority"`
 	Confirm   bool   `json:"confirm"              jsonschema:"Must be true"`
 }
 

@@ -110,6 +110,24 @@ func TestSubmitWaiverClaimSendsTheLeaguesKindOfClaim(t *testing.T) {
 				"k_settings": []any{"waiver_bid"}, "v_settings": []any{0.0},
 			},
 		},
+		"FAAB with explicit waiver_bid_min 0": {
+			`{"league_id":"lg-1","settings":{"waiver_type":2,"waiver_bid_min":0}}`,
+			WaiverClaimRequest{Add: "12502", Bid: new(0)},
+			`{"waiver_bid":0}`,
+			map[string]any{
+				"league_id": "lg-1", "k_adds": []any{"12502"}, "v_adds": []any{4.0},
+				"k_settings": []any{"waiver_bid"}, "v_settings": []any{0.0},
+			},
+		},
+		"FAAB at waiver_bid_min 1": {
+			`{"league_id":"lg-1","settings":{"waiver_type":2,"waiver_bid_min":1}}`,
+			WaiverClaimRequest{Add: "12502", Bid: new(1)},
+			`{"waiver_bid":1}`,
+			map[string]any{
+				"league_id": "lg-1", "k_adds": []any{"12502"}, "v_adds": []any{4.0},
+				"k_settings": []any{"waiver_bid"}, "v_settings": []any{1.0},
+			},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := newFakeGraphQL(t, "tok", waiverReplies(tc.league, "",
@@ -133,18 +151,26 @@ func TestSubmitWaiverClaimSendsTheLeaguesKindOfClaim(t *testing.T) {
 }
 
 func TestSubmitWaiverClaimRefusesABidThatDoesNotFitTheLeague(t *testing.T) {
+	const (
+		faabMin1 = `{"league_id":"lg-1","settings":{"waiver_type":2,"waiver_bid_min":1}}`
+		faabMin5 = `{"league_id":"lg-1","settings":{"waiver_type":2,"waiver_bid_min":5}}`
+	)
 	for name, tc := range map[string]struct {
-		league  string
-		bid     *int
-		wantErr error
+		league   string
+		bid      *int
+		wantErr  error
+		wantText string
 	}{
-		"FAAB without a bid":      {faabLeague, nil, errClaimBidRequired},
-		"rolling with a bid":      {priorityLeague, new(5), errClaimBidUnused},
-		"reverse with a bid of 0": {`{"league_id":"lg-1","settings":{"waiver_type":1}}`, new(0), errClaimBidUnused},
-		"unknown waiver type":     {`{"league_id":"lg-1","settings":{"waiver_type":9}}`, new(5), errWaiverTypeUnknown},
-		"no waiver type":          {`{"league_id":"lg-1","settings":{}}`, nil, errWaiverTypeUnknown},
-		"no settings":             {`{"league_id":"lg-1"}`, nil, errWaiverTypeUnknown},
-		"no league":               {`null`, nil, errWaiverTypeUnknown},
+		"FAAB without a bid":       {faabLeague, nil, errClaimBidRequired, "0 is a valid bid"},
+		"FAAB min 1 without a bid": {faabMin1, nil, errClaimBidRequired, "minimum bid is 1"},
+		"FAAB min 1 with bid of 0": {faabMin1, new(0), errClaimBidBelowMin, "of 1"},
+		"FAAB min 5 with bid of 4": {faabMin5, new(4), errClaimBidBelowMin, "of 5"},
+		"rolling with a bid":       {priorityLeague, new(5), errClaimBidUnused, ""},
+		"reverse with a bid of 0":  {`{"league_id":"lg-1","settings":{"waiver_type":1}}`, new(0), errClaimBidUnused, ""},
+		"unknown waiver type":      {`{"league_id":"lg-1","settings":{"waiver_type":9}}`, new(5), errWaiverTypeUnknown, ""},
+		"no waiver type":           {`{"league_id":"lg-1","settings":{}}`, nil, errWaiverTypeUnknown, ""},
+		"no settings":              {`{"league_id":"lg-1"}`, nil, errWaiverTypeUnknown, ""},
+		"no league":                {`null`, nil, errWaiverTypeUnknown, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := newFakeGraphQL(t, "tok", waiverReplies(tc.league, "", claimFiled))
@@ -155,10 +181,47 @@ func TestSubmitWaiverClaimRefusesABidThatDoesNotFitTheLeague(t *testing.T) {
 			if !errors.Is(err, tc.wantErr) {
 				t.Errorf("got %v, want %v", err, tc.wantErr)
 			}
+			if tc.wantText != "" && (err == nil || !strings.Contains(err.Error(), tc.wantText)) {
+				t.Errorf("error %q lacks %q", err, tc.wantText)
+			}
 			if sent := sentMutations(fake); len(sent) != 0 {
 				t.Errorf("sent %+v", sent)
 			}
 		})
+	}
+}
+
+func TestMutationsSupportCoOwnedRosters(t *testing.T) {
+	fake := newFakeGraphQL(t, "tok", func(q string) string {
+		switch {
+		case strings.HasPrefix(q, "mutation"):
+			return claimFiled
+		case strings.Contains(q, "me { user_id }"):
+			return `{"data":{"me":{"user_id":"100"}}}`
+		case strings.Contains(q, "league_rosters"):
+			return `{"data":{"rosters":[{"roster_id":1,"owner_id":"2"},{"roster_id":4,"owner_id":"3","co_owners":["100"]}]}}`
+		case strings.Contains(q, "get_league("):
+			return `{"data":{"league":` + priorityLeague + `}}`
+		default:
+			return `{"data":{"transactions":[` + ownClaim + `]}}`
+		}
+	})
+	svc := &Service{gql: fake.client}
+	if _, err := svc.SubmitWaiverClaim(context.Background(), &WaiverClaimRequest{
+		LeagueID: "lg-1", Add: "12502", Confirm: true,
+	}); err != nil {
+		t.Fatalf("SubmitWaiverClaim on co-owned roster: %v", err)
+	}
+	if _, err := svc.CancelWaiverClaim(context.Background(), "lg-1", "987", true); err != nil {
+		t.Fatalf("CancelWaiverClaim on co-owned roster: %v", err)
+	}
+	if _, err := svc.CreateLeagueTransaction(context.Background(), &TransactionRequest{
+		LeagueID: "lg-1", Adds: []string{"12502"}, Confirm: true,
+	}); err != nil {
+		t.Fatalf("CreateLeagueTransaction on co-owned roster: %v", err)
+	}
+	if sent := sentMutations(fake); len(sent) != 3 {
+		t.Fatalf("sent %d mutations, want 3", len(sent))
 	}
 }
 
