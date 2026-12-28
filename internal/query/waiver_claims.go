@@ -17,8 +17,11 @@ var (
 	errClaimBidNegative     = errors.New("waiver_bid cannot be negative")
 	errClaimBidRequired     = errors.New("this league uses FAAB: waiver_bid is required (0 is a valid bid)")
 	errClaimBidUnused       = errors.New("this league uses waiver priority, not FAAB: leave out waiver_bid")
-	errClaimNotFound        = errors.New("no pending waiver claim of your roster has this transaction_id")
-	errWaiverTypeUnknown    = errors.New("cannot tell whether this league uses FAAB or waiver priority")
+	errClaimNoWeek          = errors.New("nothing was canceled: Sleeper lists the claim without its week")
+	errClaimBidNotRecorded  = errors.New("the claim was filed, but Sleeper did not confirm the bid: " +
+		"do not file it again, check it in Sleeper or cancel it")
+	errClaimNotFound     = errors.New("no pending waiver claim of your roster has this transaction_id")
+	errWaiverTypeUnknown = errors.New("cannot tell whether this league uses FAAB or waiver priority")
 )
 
 const (
@@ -66,9 +69,22 @@ func (s *Service) SubmitWaiverClaim(ctx context.Context, req *WaiverClaimRequest
 	}
 	slog.Info("sleeper: submitting waiver claim",
 		"league_id", leagueID, "roster_id", rosterID, "adds", adds, "drops", drops, "settings", settings)
-	return s.confirmTransaction(leagueID, func() (sleeper.Transaction, error) {
+	txn, err := s.confirmTransaction(leagueID, func() (sleeper.Transaction, error) {
 		return client.SubmitWaiverClaim(ctx, leagueID, rosterMap(adds, rosterID), rosterMap(drops, rosterID), settings)
 	})
+	if err != nil {
+		return sleeper.Transaction{}, err
+	}
+	// Sleeper documents no argument for the bid, so its reply has to prove that it took it.
+	if req.Bid != nil {
+		if filed, ok := txn.Settings[sleeper.SettingWaiverBid].(float64); !ok || filed != float64(*req.Bid) {
+			slog.Warn("sleeper: waiver bid not recorded",
+				"league_id", leagueID, "transaction_id", txn.TxnID, "bid", *req.Bid, "settings", txn.Settings)
+			return sleeper.Transaction{}, fmt.Errorf("%w (transaction_id %s, bid %d, settings in the reply: %v)",
+				errClaimBidNotRecorded, txn.TxnID, *req.Bid, txn.Settings)
+		}
+	}
+	return txn, nil
 }
 
 // CancelWaiverClaim withdraws a pending claim of the account's own roster. The claim is
@@ -110,6 +126,9 @@ func (s *Service) CancelWaiverClaim(
 		return sleeper.Transaction{}, fmt.Errorf("%w: %s", errClaimNotFound, transactionID)
 	}
 	leg := int(claims[found].Leg)
+	if leg <= 0 {
+		return sleeper.Transaction{}, fmt.Errorf("%w: %s", errClaimNoWeek, transactionID)
+	}
 	slog.Info("sleeper: canceling waiver claim",
 		"league_id", leagueID, "roster_id", rosterID, "transaction_id", transactionID, "leg", leg)
 	return s.confirmTransaction(leagueID, func() (sleeper.Transaction, error) {

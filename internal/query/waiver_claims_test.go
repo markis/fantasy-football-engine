@@ -80,11 +80,13 @@ func TestSubmitWaiverClaimSendsTheLeaguesKindOfClaim(t *testing.T) {
 	for name, tc := range map[string]struct {
 		league string
 		req    WaiverClaimRequest
+		filed  string // settings of the claim in the reply
 		want   map[string]any
 	}{
 		"priority": {
 			priorityLeague,
 			WaiverClaimRequest{Add: " 12502 ", Drop: "SEA"},
+			`null`,
 			map[string]any{
 				"league_id": "lg-1", "k_adds": []any{"12502"}, "v_adds": []any{4.0},
 				"k_drops": []any{"SEA"}, "v_drops": []any{4.0},
@@ -93,6 +95,7 @@ func TestSubmitWaiverClaimSendsTheLeaguesKindOfClaim(t *testing.T) {
 		"FAAB": {
 			faabLeague,
 			WaiverClaimRequest{Add: "12502", Bid: new(17)},
+			`{"waiver_bid":17}`,
 			map[string]any{
 				"league_id": "lg-1", "k_adds": []any{"12502"}, "v_adds": []any{4.0},
 				"k_settings": []any{"waiver_bid"}, "v_settings": []any{17.0},
@@ -101,6 +104,7 @@ func TestSubmitWaiverClaimSendsTheLeaguesKindOfClaim(t *testing.T) {
 		"FAAB, bid of 0": {
 			faabLeague,
 			WaiverClaimRequest{Add: "12502", Bid: new(0)},
+			`{"waiver_bid":0}`,
 			map[string]any{
 				"league_id": "lg-1", "k_adds": []any{"12502"}, "v_adds": []any{4.0},
 				"k_settings": []any{"waiver_bid"}, "v_settings": []any{0.0},
@@ -108,7 +112,8 @@ func TestSubmitWaiverClaimSendsTheLeaguesKindOfClaim(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			fake := newFakeGraphQL(t, "tok", waiverReplies(tc.league, "", claimFiled))
+			fake := newFakeGraphQL(t, "tok", waiverReplies(tc.league, "",
+				`{"data":{"transaction":{"transaction_id":"987","status":"pending","settings":`+tc.filed+`}}}`))
 			svc := &Service{gql: fake.client}
 			tc.req.LeagueID, tc.req.Confirm = "lg-1", true
 			txn, err := svc.SubmitWaiverClaim(context.Background(), &tc.req)
@@ -157,6 +162,25 @@ func TestSubmitWaiverClaimRefusesABidThatDoesNotFitTheLeague(t *testing.T) {
 	}
 }
 
+// The claim exists by then, so the error must not invite a second one.
+func TestSubmitWaiverClaimReportsABidThatWasNotRecorded(t *testing.T) {
+	for _, settings := range []string{`null`, `{}`, `{"waiver_bid":0}`, `{"waiver_bid":null}`} {
+		fake := newFakeGraphQL(t, "tok", waiverReplies(faabLeague, "",
+			`{"data":{"transaction":{"transaction_id":"987","status":"pending","settings":`+settings+`}}}`))
+		svc := &Service{gql: fake.client}
+		_, err := svc.SubmitWaiverClaim(context.Background(), &WaiverClaimRequest{
+			LeagueID: "lg-1", Add: "12502", Bid: new(17), Confirm: true,
+		})
+		if !errors.Is(err, errClaimBidNotRecorded) || errors.Is(err, errTransactionNotConfirmed) {
+			t.Errorf("%s: got %v, want errClaimBidNotRecorded", settings, err)
+			continue
+		}
+		if !strings.Contains(err.Error(), "987") || !strings.Contains(err.Error(), "17") {
+			t.Errorf("%s: %q names neither the claim nor the bid", settings, err)
+		}
+	}
+}
+
 func TestCancelWaiverClaimUsesTheClaimsOwnWeek(t *testing.T) {
 	fake := newFakeGraphQL(t, "tok", waiverReplies(priorityLeague, ownClaim, claimFiled))
 	svc := &Service{gql: fake.client}
@@ -196,6 +220,20 @@ func TestCancelWaiverClaimRefusesAnythingButAnOwnPendingClaim(t *testing.T) {
 				t.Errorf("sent %+v", sent)
 			}
 		})
+	}
+}
+
+// Sleeper needs the week. Nothing is sent, so the error must not call the outcome unclear.
+func TestCancelWaiverClaimWithoutAWeek(t *testing.T) {
+	fake := newFakeGraphQL(t, "tok", waiverReplies(priorityLeague,
+		`{"transaction_id":"987","type":"waiver","status":"pending","roster_ids":[4]}`, claimFiled))
+	svc := &Service{gql: fake.client}
+	_, err := svc.CancelWaiverClaim(context.Background(), "lg-1", "987", true)
+	if !errors.Is(err, errClaimNoWeek) || errors.Is(err, errTransactionNotConfirmed) {
+		t.Errorf("got %v, want errClaimNoWeek", err)
+	}
+	if sent := sentMutations(fake); len(sent) != 0 {
+		t.Errorf("sent %+v", sent)
 	}
 }
 

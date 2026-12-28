@@ -20,6 +20,9 @@ func TestWaiverClaimToolsAreGuarded(t *testing.T) {
 		{submit, `{"league_id":"1","add":["12502"],"confirm":true}`, "invalid argument(s): add must match "},
 		{submit, `{"league_id":"1","add":"12502","waiver_bid":-1,"confirm":true}`, "invalid argument(s): waiver_bid must match "},
 		{submit, `{"league_id":"1","add":"12502","waiver_bid":1.5,"confirm":true}`, "invalid argument(s): waiver_bid must match "},
+		// The model may have failed to look the player up: a claim without the drop is another one.
+		{submit, `{"league_id":"1","add":"12502","drop":"","confirm":true}`, "invalid argument(s): drop must match "},
+		{submit, `{"league_id":"1","add":"12502","drop":"  ","confirm":true}`, "invalid argument(s): drop must match "},
 		{submit, `{"league_id":"1","add":"12502","bid":5,"confirm":true}`, "invalid argument(s): bid is unknown"},
 		{submit, `{"league_id":"1","add":"12502","roster_id":7,"confirm":true}`, "invalid argument(s): roster_id is unknown"},
 		{cancel, `{"league_id":"1","transaction_id":"9"}`, "missing required argument(s): confirm"},

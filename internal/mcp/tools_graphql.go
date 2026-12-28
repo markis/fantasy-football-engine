@@ -216,6 +216,7 @@ func (s *Server) registerSleeperAccountTools() {
 func (s *Server) registerWaiverClaimTools() {
 	claim := argSchema[waiverClaimArgs](nil)
 	claim.Properties[paramWaiverBid].Minimum = new(0.0)
+	claim.Properties[paramDrop].Pattern = `\S` // see checkArgs
 	addTool(s, &sdk.Tool{
 		Name: "sleeper_submit_waiver_claim",
 		Description: "File a waiver claim for a player who is on waivers, optionally dropping one of yours for them. " +

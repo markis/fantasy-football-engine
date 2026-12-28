@@ -99,7 +99,7 @@ func (b *dispatchBackends) serveGraphQL(w http.ResponseWriter, r *http.Request) 
 		"query LeagueTransactions": `{"transactions":[` + pendingClaim + `]}`,
 		"Stats(":                   `{"stats":[{"player_id":"1"},{"player_id":"2"},{"player_id":"3"}]}`,
 		"query Scores":             `{"games":[]}`,
-		"mutation":                 `{"transaction":{"transaction_id":"T9"}}`,
+		"mutation":                 `{"transaction":{"transaction_id":"T9","settings":{"waiver_bid":17}}}`,
 	} {
 		if strings.Contains(request.Query, name) {
 			_, _ = io.WriteString(w, `{"data":`+data+`}`)

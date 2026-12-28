@@ -107,9 +107,9 @@ func decodeArgs(raw json.RawMessage) (map[string]any, error) {
 // cannot fit, it returns what the model has to know to correct the call.
 //
 // An argument that is null counts as left out, because clients send it for those that they
-// do not set. So does a blank string, except for a list or an unknown argument: there the
-// model may have failed to fill in a value, and a call that adds and drops players must
-// not become one that only drops some.
+// do not set. So does a blank string, except for a list, an argument with a pattern or an
+// unknown argument: there the model may have failed to fill in a value, and a call that
+// adds and drops players must not become one that only does half of it.
 func checkArgs(args map[string]any, resolved *jsonschema.Resolved) string {
 	schema := resolved.Schema()
 	for name, value := range args {
@@ -117,7 +117,7 @@ func checkArgs(args map[string]any, resolved *jsonschema.Resolved) string {
 		text, isText := value.(string)
 		blank := isText && strings.TrimSpace(text) == ""
 		switch {
-		case value == nil, blank && want != nil && want.Type != "array":
+		case value == nil, blank && want != nil && want.Type != "array" && want.Pattern == "":
 			delete(args, name)
 		case want != nil:
 			args[name] = fitArg(value, want)

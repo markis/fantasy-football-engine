@@ -87,7 +87,7 @@ func newToolBackends(t *testing.T, restBody string) *toolBackends {
 			`{"player_id":"1","stats":{"pts_ppr":18.6,"q1_rec_yd":22}},`+
 			`{"player_id":"2","stats":{"pts_ppr":16.2,"q1_rec_yd":19}},`+
 			`{"player_id":"3","stats":{"pts_ppr":14.9,"q1_rec_yd":11}}],`+
-			`"games":[],"transaction":{"transaction_id":"t9"},"info":{"season":"2026","season_type":"post","week":1}}}`)
+			`"games":[],"transaction":{"transaction_id":"t9","settings":{"waiver_bid":0}},"info":{"season":"2026","season_type":"post","week":1}}}`)
 	}))
 	t.Cleanup(gqlServer.Close)
 
