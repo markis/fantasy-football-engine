@@ -60,4 +60,23 @@ func TestIntegration_StoriesRankByRecentArticles(t *testing.T) {
 	if first, ok := stories[3]["first_seen_at"].(string); !ok || !strings.HasPrefix(first, begin) {
 		t.Errorf("the rankings began %v, want %s", stories[3]["first_seen_at"], begin)
 	}
+
+	// Undated feed entries fall back to fetched_at instead of sorting NULL ahead of newer dated headlines.
+	story6 := "00000000-0000-4000-8000-000000000006"
+	dbtest.Exec(t, pool, "INSERT INTO story_cluster (id) VALUES ($1::uuid)", story6)
+	dbtest.Exec(t, pool, `
+		INSERT INTO news_item (source_id, cluster_id, title, published_at, fetched_at, is_relevant, is_news)
+		SELECT id, $1::uuid, 'Undated earlier fetch', NULL, now() - interval '3 hours', true, true
+		FROM source ORDER BY name LIMIT 1`, story6)
+	dbtest.Exec(t, pool, `
+		INSERT INTO news_item (source_id, cluster_id, title, published_at, fetched_at, is_relevant, is_news)
+		SELECT id, $1::uuid, 'Dated newer update', now() - interval '30 minutes', now() - interval '30 minutes', true, true
+		FROM source ORDER BY name OFFSET 1 LIMIT 1`, story6)
+	stories, err = s.GetStories(t.Context(), 24, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stories[0]["title"] != "Dated newer update" || stories[0]["item_count"] != 2 {
+		t.Errorf("top story = %v, want Dated newer update with 2 items", stories[0])
+	}
 }

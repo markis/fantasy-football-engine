@@ -598,3 +598,47 @@ func TestIntegration_StudyMaterialOnlyTracksSkillPositionsAndExactPeople(t *test
 		t.Errorf("market_watchlist = %v, want none (no injury on Jonathan Taylor, no K/FB watchlist)", watchlist)
 	}
 }
+
+func TestIntegration_StudyMaterialStoriesBeyondNewsLimitAndBetting(t *testing.T) {
+	s, pool := newStudyService(t)
+	// Older betting article in story 2 outside the 24h window, plus a newer real article in story 2.
+	storeStudyArticle(t, pool, &storedArticle{
+		story: "2", title: "Eagles vs. Cowboys odds, predictions", summary: "Take the points.", age: "30 hours",
+	})
+	storeStudyArticle(t, pool, &storedArticle{
+		story: "2", title: "Tanner McKee named starter for Sunday", summary: "Tanner McKee will start.", age: "10 minutes",
+	})
+	// Stories whose recent articles sit behind maxRowLimit newer unclustered items, plus a betting-only cluster there.
+	for _, a := range []storedArticle{
+		{story: "1", title: "Bucky Irving sidelined for Week 17", summary: "Bucky Irving will not play.", age: "20 hours"},
+		{story: "1", title: "Buccaneers RB Bucky Irving ruled out", summary: "Bucky Irving is out.", age: "21 hours"},
+		{story: "2", title: "Cowboys vs. Eagles point spread", summary: "Philadelphia is favored.", age: "19 hours"},
+		{story: "3", title: "Best Bets for Sunday", summary: "Take the over.", age: "18 hours"},
+	} {
+		storeStudyArticle(t, pool, &a)
+	}
+	dbtest.Exec(t, pool, `
+		INSERT INTO news_item (source_id, is_news, title, is_relevant, published_at)
+		SELECT source.id, true, 'Filler ' || n, true, now() - make_interval(mins => n + 15)
+		FROM (SELECT id FROM source WHERE name = 'ESPN') AS source, generate_series(1, $1) n`, maxRowLimit)
+
+	got := getStudyMaterial(t, s, &StudyOptions{Hours: 24, MaxStories: -1, MaxNews: 10, UserID: "7"})
+	stories := rowsOf(t, got, "stories")
+	summary := make([]string, 0, len(stories))
+	for _, st := range stories {
+		summary = append(summary, fmt.Sprintf("%s|%v|%v|%v", st["title"], st["tier"], st["item_count"], st["player_names"]))
+	}
+	want := []string{
+		"Bucky Irving sidelined for Week 17|my_players|2|[Bucky Irving]",
+		"Tanner McKee named starter for Sunday|market_watchlist|1|[Tanner McKee]",
+	}
+	if !slices.Equal(summary, want) {
+		t.Fatalf("stories = %q, want %q", summary, want)
+	}
+	if first, last := stories[1]["first_seen_at"], stories[1]["last_seen_at"]; first != last {
+		t.Errorf("older betting article leaked into story 2 window: first=%v last=%v", first, last)
+	}
+	if mine := values(rowsOf(t, got, "my_players"), "full_name"); !slices.Equal(mine, []string{"Bucky Irving"}) {
+		t.Errorf("my_players = %q, want [Bucky Irving]", mine)
+	}
+}
