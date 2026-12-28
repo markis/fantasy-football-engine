@@ -38,6 +38,8 @@ const (
 	DefaultStudyNews    = 100
 	// feedTextLimit bounds the text of a feed that stands in for a summary, in bytes.
 	feedTextLimit = 400
+	// maxStoryArticles bounds the articles of stories that are read past maxRowLimit.
+	maxStoryArticles = 2000
 )
 
 var errStudyFormat = errors.New("format must be " + StudyMarkdown + ", " + StudyJSON + " or " + StudyBoth)
@@ -186,7 +188,7 @@ func (s *Service) firstNames(ctx context.Context) ([]string, error) {
 type studyArticles struct {
 	shown   []*studyItem
 	cluster []*studyItem // recent clustered articles past maxRowLimit
-	hidden  []string     // the ids of those for bettors
+	kept    []string     // the ids of those that a story can have: read, and not for bettors
 	oldest  string       // when the last one was published, if the window has more than one query returns
 }
 
@@ -213,13 +215,16 @@ func (s *Service) studyNews(ctx context.Context, hours int, index playerIndex) (
 	if err != nil {
 		return nil, fmt.Errorf("read study news: %w", err)
 	}
-	result := &studyArticles{hidden: []string{}}
+	result := &studyArticles{kept: []string{}}
 	if len(news) == maxRowLimit {
 		result.oldest = strField(news[len(news)-1].fields, colPublishedAt)
 	}
-	result.shown, result.hidden, err = s.classifyStudyArticles(ctx, index, news, result.hidden)
+	result.shown, err = s.classifyStudyArticles(ctx, index, news)
 	if err != nil {
 		return nil, err
+	}
+	for _, article := range result.shown {
+		result.kept = append(result.kept, article.id)
 	}
 	if len(news) == maxRowLimit || slices.ContainsFunc(news, func(a *studyItem) bool { return a.story != "" }) {
 		if err := s.studyClusterNews(ctx, hours, index, news, result); err != nil {
@@ -233,11 +238,10 @@ func (s *Service) classifyStudyArticles(
 	ctx context.Context,
 	index playerIndex,
 	articles []*studyItem,
-	hidden []string,
-) ([]*studyItem, []string, error) {
+) ([]*studyItem, error) {
 	facts, err := s.studyFacts(ctx, articles)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	var shown []*studyItem
 	for _, article := range articles {
@@ -247,13 +251,12 @@ func (s *Service) classifyStudyArticles(
 			article.addFact(index.readFact(&facts[article.id][i], known), facts[article.id][i].text)
 		}
 		if forBettors(article.title) && article.allSignals()&signalEvents == 0 {
-			hidden = append(hidden, article.id)
 			continue
 		}
 		article.sortPlayers()
 		shown = append(shown, article)
 	}
-	return shown, hidden, nil
+	return shown, nil
 }
 
 func (s *Service) studyClusterNews(
@@ -280,7 +283,7 @@ func (s *Service) studyClusterNews(
 		  AND COALESCE(ni.quality_score, 0) >= 0 AND `+studyArticle+`
 		  AND ni.id <> ALL($2::uuid[])
 		ORDER BY COALESCE(ni.published_at, ni.fetched_at) DESC LIMIT $3
-	`, hours, seenIDs, maxRowLimit)
+	`, hours, seenIDs, maxStoryArticles)
 	if err != nil {
 		return fmt.Errorf("query study cluster news: %w", err)
 	}
@@ -297,12 +300,12 @@ func (s *Service) studyClusterNews(
 		items[i] = row.item
 		recent[row.item.id] = row.recent
 	}
-	var kept []*studyItem
-	kept, result.hidden, err = s.classifyStudyArticles(ctx, index, items, result.hidden)
+	kept, err := s.classifyStudyArticles(ctx, index, items)
 	if err != nil {
 		return err
 	}
 	for _, item := range kept {
+		result.kept = append(result.kept, item.id)
 		if recent[item.id] {
 			result.cluster = append(result.cluster, item)
 		}
@@ -405,7 +408,7 @@ func (item *studyItem) addFact(fact *newsMentions, text string) {
 	}
 }
 
-// studyStories returns the most important stories of the last hours without the hidden
+// studyStories returns the most important stories of the last hours, made from the kept
 // articles. A story is about the players that most of its articles name, or about all if
 // they do not agree.
 func (s *Service) studyStories(
@@ -414,7 +417,7 @@ func (s *Service) studyStories(
 	index playerIndex,
 	news *studyArticles,
 ) ([]*studyItem, error) {
-	rows, err := s.stories(ctx, hours, maxRowLimit, studyArticle+" AND ni.id <> ALL($3::uuid[])", news.hidden)
+	rows, err := s.stories(ctx, hours, maxRowLimit, studyArticle+" AND ni.id = ANY($3::uuid[])", news.kept)
 	if err != nil {
 		return nil, err
 	}

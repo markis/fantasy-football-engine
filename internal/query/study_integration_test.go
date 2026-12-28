@@ -614,6 +614,7 @@ func TestIntegration_StudyMaterialStoriesBeyondNewsLimitAndBetting(t *testing.T)
 		{story: "1", title: "Buccaneers RB Bucky Irving ruled out", summary: "Bucky Irving is out.", age: "21 hours"},
 		{story: "2", title: "Cowboys vs. Eagles point spread", summary: "Philadelphia is favored.", age: "19 hours"},
 		{story: "3", title: "Best Bets for Sunday", summary: "Take the over.", age: "18 hours"},
+		{story: "4", title: "Bijan Robinson is questionable", summary: "He has a sore knee.", age: "22 hours"},
 	} {
 		storeStudyArticle(t, pool, &a)
 	}
@@ -630,15 +631,69 @@ func TestIntegration_StudyMaterialStoriesBeyondNewsLimitAndBetting(t *testing.T)
 	}
 	want := []string{
 		"Bucky Irving sidelined for Week 17|my_players|2|[Bucky Irving]",
+		"Bijan Robinson is questionable|my_players|1|[Bijan Robinson]",
 		"Tanner McKee named starter for Sunday|market_watchlist|1|[Tanner McKee]",
 	}
 	if !slices.Equal(summary, want) {
 		t.Fatalf("stories = %q, want %q", summary, want)
 	}
-	if first, last := stories[1]["first_seen_at"], stories[1]["last_seen_at"]; first != last {
+	if first, last := stories[2]["first_seen_at"], stories[2]["last_seen_at"]; first != last {
 		t.Errorf("older betting article leaked into story 2 window: first=%v last=%v", first, last)
 	}
-	if mine := values(rowsOf(t, got, "my_players"), "full_name"); !slices.Equal(mine, []string{"Bucky Irving"}) {
-		t.Errorf("my_players = %q, want [Bucky Irving]", mine)
+	if mine := values(rowsOf(t, got, "my_players"), "full_name"); !slices.Equal(mine, []string{"Bucky Irving", "Bijan Robinson"}) {
+		t.Errorf("my_players = %q, want [Bucky Irving, Bijan Robinson]", mine)
+	}
+	// The only article of the last story is in the news, and those of the others are too old for that.
+	const tiers = `## My Rostered Players
+
+### Top Stories
+
+- **Bucky Irving sidelined for Week 17** (2 articles) [injury]
+  Players: Bucky Irving (RB TB; Alpha)
+- **Bijan Robinson is questionable** (1 article) [injury]
+  Players: Bijan Robinson (RB ATL; Alpha, Beta)
+
+## Market Watchlist
+
+### News
+
+- **Tanner McKee named starter for Sunday** (ESPN)`
+	if digest := fmt.Sprint(got["digest"]); !strings.Contains(digest, tiers) {
+		t.Errorf("the digest lacks\n%s\n:\n%.900s", tiers, digest)
+	}
+}
+
+// Past the articles that are read, a story is left out rather than shown unread.
+func TestIntegration_StudyMaterialStoriesPastTwoLimits(t *testing.T) {
+	s, pool := newStudyService(t)
+	for _, a := range []storedArticle{
+		{story: "1", title: "Buccaneers place their top runner on injured reserve", summary: "Bucky Irving goes on IR.", age: "20 hours"},
+		{story: "1", title: "Buccaneers lose their lead back", summary: "Bucky Irving is hurt.", age: "21 hours"},
+		{story: "1", title: "Buccaneers at full strength", summary: "Bucky Irving practices.", age: "40 hours"},
+		{story: "1", title: "Buccaneers vs. Falcons odds", summary: "Take the over.", age: "50 hours"},
+		{story: "2", title: "Bijan Robinson props", summary: "Take the over.", age: "20 hours"},
+		{story: "2", title: "Best bets on Bijan Robinson", summary: "Take the under.", age: "21 hours"},
+	} {
+		storeStudyArticle(t, pool, &a)
+	}
+	dbtest.Exec(t, pool, `
+		WITH filler AS (INSERT INTO story_cluster SELECT FROM generate_series(1, $1) RETURNING id)
+		INSERT INTO news_item (source_id, cluster_id, is_news, title, is_relevant, published_at)
+		SELECT source.id, filler.id, true, 'Filler', true, now() - interval '1 hour'
+		FROM (SELECT id FROM source WHERE name = 'ESPN') AS source, filler`, 2*maxRowLimit)
+
+	got := getStudyMaterial(t, s, &StudyOptions{Hours: 24, MaxStories: 2, MaxNews: 0, UserID: "7"})
+	first := rowsOf(t, got, "stories")[0]
+	if first["title"] != "Buccaneers place their top runner on injured reserve" || first["tier"] != tierMine || first["item_count"] != 2 {
+		t.Errorf("first story %v, want the one about Bucky Irving", first)
+	}
+	want := dbtest.Rows[string](t, pool, `
+		SELECT to_char(published_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') FROM news_item
+		WHERE title = 'Buccaneers at full strength'`)[0]
+	if first["first_seen_at"] != want {
+		t.Errorf("the story began %v, want %s: before the window, but without the odds", first["first_seen_at"], want)
+	}
+	if digest := fmt.Sprint(got["digest"]); strings.Contains(digest, "props") {
+		t.Errorf("the digest has a story for bettors:\n%s", digest)
 	}
 }
