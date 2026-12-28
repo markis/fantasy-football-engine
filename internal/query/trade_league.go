@@ -18,8 +18,11 @@ var (
 )
 
 const (
-	txnTypeTrade      = "trade"
+	txnTypeTrade = "trade"
+
+	// Statuses of a trade besides txnStatusPending, which is one in review.
 	txnStatusProposed = "proposed"
+	txnStatusComplete = "complete"
 )
 
 // tradeLeague tells who is who in a league, and who has which draft pick, for a trade in it.
@@ -235,4 +238,39 @@ func (l *tradeLeague) openTrades(now time.Time) []sleeper.Transaction {
 		}
 	}
 	return open
+}
+
+// creatorTeam returns which team in a trade proposed it, or 0.
+func (l *tradeLeague) creatorTeam(txn *sleeper.Transaction) int {
+	for i := range l.Rosters {
+		rosterID := int(l.Rosters[i].RosterID)
+		if slices.Contains(txn.RosterIDs, rosterID) && sleeper.RosterOf(l.Rosters[i:i+1], string(txn.Creator)) == 0 {
+			return rosterID
+		}
+	}
+	return 0
+}
+
+// describeTrade names an open trade by its id, its state and its teams.
+func (l *tradeLeague) describeTrade(txn *sleeper.Transaction) string {
+	creator := l.creatorTeam(txn)
+	teams := func(except int) string {
+		names := make([]string, 0, len(txn.RosterIDs))
+		for _, rosterID := range txn.RosterIDs {
+			if rosterID != except {
+				names = append(names, l.teamName(rosterID))
+			}
+		}
+		return strings.Join(names, " and ")
+	}
+	switch {
+	case txn.Status == txnStatusPending:
+		return fmt.Sprintf("accepted trade %s between %s, which is in review", txn.TxnID, teams(0))
+	case creator == l.MyRosterID:
+		return fmt.Sprintf("your open offer %s to %s", txn.TxnID, teams(creator))
+	case creator != 0:
+		return fmt.Sprintf("open offer %s from %s", txn.TxnID, l.teamName(creator))
+	default:
+		return fmt.Sprintf("open offer %s between %s", txn.TxnID, teams(0))
+	}
 }

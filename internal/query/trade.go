@@ -37,21 +37,27 @@ func (s *Service) EvaluateTrade(
 		return nil, err
 	}
 
+	result := values.compareSides(&give, &get)
+	result[colLeagueID] = leagueID
+	return result, nil
+}
+
+// compareSides returns the items of both sides of a trade, their totals and the difference.
+func (v valueSource) compareSides(give, get *pricedSide) map[string]any {
 	result := map[string]any{
 		"give":           give.items,
 		"get":            get.items,
 		"give_total":     give.total,
 		"get_total":      get.total,
 		"recommendation": "incomplete: an item has no trade value",
-		colLeagueID:      leagueID,
 	}
-	values.describe(result)
+	v.describe(result)
 	if give.priced && get.priced {
 		delta := give.total - get.total
 		result["value_delta"] = delta
 		result["recommendation"] = tradeVerdict(delta)
 	}
-	return result, nil
+	return result
 }
 
 // tradeVerdict says who a trade favors, given what the user pays on top.
@@ -73,6 +79,17 @@ type pricedSide struct {
 	priced bool // every item has one
 }
 
+// add adds an item to the side. A nil value means that the source has none for it.
+func (p *pricedSide) add(item map[string]any, value *int) {
+	if value == nil {
+		p.priced = false
+	} else {
+		item[colTradeValue] = *value
+		p.total += *value
+	}
+	p.items = append(p.items, item)
+}
+
 func (s *Service) priceTradeSide(ctx context.Context, values valueSource, names []string) (pricedSide, error) {
 	side := pricedSide{items: []map[string]any{}, priced: true}
 	for _, name := range names {
@@ -84,13 +101,7 @@ func (s *Service) priceTradeSide(ctx context.Context, values valueSource, names 
 		if err != nil {
 			return pricedSide{}, err
 		}
-		if value == nil {
-			side.priced = false
-		} else {
-			item[colTradeValue] = *value
-			side.total += *value
-		}
-		side.items = append(side.items, item)
+		side.add(item, value)
 	}
 	return side, nil
 }
@@ -133,12 +144,24 @@ func (s *Service) tradePlayer(ctx context.Context, values valueSource, ref strin
 	return item, matches[0].value, nil
 }
 
-// tradePick prices a pick without a tier as one in the middle of its round. Where
-// the source has no value for the tier it can have one for the whole round, which
-// the item then names as its tier.
 func (s *Service) tradePick(
 	ctx context.Context, values valueSource, name string, pick models.Pick,
 ) (map[string]any, *int, error) {
+	item := map[string]any{colName: name}
+	value, err := s.pricePick(ctx, values, pick, item)
+	if err != nil {
+		return nil, nil, fmt.Errorf("query trade value of %q: %w", name, err)
+	}
+	item[statusFound] = value != nil
+	return item, value, nil
+}
+
+// pricePick returns the value of a pick, nil without one, and adds to item the tier that it
+// is for. A pick without a tier counts as one in the middle of its round. Where the source has
+// no value for the tier it can have one for the whole round, which is then the tier.
+func (s *Service) pricePick(
+	ctx context.Context, values valueSource, pick models.Pick, item map[string]any,
+) (*int, error) {
 	assumed := pick.Tier == ""
 	if assumed {
 		pick.Tier = models.PickMid
@@ -153,14 +176,14 @@ func (s *Service) tradePick(
 		ORDER BY r.tier = 'any' LIMIT 1
 	`, values.column()), values.name, values.market, pick.Season, pick.Round, pick.Tier).Scan(&tier, &value)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return map[string]any{colName: name, statusFound: false}, nil, nil
+		return value, nil
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("query trade value of %q: %w", name, err)
+		return nil, fmt.Errorf("query pick value: %w", err)
 	}
-	item := map[string]any{colName: name, "tier": tier, statusFound: true}
+	item["tier"] = tier
 	if assumed && tier != models.PickAny {
 		item["tier_assumed"] = true
 	}
-	return item, value, nil
+	return value, nil
 }

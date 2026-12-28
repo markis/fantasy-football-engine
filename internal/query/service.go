@@ -10,6 +10,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -105,6 +106,7 @@ type Service struct {
 	sleeper       *sleeper.Client
 	gql           *sleeper.GraphQLClient
 	leagueFormats map[string]models.LeagueFormat
+	offerMu       sync.Mutex // held while ProposeTrade checks and sends an offer
 }
 
 // New creates a new query service.
