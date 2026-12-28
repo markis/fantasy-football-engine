@@ -162,19 +162,14 @@ function effort({ turns, promptTokens }) {
   ].join(', ');
 }
 
-const CASE_FILTER_FLAGS = new Set([
-  '--filter-pattern',
-  '--filter-metadata',
-  '--filter-first-n',
-  '--filter-failing',
-  '--filter-errors-only',
-  '--filter-sample',
-  '--tests',
-  '-t',
-]);
+// CASE_FILTER matches the options that make promptfoo run other cases than all of the
+// suite: each --filter-* but those that choose providers, other tests, and what goes on
+// with an earlier evaluation. -n is --filter-first-n and -t is --tests, also with their
+// value attached (-n3). -v is not here, because promptfoo takes it as --verbose.
+const CASE_FILTER = /^(-[nt]|--(filter-(?!(providers|targets)(=|$))|(tests|vars|resume|retry-errors)(=|$)))/;
 
 export function hasCaseFilter(args) {
-  return args.some((arg) => CASE_FILTER_FLAGS.has(arg.split('=', 1)[0]));
+  return args.some((arg) => CASE_FILTER.test(arg));
 }
 
 function cliOption(args, names) {
@@ -201,31 +196,21 @@ export function failingCases(cases, baseline) {
   });
 }
 
-// missingBaselineCases returns baseline entries for the active provider filter that
-// never appeared in cases.
-export function missingBaselineCases(cases, baseline, providerFilter = '') {
-  if (!baseline?.cases) {
-    return [];
-  }
-  let matchesProvider = () => true;
-  if (providerFilter && providerFilter !== 'all') {
-    try {
-      const re = new RegExp(providerFilter);
-      matchesProvider = (provider) => !provider || re.test(provider);
-    } catch {
-      matchesProvider = (provider) => !provider || provider.includes(providerFilter);
-    }
-  }
-  return baseline.cases.filter(
-    (before) =>
-      matchesProvider(before.provider) &&
-      !cases.some((now) => now.id === before.id && now.provider === before.provider),
-  );
+const providersOf = (cases) => new Set(cases.map(({ provider }) => provider));
+
+// missingBaselineCases returns the baseline entries of the providers in cases that never
+// appeared there. The provider filter cannot tell which providers these are: promptfoo
+// also tries it on their ids, which the baseline does not have. An entry of a provider
+// that did not run is not missing, and neither is one of another model, which the
+// provider's name has in it.
+export function missingBaselineCases(cases, baseline) {
+  const ran = providersOf(cases);
+  return (baseline?.cases ?? []).filter((before) => ran.has(before.provider) && !recordedRate({ cases }, before));
 }
 
-// readBaseline returns the recorded rates, or null if there are none that a run with
-// these settings can be compared with.
-function readBaseline(context) {
+// readBaseline returns the recorded rates, or null if there are none that these cases,
+// from a run with these settings, can be compared with.
+function readBaseline(context, cases) {
   if (!fs.existsSync(BASELINE_FILE)) {
     return null;
   }
@@ -239,6 +224,11 @@ function readBaseline(context) {
   const different = differentSettings(baseline.runContext, context);
   if (different.length > 0) {
     console.log(`[eval] Not compared with ${recorded}: it has another ${different.join(', ')}.`);
+    return null;
+  }
+  const ran = providersOf(cases);
+  if (ran.size > 0 && !baseline.cases.some(({ provider }) => ran.has(provider))) {
+    console.log(`[eval] Not compared with ${recorded}: it has no rates of ${[...ran].join(', ')}.`);
     return null;
   }
   console.log(`[eval] Compared with ${recorded}.`);
@@ -703,7 +693,7 @@ async function main() {
     if (externalOutput) {
       return null;
     }
-    const data = annotateArtifact(artifactPath, contextOf(run));
+    const data = annotateArtifact(artifactPath, { ...contextOf(run), filtered: isFiltered || filter.length > 0 });
     artifactPaths.push(artifactPath);
     if (data && filter.length === 0) {
       fs.copyFileSync(artifactPath, path.join(RESULTS_DIR, 'latest.json'));
@@ -719,9 +709,10 @@ async function main() {
   let baseline = null;
   let incomplete = false;
   if (!externalOutput && runs > 1) {
-    baseline = readBaseline(contextOf(null));
+    const measured = summarizeRuns(artifacts);
+    baseline = readBaseline(contextOf(null), measured);
     // A few runs do not tell the rate of a case that flips, so those run again.
-    const unclear = summarizeRuns(artifacts).filter((entry) => needsMoreRuns(recordedRate(baseline, entry), entry));
+    const unclear = measured.filter((entry) => needsMoreRuns(recordedRate(baseline, entry), entry));
     const ids = [...new Set(unclear.map(({ id }) => id))];
     const more = [];
     incomplete = hasIncompleteRun(artifacts);
@@ -756,11 +747,12 @@ async function main() {
   }
 
   // With repeats, a flake is a measurement, not a failure: only a case that is worse
-  // than its baseline (or passes none of its runs, without one) or an incomplete run
-  // fails the suite. Otherwise sampling noise gates every PR.
+  // than its baseline (or passes none of its runs, without one), a case of the baseline
+  // that did not run, or an incomplete run fails the suite. Otherwise sampling noise
+  // gates every PR.
   let failed = anyRunFailed;
   if (cases) {
-    const missing = missingBaselineCases(cases, baseline, providerFilter);
+    const missing = missingBaselineCases(cases, baseline);
     failed = incomplete || failingCases(cases, baseline).length > 0 || missing.length > 0;
     if (incomplete) {
       console.error('[eval] At least one run wrote no results, or fewer than the others; treating the suite as failed.');

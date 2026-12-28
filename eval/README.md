@@ -271,13 +271,19 @@ takes other rates than the newest. It refuses those of a smoke or filtered run, 
 incomplete run, of a case that was never graded, and of an engine that names no commit.
 
 Every later unfiltered run with `PF_RUNS` above 1 shows the baseline next to its own
-rates. It fails if a case is **worse than its baseline**, if a baseline case for the
-active provider did not run, or if a run is incomplete (it wrote no results, or fewer
+rates. It fails if a case is **worse than its baseline**, if a baseline case of a
+provider that ran is missing, or if a run is incomplete (it wrote no results, or fewer
 than the others). A case that the baseline does not have only has to pass once.
-So does every case if there is no baseline, if the run filtered the cases (`--smoke` or
-`--filter-*`), or if the baseline was recorded with other settings
+So does every case if there is no baseline, if the run filtered the cases, if the
+baseline has no rates of the provider, or if it was recorded with other settings
 (model, judge and its evidence limits, multi-turn flag or turn cap): the
 runner says so then. Record a new baseline after a change to one of these or to a case.
+
+A run is filtered with `--smoke`, and with the options of promptfoo that choose cases:
+`--filter-*`, `-n`, `-t` or `--tests`, `--vars`, `--resume` and `--retry-errors`.
+`--filter-providers` and `--filter-targets` do not count: the rates of one provider can
+be compared and recorded. Recording them replaces the whole baseline, also the rates of
+a provider that did not run.
 
 A rate is worse if chance explains the drop in at most 5% of the comparisons (Fisher's
 exact test, one-sided). A fixed tolerance would fail on luck: two 3-run rates of a case

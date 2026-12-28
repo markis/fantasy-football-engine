@@ -94,28 +94,28 @@ test('case filter flags are detected without treating provider filters as case s
   assert.equal(hasCaseFilter(['--filter-first-n', '3']), true);
   assert.equal(hasCaseFilter(['-t', 'tests/single_tool.yaml']), true);
   assert.equal(hasCaseFilter(['--no-cache', '--filter-providers', '^gemini:']), false);
+  for (const arg of [
+    '-n', '-n3', '-ttests/single_tool.yaml', '--tests=x.yaml', '--filter-range=0:1', '--filter-failing-only',
+    '--filter-prompts', '--vars', '--resume', '--retry-errors',
+  ]) {
+    assert.equal(hasCaseFilter([arg]), true, arg);
+  }
+  // -v is --verbose for promptfoo, and the workflow passes the --no-* ones.
+  for (const arg of ['-v', '--no-table', '--no-progress-bar', '--no-share', '--filter-providers=^gemini:', '--filter-targets', '--var', '-j', '--repeat']) {
+    assert.equal(hasCaseFilter([arg]), false, arg);
+  }
 });
 
-test('missingBaselineCases checks only the active provider filter', () => {
-  const baseline = {
-    cases: [
-      { id: 'a', provider: 'gemini:flash' },
-      { id: 'b', provider: 'gemini:flash' },
-      { id: 'a', provider: 'agentgateway:claude' },
-    ],
-  };
-  assert.deepEqual(
-    missingBaselineCases([{ id: 'a', provider: 'gemini:flash' }], baseline, '^gemini:'),
-    [{ id: 'b', provider: 'gemini:flash' }],
-  );
-  assert.deepEqual(
-    missingBaselineCases(
-      [{ id: 'a', provider: 'gemini:flash' }, { id: 'b', provider: 'gemini:flash' }],
-      baseline,
-      '^gemini:',
-    ),
-    [],
-  );
+test('missingBaselineCases checks only the providers that ran', () => {
+  const gemini = (id) => ({ id, provider: 'gemini:flash' });
+  const gateway = (id) => ({ id, provider: 'agentgateway:claude' });
+  const baseline = { cases: [gemini('a'), gemini('b'), gateway('a')] };
+  assert.deepEqual(missingBaselineCases([gemini('a')], baseline), [gemini('b')]);
+  assert.deepEqual(missingBaselineCases([gemini('a'), gemini('b')], baseline), []);
+  assert.deepEqual(missingBaselineCases([gemini('a'), gateway('a')], baseline), [gemini('b')]);
+  // Another model of one provider leaves nothing of the old one to run.
+  assert.deepEqual(missingBaselineCases([{ id: 'a', provider: 'gemini:pro' }, gateway('a')], baseline), []);
+  assert.deepEqual(missingBaselineCases([gemini('a')], null), []);
 });
 
 test('a run that crashed or stopped early is incomplete', () => {
@@ -150,8 +150,8 @@ fs.writeFileSync(option('--output'), JSON.stringify({ results: { results } }));
 // Runs the runner in a repository of its own, so that the results of the real one
 // stay as they are, against an engine that reports the version that versionFor
 // returns for the harness commit. cases has the rows of each case, one per run.
-// Returns the context of the last full run, the rates if there are any, and the exit
-// code and output of the runner.
+// Returns the context of the last full run, the rates with the context of each run if
+// there are any, and the exit code and output of the runner.
 async function runEval(t, versionFor, { args = [], cases = {}, env: settings = {}, baseline } = {}) {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'run-eval-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
@@ -200,7 +200,9 @@ async function runEval(t, versionFor, { args = [], cases = {}, env: settings = {
   const results = path.join(repo, 'eval/results');
   const read = (name) => JSON.parse(fs.readFileSync(path.join(results, name), 'utf8'));
   const ratesFile = fs.readdirSync(results).find((name) => name.endsWith('-rates.json'));
-  return { harness, code, output, context: read('latest.json').runContext, rates: ratesFile && read(ratesFile) };
+  const rates = ratesFile && read(ratesFile);
+  const contexts = rates?.artifacts.map((file) => read(path.basename(file)).runContext);
+  return { harness, code, output, context: read('latest.json').runContext, rates, contexts };
 }
 
 test('an artifact names the engine build next to the harness commit', async (t) => {
@@ -247,13 +249,16 @@ const ratesOf = ({ cases }) => Object.fromEntries(cases.map(({ id, passes, runs:
 
 test('repeats go on for the cases that flip', async (t) => {
   const cases = { steady: runs('PPP'), flips: runs('PFPFFPPFPF'), broken: runs('FFF') };
-  const { output, rates, context } = await runEval(t, () => 'dev', { env: { PF_RUNS: '3' }, cases });
+  const { output, rates, context, contexts } = await runEval(t, () => 'dev', { env: { PF_RUNS: '3' }, cases });
   assert.deepEqual(ratesOf(rates), { broken: '0/3', flips: '5/10', steady: '3/3' });
   assert.match(output, /more runs: flips\n/);
   assert.equal(rates.complete, true);
   assert.equal(rates.artifacts.length, 10);
   // The newest result has every case, not only those that ran again.
   assert.equal(context.run, 3);
+  // Runs 4 to 10 only had the case that flips, but the rates have every case.
+  assert.deepEqual(contexts.map(({ filtered }) => filtered), [...Array(3).fill(false), ...Array(7).fill(true)]);
+  assert.equal(rates.runContext.filtered, false);
 
   const fewer = await runEval(t, () => 'dev', { env: { PF_RUNS: '3', PF_FLAKY_RUNS: '5' }, cases: { flips: runs('PFPFF') } });
   assert.deepEqual(ratesOf(fewer.rates), { flips: '2/5' });
@@ -271,7 +276,7 @@ test('an incomplete run fails the suite, whatever more runs could tell', async (
   assert.equal(rates.artifacts.length, 3);
 });
 
-test('with a baseline, only a case that got worse fails the suite', async (t) => {
+test('with a baseline, a case that got worse or did not run fails the suite, a flake does not', async (t) => {
   const built = '0123abc'.padEnd(40, '4');
   const { rates: recorded } = await runEval(t, () => `v1.10.0+${built}`, {
     env: { PF_RUNS: '3' },
@@ -317,6 +322,12 @@ test('with a baseline, only a case that got worse fails the suite', async (t) =>
   assert.equal(filtered.code, 0, filtered.output);
   assert.equal(filtered.rates.runContext.filtered, true);
   assert.match(filtered.output, /Not compared with the baseline.*filtered/);
+
+  // The name of a provider has the model in it, and the baseline does not know this one.
+  const renamed = runs('PPP').map((row) => ({ ...row, provider: { label: 'gemini:new' } }));
+  const model = await again({ steady: renamed });
+  assert.equal(model.code, 0, model.output);
+  assert.match(model.output, /Not compared with the baseline.*no rates of gemini:new/);
 
   // Another judge grades in another way, so its rates say nothing about the engine.
   const judge = await again({ steady: runs('PPP'), broken: runs('FFF') }, { JUDGE_MODEL: 'another' });
