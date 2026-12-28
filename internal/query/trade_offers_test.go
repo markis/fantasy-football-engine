@@ -949,6 +949,11 @@ func TestProposeTradeUnclearOutcome(t *testing.T) {
 		"empty reply":       func(map[string]any) string { return "" },
 		"no transaction":    func(map[string]any) string { return `{"data":{"transaction":null}}` },
 		"transaction id: 0": func(map[string]any) string { return `{"data":{"transaction":{"status":"proposed"}}}` },
+		"the offer without its id": func(offer map[string]any) string {
+			reply := maps.Clone(offer)
+			delete(reply, "transaction_id")
+			return transactionReply(reply)
+		},
 	} {
 		svc, fake := newTradeService(t, nil)
 		fake.answer = answer
