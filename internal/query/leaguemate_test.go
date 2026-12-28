@@ -201,7 +201,7 @@ func TestGetUserLeagueSummariesTrimFormat(t *testing.T) {
 	raw := `[{"league_id":"111","name":"Dynasty","season":"2026","status":"in_season","sport":"nfl",` +
 		`"season_type":"regular","total_rosters":12,"previous_league_id":"110",` +
 		`"roster_positions":["QB","SUPER_FLEX","BN"],` +
-		`"settings":{"type":2,"num_teams":12,"daily_waivers_days":5461,"trade_deadline":11,"waiver_budget":100},` +
+		`"settings":{"type":2,"num_teams":12,"daily_waivers_days":5461,"trade_deadline":11,"waiver_budget":100,"waiver_bid_min":1},` +
 		`"scoring_settings":{"rec":1,"bonus_rec_te":0.5,"pass_td":4,"def_kr_td":6,"unused_key":1}}]`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, raw)
@@ -220,9 +220,7 @@ func TestGetUserLeagueSummariesTrimFormat(t *testing.T) {
 		t.Errorf("roster_positions: got %v", league["roster_positions"])
 	}
 	settings, _ := league["settings"].(map[string]any)
-	if settings["type"] != 2 || settings["trade_deadline"] != 11 {
-		t.Errorf("format settings lost: %v", settings)
-	}
+	assertFields(t, "settings", settings, map[string]any{"type": 2, "trade_deadline": 11, "waiver_bid_min": 1})
 	if _, ok := settings["daily_waivers_days"]; ok {
 		t.Errorf("summary kept the daily_waivers_days key: %v", settings)
 	}

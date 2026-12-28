@@ -312,6 +312,55 @@ func TestMyRosterIDFindsOwnedRoster(t *testing.T) {
 	if len(fake.recorded()) != 2 {
 		t.Errorf("want a me lookup and a rosters request, got %d requests", len(fake.recorded()))
 	}
+	if q := fake.recorded()[1].query; !strings.Contains(q, "co_owners") {
+		t.Errorf("rosters query lacks co_owners: %q", q)
+	}
+}
+
+func TestMyRosterIDFindsCoOwnedAndPrefersPrimary(t *testing.T) {
+	for name, tc := range map[string]struct {
+		rosters string
+		want    int
+	}{
+		"co-owned": {
+			`[{"roster_id":1,"owner_id":"2"},{"roster_id":6,"owner_id":"3","co_owners":["9","100"]}]`,
+			6,
+		},
+		"primary preferred over co-owned": {
+			`[{"roster_id":2,"owner_id":"3","co_owners":["100"]},{"roster_id":5,"owner_id":"100"}]`,
+			5,
+		},
+		"primary before co-owned": {
+			`[{"roster_id":5,"owner_id":"100"},{"roster_id":7,"owner_id":"3","co_owners":["100"]}]`,
+			5,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := newGraphQLFake(t, "tok", func(query string) (int, string) {
+				if strings.Contains(query, "me { user_id }") {
+					return http.StatusOK, `{"data":{"me":{"user_id":"100"}}}`
+				}
+				return http.StatusOK, `{"data":{"rosters":` + tc.rosters + `}}`
+			})
+			got, err := fake.client.MyRosterID(context.Background(), "1")
+			if err != nil || got != tc.want {
+				t.Errorf("MyRosterID = %d, %v, want %d", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestMyRosterIDRefusesToChooseAmongCoManaged(t *testing.T) {
+	fake := newGraphQLFake(t, "tok", func(query string) (int, string) {
+		if strings.Contains(query, "me { user_id }") {
+			return http.StatusOK, `{"data":{"me":{"user_id":"100"}}}`
+		}
+		return http.StatusOK, `{"data":{"rosters":[{"roster_id":3,"owner_id":"2","co_owners":["100"]},` +
+			`{"roster_id":7,"owner_id":"9","co_owners":["100"]}]}}`
+	})
+	if got, err := fake.client.MyRosterID(context.Background(), "1"); !errors.Is(err, errRosterAmbiguous) {
+		t.Errorf("MyRosterID = %d, %v, want errRosterAmbiguous", got, err)
+	}
 }
 
 func TestMyRosterIDNotAMember(t *testing.T) {

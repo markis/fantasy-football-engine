@@ -67,7 +67,7 @@ type TransactionRequest struct {
 	Type     string // "free_agent" when empty; only "free_agent" is permitted
 	Adds     []string
 	Drops    []string
-	RosterID int  // optional; if non-zero must match the account's own roster in the league
+	RosterID int  // optional; if non-zero must match the roster that MyRosterID finds
 	Confirm  bool // must be true
 }
 
@@ -196,11 +196,12 @@ func (s *Service) Scores(
 	return games, nil
 }
 
-// CreateLeagueTransaction adds and drops players on the authenticated
-// account's own roster through Sleeper's "Add / Drop Player" mutation. It takes
-// effect at once on a real league. Only "free_agent" transactions are allowed,
-// and the target roster is always resolved via MyRosterID so a caller cannot
-// mutate another manager's roster (even as commissioner).
+// CreateLeagueTransaction adds and drops players on the roster that the
+// authenticated account owns, or else co-manages, through Sleeper's "Add / Drop
+// Player" mutation. It takes effect at once on a real league. Only "free_agent"
+// transactions are allowed, and the target roster is always resolved via
+// MyRosterID so a caller cannot mutate a team that the account does not manage
+// (even as commissioner).
 func (s *Service) CreateLeagueTransaction(ctx context.Context, req *TransactionRequest) (sleeper.Transaction, error) {
 	txnType, adds, drops, err := validateTransactionRequest(req)
 	if err != nil {

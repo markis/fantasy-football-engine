@@ -15,7 +15,8 @@ var (
 	errClaimConfirmRequired = errors.New("confirm must be true to submit or cancel a waiver claim")
 	errClaimIDRequired      = errors.New("transaction_id is required")
 	errClaimBidNegative     = errors.New("waiver_bid cannot be negative")
-	errClaimBidRequired     = errors.New("this league uses FAAB: waiver_bid is required (0 is a valid bid)")
+	errClaimBidRequired     = errors.New("this league uses FAAB: waiver_bid is required")
+	errClaimBidBelowMin     = errors.New("waiver_bid is below this league's minimum FAAB bid")
 	errClaimBidUnused       = errors.New("this league uses waiver priority, not FAAB: leave out waiver_bid")
 	errClaimNoWeek          = errors.New("nothing was canceled: Sleeper lists the claim without its week")
 	errClaimBidNotRecorded  = errors.New("the claim was filed, but Sleeper did not confirm the bid: " +
@@ -39,13 +40,13 @@ type WaiverClaimRequest struct {
 	LeagueID string
 	Add      string
 	Drop     string // optional
-	Bid      *int   // required in a FAAB league, where 0 is a bid; refused in any other
+	Bid      *int   // required in a FAAB league (at least waiver_bid_min, 0 by default); refused in any other
 	Confirm  bool   // must be true
 }
 
 // SubmitWaiverClaim files a claim for a player on waivers. The claim stays pending until
 // the league processes its waivers, and may fail then. As in CreateLeagueTransaction, the
-// roster is always the account's own.
+// roster is always the one that the account owns, or else co-manages.
 func (s *Service) SubmitWaiverClaim(ctx context.Context, req *WaiverClaimRequest) (sleeper.Transaction, error) {
 	leagueID, adds, drops, err := validateWaiverClaim(req)
 	if err != nil {
@@ -87,9 +88,9 @@ func (s *Service) SubmitWaiverClaim(ctx context.Context, req *WaiverClaimRequest
 	return txn, nil
 }
 
-// CancelWaiverClaim withdraws a pending claim of the account's own roster. The claim is
-// looked up first: a commissioner's token might cancel those of others, and Sleeper wants
-// the week that the claim was filed in.
+// CancelWaiverClaim withdraws a pending claim of the roster that the account owns, or else
+// co-manages. The claim is looked up first: a commissioner's token might cancel those of
+// others, and Sleeper wants the week that the claim was filed in.
 func (s *Service) CancelWaiverClaim(
 	ctx context.Context,
 	leagueID, transactionID string,
@@ -172,8 +173,15 @@ func claimSettings(league *sleeper.Settings, bid *int) (map[string]int, error) {
 	}
 	switch int(league.WaiverType) {
 	case waiverTypeFAAB:
+		minBid := max(0, int(league.WaiverBidMin))
 		if bid == nil {
-			return nil, errClaimBidRequired
+			if minBid > 0 {
+				return nil, fmt.Errorf("%w (minimum bid is %d)", errClaimBidRequired, minBid)
+			}
+			return nil, fmt.Errorf("%w (0 is a valid bid)", errClaimBidRequired)
+		}
+		if *bid < minBid {
+			return nil, fmt.Errorf("%w of %d (got %d)", errClaimBidBelowMin, minBid, *bid)
 		}
 		return map[string]int{sleeper.SettingWaiverBid: *bid}, nil
 	case waiverTypeRolling, waiverTypeReverse:

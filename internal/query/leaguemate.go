@@ -630,6 +630,7 @@ func leagueSummary(l *sleeper.League) map[string]any {
 			"trade_deadline":     int(settings.TradeDeadline),
 			"waiver_type":        int(settings.WaiverType),
 			"waiver_budget":      int(settings.WaiverBudget),
+			"waiver_bid_min":     int(settings.WaiverBidMin),
 			"max_keepers":        int(settings.MaxKeepers),
 			"taxi_slots":         int(settings.TaxiSlots),
 			"reserve_slots":      int(settings.ReserveSlots),
