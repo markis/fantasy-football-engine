@@ -2,6 +2,9 @@ package sleeper
 
 import (
 	"encoding/json"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -111,6 +114,62 @@ func TestParseTransactionsDocsSample(t *testing.T) {
 	}
 	eqStr(t, "Creator[1]", string(t1.Creator), "")
 	eqInt(t, "DraftPicks[1] len", len(t1.DraftPicks), 0)
+}
+
+// Sleeper has two forms for a pick in a trade: an object over REST, and over GraphQL
+// "original owner,season,round,new owner,previous owner".
+func TestTradeDraftPickReadsBothForms(t *testing.T) {
+	want := TradeDraftPick{Season: "2027", Round: 2, RosterID: 4, OwnerID: 7, PreviousOwnerID: 3}
+	for _, form := range []string{
+		`"4,2027,2,7,3"`,
+		`{"season":"2027","round":2,"roster_id":4,"owner_id":7,"previous_owner_id":3}`,
+	} {
+		var got TradeDraftPick
+		if err := json.Unmarshal([]byte(form), &got); err != nil {
+			t.Errorf("%s: %v", form, err)
+			continue
+		}
+		if got != want {
+			t.Errorf("%s: got %+v, want %+v", form, got, want)
+		}
+		raw, err := json.Marshal(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out := string(raw); out != `{"season":"2027","round":2,"roster_id":4,"previous_owner_id":3,"owner_id":7}` {
+			t.Errorf("%s: marshals to %s, want the object of the REST API", form, out)
+		}
+	}
+}
+
+// Read as 0, a part that is no number would name another pick or another team.
+func TestTradeDraftPickRefusesAnythingElse(t *testing.T) {
+	for _, form := range []string{
+		"4,2027,2,7", "4,2027,2,7,3,9", "x,2027,2,7,3", "4,,2,7,3", "4,2027,,7,3", "4,2027,2nd,7,3", "0,2027,2,7,3", "",
+	} {
+		var got TradeDraftPick
+		err := json.Unmarshal([]byte(strconv.Quote(form)), &got)
+		if err == nil || !strings.Contains(err.Error(), strconv.Quote(form)) {
+			t.Errorf("%q: got %+v and error %v, want an error with the pick", form, got, err)
+		}
+	}
+}
+
+func TestLeagueTransactionsReadsTradesWithPicks(t *testing.T) {
+	fake := newGraphQLFake(t, "tok", ok(`{"data":{"transactions":[
+		{"transaction_id":"1","type":"trade","draft_picks":["4,2027,2,7,3","7,2028,1,3,7"]},
+		{"transaction_id":"2","type":"waiver","draft_picks":[]},
+		{"transaction_id":"3","type":"free_agent","draft_picks":null}]}}`))
+	got, err := fake.client.LeagueTransactions(t.Context(), "lg-1", TransactionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || !slices.Equal(got[0].DraftPicks, []TradeDraftPick{
+		{Season: "2027", Round: 2, RosterID: 4, OwnerID: 7, PreviousOwnerID: 3},
+		{Season: "2028", Round: 1, RosterID: 7, OwnerID: 3, PreviousOwnerID: 7},
+	}) {
+		t.Errorf("got %+v, want three transactions, the first with both picks", got)
+	}
 }
 
 // TestEpochMsRoundtrip guards the client cache path: get() re-marshals a
