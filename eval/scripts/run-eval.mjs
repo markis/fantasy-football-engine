@@ -80,7 +80,8 @@ function buildRunContext(env, settings) {
     mcpEndpoint: env.MCP_ENDPOINT,
     configFile: settings.configFile,
     providerFilter: settings.providerFilter || 'all',
-    smoke: settings.isSmoke,
+    smoke: Boolean(settings.isSmoke),
+    filtered: Boolean(settings.isSmoke || settings.isFiltered),
     run: settings.run,
     runs: settings.runs,
     multiTurn: (env.PF_MULTI_TURN ?? '1') !== '0',
@@ -161,6 +162,35 @@ function effort({ turns, promptTokens }) {
   ].join(', ');
 }
 
+const CASE_FILTER_FLAGS = new Set([
+  '--filter-pattern',
+  '--filter-metadata',
+  '--filter-first-n',
+  '--filter-failing',
+  '--filter-errors-only',
+  '--filter-sample',
+  '--tests',
+  '-t',
+]);
+
+export function hasCaseFilter(args) {
+  return args.some((arg) => CASE_FILTER_FLAGS.has(arg.split('=', 1)[0]));
+}
+
+function cliOption(args, names) {
+  for (let i = args.length - 1; i >= 0; i--) {
+    for (const name of names) {
+      if (args[i] === name && i + 1 < args.length) {
+        return args[i + 1];
+      }
+      if (args[i].startsWith(`${name}=`)) {
+        return args[i].slice(name.length + 1);
+      }
+    }
+  }
+  return '';
+}
+
 // failingCases are the cases that are worse than their baseline. One without a baseline
 // has to pass at least once: a 2/3 has to be visible as a flake, not absorbed into a
 // verdict.
@@ -169,6 +199,28 @@ export function failingCases(cases, baseline) {
     const before = recordedRate(baseline, entry);
     return before && entry.errors < entry.runs ? isWorse(before, entry) : entry.passes === 0;
   });
+}
+
+// missingBaselineCases returns baseline entries for the active provider filter that
+// never appeared in cases.
+export function missingBaselineCases(cases, baseline, providerFilter = '') {
+  if (!baseline?.cases) {
+    return [];
+  }
+  let matchesProvider = () => true;
+  if (providerFilter && providerFilter !== 'all') {
+    try {
+      const re = new RegExp(providerFilter);
+      matchesProvider = (provider) => !provider || re.test(provider);
+    } catch {
+      matchesProvider = (provider) => !provider || provider.includes(providerFilter);
+    }
+  }
+  return baseline.cases.filter(
+    (before) =>
+      matchesProvider(before.provider) &&
+      !cases.some((now) => now.id === before.id && now.provider === before.provider),
+  );
 }
 
 // readBaseline returns the recorded rates, or null if there are none that a run with
@@ -180,6 +232,10 @@ function readBaseline(context) {
   const baseline = JSON.parse(fs.readFileSync(BASELINE_FILE, 'utf8'));
   const { engineVersion, generatedAt } = baseline.runContext;
   const recorded = `the baseline of ${generatedAt.slice(0, 10)}, engine ${engineVersion}`;
+  if (context.smoke || context.filtered) {
+    console.log(`[eval] Not compared with ${recorded}: this run filtered the cases.`);
+    return null;
+  }
   const different = differentSettings(baseline.runContext, context);
   if (different.length > 0) {
     console.log(`[eval] Not compared with ${recorded}: it has another ${different.join(', ')}.`);
@@ -520,6 +576,7 @@ async function main() {
   const rawArgs = process.argv.slice(2);
   const isSmoke = rawArgs.includes('--smoke');
   const forwardedArgs = rawArgs.filter((arg) => arg !== '--smoke');
+  const isFiltered = isSmoke || hasCaseFilter(forwardedArgs);
 
   const env = { ...process.env };
   loadDotEnvFile(path.join(PF_DIR, '.env'), env);
@@ -581,7 +638,8 @@ async function main() {
     env.AGENT_GATEWAY_URL = gatewayBaseUrl(env.AGENT_GATEWAY_URL);
   }
 
-  let providerFilter = env.PF_FILTER_PROVIDERS?.trim() || '';
+  const cliProviderFilter = cliOption(forwardedArgs, ['--filter-providers', '--filter-targets']);
+  let providerFilter = cliProviderFilter || env.PF_FILTER_PROVIDERS?.trim() || '';
   if (!providerFilter && !(hasGateway && hasGemini)) {
     providerFilter = hasGateway ? '^agentgateway:' : '^gemini:';
   }
@@ -615,7 +673,7 @@ async function main() {
   const stamp = utcStamp();
   const slug = runSlug(env);
   const contextOf = (run) =>
-    buildRunContext(env, { engineVersion, configFile, providerFilter, isSmoke, run, runs });
+    buildRunContext(env, { engineVersion, configFile, providerFilter, isSmoke, isFiltered, run, runs });
   const artifacts = [];
   const artifactPaths = [];
   let anyRunFailed = false;
@@ -702,9 +760,14 @@ async function main() {
   // fails the suite. Otherwise sampling noise gates every PR.
   let failed = anyRunFailed;
   if (cases) {
-    failed = incomplete || failingCases(cases, baseline).length > 0;
+    const missing = missingBaselineCases(cases, baseline, providerFilter);
+    failed = incomplete || failingCases(cases, baseline).length > 0 || missing.length > 0;
     if (incomplete) {
       console.error('[eval] At least one run wrote no results, or fewer than the others; treating the suite as failed.');
+    }
+    if (missing.length > 0) {
+      const names = missing.map((entry) => (entry.provider ? `${entry.id} [${entry.provider}]` : entry.id));
+      console.error(`[eval] Missing from this run, though in the baseline: ${names.join(', ')}`);
     }
     if (!failed && anyRunFailed) {
       console.log(

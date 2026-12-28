@@ -61,7 +61,7 @@ test('summarizeRuns reports the turns and prompt tokens of each run', () => {
   assert.deepEqual([rate.turns, rate.promptTokens], [[3, null, 5], [24000, null, 51000]]);
 });
 
-import { failingCases, hasIncompleteRun } from './run-eval.mjs';
+import { failingCases, hasCaseFilter, hasIncompleteRun, missingBaselineCases } from './run-eval.mjs';
 
 test('repeats fail on a case that never passes, not on a flake', () => {
   const rates = [
@@ -86,6 +86,36 @@ test('side-by-side providers get their own rate and verdict', () => {
     { id: 'case', provider: 'gemini:b', passes: 0, runs: 2, errors: 0, passRate: 0 },
   ]);
   assert.deepEqual(failingCases(rates).map((entry) => entry.provider), ['gemini:b']);
+});
+
+test('case filter flags are detected without treating provider filters as case subsets', () => {
+  assert.equal(hasCaseFilter(['--filter-pattern', 'cmc']), true);
+  assert.equal(hasCaseFilter(['--filter-metadata=smoke=true']), true);
+  assert.equal(hasCaseFilter(['--filter-first-n', '3']), true);
+  assert.equal(hasCaseFilter(['-t', 'tests/single_tool.yaml']), true);
+  assert.equal(hasCaseFilter(['--no-cache', '--filter-providers', '^gemini:']), false);
+});
+
+test('missingBaselineCases checks only the active provider filter', () => {
+  const baseline = {
+    cases: [
+      { id: 'a', provider: 'gemini:flash' },
+      { id: 'b', provider: 'gemini:flash' },
+      { id: 'a', provider: 'agentgateway:claude' },
+    ],
+  };
+  assert.deepEqual(
+    missingBaselineCases([{ id: 'a', provider: 'gemini:flash' }], baseline, '^gemini:'),
+    [{ id: 'b', provider: 'gemini:flash' }],
+  );
+  assert.deepEqual(
+    missingBaselineCases(
+      [{ id: 'a', provider: 'gemini:flash' }, { id: 'b', provider: 'gemini:flash' }],
+      baseline,
+      '^gemini:',
+    ),
+    [],
+  );
 });
 
 test('a run that crashed or stopped early is incomplete', () => {
@@ -122,7 +152,7 @@ fs.writeFileSync(option('--output'), JSON.stringify({ results: { results } }));
 // returns for the harness commit. cases has the rows of each case, one per run.
 // Returns the context of the last full run, the rates if there are any, and the exit
 // code and output of the runner.
-async function runEval(t, versionFor, { cases = {}, env: settings = {}, baseline } = {}) {
+async function runEval(t, versionFor, { args = [], cases = {}, env: settings = {}, baseline } = {}) {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'run-eval-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   for (const file of ['scripts/run-eval.mjs', 'scripts/baseline.mjs', 'providers/mcp_agent_provider.mjs']) {
@@ -154,7 +184,7 @@ async function runEval(t, versionFor, { cases = {}, env: settings = {}, baseline
   await new Promise((resolve) => engine.listen(0, '127.0.0.1', resolve));
   t.after(() => engine.close());
 
-  const child = spawn(process.execPath, [path.join(repo, 'eval/scripts/run-eval.mjs')], {
+  const child = spawn(process.execPath, [path.join(repo, 'eval/scripts/run-eval.mjs'), ...args], {
     env: {
       ...env,
       MCP_ENDPOINT: `http://127.0.0.1:${engine.address().port}/mcp`,
@@ -263,8 +293,30 @@ test('with a baseline, only a case that got worse fails the suite', async (t) =>
   assert.match(worse.output, / 0\/3 {3}0% {2}steady.*3\/3 in the baseline.*worse/);
 
   // The baseline does not know this case, so it has to pass at least once.
-  const added = await again({ steady: runs('PPP'), added: runs('FFF') });
+  const added = await again({
+    steady: runs('PPP'),
+    flips: runs('PFPFFPPFPF'),
+    broken: runs('FFF'),
+    added: runs('FFF'),
+  });
   assert.equal(added.code, 1, added.output);
+  assert.match(added.output, /added.*fails every run/);
+
+  // A case from the baseline that did not run at all fails an unfiltered comparison.
+  const missing = await again({ steady: runs('PPP'), flips: runs('PFPFFPPFPF') });
+  assert.equal(missing.code, 1, missing.output);
+  assert.match(missing.output, /Missing from this run, though in the baseline: broken/);
+
+  // A filtered run checks only the selected subset and is marked filtered so baseline.mjs refuses it.
+  const filtered = await runEval(t, () => `v1.11.0+${'4'.repeat(40)}`, {
+    args: ['--filter-pattern', 'steady'],
+    env: { PF_RUNS: '3' },
+    cases: { steady: runs('PPP'), broken: runs('FFF') },
+    baseline: recorded,
+  });
+  assert.equal(filtered.code, 0, filtered.output);
+  assert.equal(filtered.rates.runContext.filtered, true);
+  assert.match(filtered.output, /Not compared with the baseline.*filtered/);
 
   // Another judge grades in another way, so its rates say nothing about the engine.
   const judge = await again({ steady: runs('PPP'), broken: runs('FFF') }, { JUDGE_MODEL: 'another' });

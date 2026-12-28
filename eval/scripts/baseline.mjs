@@ -79,8 +79,14 @@ function problemWith({ runContext, complete, cases }) {
   if (!runContext.engineCommit) {
     return `it names no engine build (the engine reported version ${JSON.stringify(runContext.engineVersion)})`;
   }
+  if (runContext.smoke || runContext.filtered) {
+    return 'it only ran a filtered subset of cases';
+  }
   if (!complete) {
     return 'one of its runs was incomplete';
+  }
+  if (!Array.isArray(cases) || cases.length === 0) {
+    return 'it has no cases';
   }
   const ungraded = cases.filter((rate) => graded(rate) === 0).map(({ id }) => id);
   return ungraded.length > 0 ? `these cases have no graded run: ${ungraded.join(', ')}` : '';

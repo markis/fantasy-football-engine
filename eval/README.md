@@ -267,13 +267,15 @@ make eval-baseline RATES=eval/results/<name>-rates.json
 
 The baseline has the pass rate, turns and prompt tokens of each case, and names the
 engine build that it measured. `make eval-baseline RATES=eval/results/<name>-rates.json`
-takes other rates than the newest. It refuses those of an incomplete run, of a case that
-was never graded, and of an engine that names no commit.
+takes other rates than the newest. It refuses those of a smoke or filtered run, of an
+incomplete run, of a case that was never graded, and of an engine that names no commit.
 
-Every later run with `PF_RUNS` above 1 shows the baseline next to its own rates. It fails
-if a case is **worse than its baseline**, or if a run is incomplete (it wrote no results,
-or fewer than the others). A case that the baseline does not have only has to pass once.
-So does every case if there is no baseline, or if it was recorded with other settings
+Every later unfiltered run with `PF_RUNS` above 1 shows the baseline next to its own
+rates. It fails if a case is **worse than its baseline**, if a baseline case for the
+active provider did not run, or if a run is incomplete (it wrote no results, or fewer
+than the others). A case that the baseline does not have only has to pass once.
+So does every case if there is no baseline, if the run filtered the cases (`--smoke` or
+`--filter-*`), or if the baseline was recorded with other settings
 (model, judge and its evidence limits, multi-turn flag or turn cap): the
 runner says so then. Record a new baseline after a change to one of these or to a case.
 
