@@ -265,6 +265,10 @@ tier (`early`, `mid` or `late`), `evaluate_trade` prices a pick as a mid one and
 it with `tier_assumed`. Where the source has one price for the whole round, the tier in
 the result is `any`. A trade with an item that has no price has no `value_delta`.
 
+Dynasty Daddy lists many players at 0, among them some that FantasyCalc has a value for.
+The tools take that as unknown, not as worthless: such a player has no `trade_value`, and
+the totals leave them out.
+
 Changing `userId` later does not clear the old owner's marks in the database.
 Restart the daemon with the new id, then correct them, here for the id `42`:
 

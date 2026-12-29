@@ -41,7 +41,7 @@ func TestSearchPlayersResults(t *testing.T) {
 func TestGetPlayerResults(t *testing.T) {
 	db := newStagedDB(t, "",
 		stagedReply{"'{4984}'", fakeResult{types: playerMatchTypes, rows: [][]string{
-			{"4984", "Josh Allen", "QB", "BUF", "Active", "t", "30", "8", "QB", "Out", "Foot", "In a boot", "0", "9000"},
+			{"4984", "Josh Allen", "QB", "BUF", "Active", "t", "30", "8", "QB", "Out", "Foot", "In a boot", "0", "t", "9000"},
 		}}},
 		stagedReply{"'{0}'", fakeResult{types: playerMatchTypes}},
 	)
@@ -157,7 +157,7 @@ func TestEvaluateRosterResults(t *testing.T) {
 		"roster": []map[string]any{
 			{"player_id": "1", "full_name": "Josh Allen", "position": "QB", "team": "BUF", "age": 30, "trade_value": 9000},
 			{"player_id": "2", "found": false},
-			{"player_id": "3", "full_name": "Unranked", "position": "K", "team": "", "trade_value": 0},
+			{"player_id": "3", "full_name": "Unranked", "position": "K", "team": ""}, // unknown, not worthless
 		},
 	})
 	db.assertLastStatement(t, []string{`= ANY( '{9,1,2,3}' )`}, nil)
@@ -276,7 +276,7 @@ func TestEvaluateTradePricesDraftPicks(t *testing.T) {
 func TestEvaluateTradeItemsAndTotals(t *testing.T) {
 	player := func(id, name, position, value string) fakeResult {
 		return fakeResult{types: playerMatchTypes, rows: [][]string{{
-			id, name, position, "BUF", "Active", "t", "30", "8", position, "NULL", "NULL", "NULL", "0", value,
+			id, name, position, "BUF", "Active", "t", "30", "8", position, "NULL", "NULL", "NULL", "0", "t", value,
 		}}}
 	}
 	db := newStagedDB(t, "",

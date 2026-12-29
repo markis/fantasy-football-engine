@@ -30,12 +30,12 @@ const searchNameSQL = `COALESCE(NULLIF(lower(p.search_full_name), ''),
 // valuable first. An active player counts before one who retired, and the name as
 // the caller wrote it before one with another suffix.
 const playerSearchSQL = `
-	SELECT ` + playerColumns + `, found.n, found.value
+	SELECT ` + playerColumns + `, found.n, found.listed, found.value
 	FROM (
-		SELECT wanted.n, p.id, %[1]s AS value,
+		SELECT wanted.n, p.id, r.player_id IS NOT NULL AS listed, %[1]s AS value,
 		       rank() OVER (PARTITION BY wanted.n ORDER BY p.active DESC, wanted.text = wanted.written DESC) AS fit,
 		       row_number() OVER (PARTITION BY wanted.n ORDER BY p.active DESC, wanted.text = wanted.written DESC,
-		                          %[1]s DESC NULLS LAST, p.sleeper_player_id) AS place
+		                          %[3]s) AS place
 		FROM unnest($1::int[], $2::text[], $3::text[]) AS wanted (n, text, written)
 		JOIN player p ON %[2]s
 		LEFT JOIN player_ranking r ON r.player_id = p.id AND r.source = $4 AND r.market = $5
@@ -44,10 +44,18 @@ const playerSearchSQL = `
 	WHERE found.fit = 1 AND found.place <= $6
 	ORDER BY found.n, found.place`
 
+// byValueSQL orders players by the trade value in a column of player_ranking, the most
+// valuable first. Next come those that the source lists without a value, ahead of the ones
+// it does not list, such as linemen and most defenders.
+func byValueSQL(column string) string {
+	return column + " DESC NULLS LAST, r.player_id IS NULL, p.sleeper_player_id"
+}
+
 // playerMatch is a player that a reference can stand for.
 type playerMatch struct {
 	profile map[string]any
-	value   *int // in the value source of the search, nil without one
+	listed  bool // by the value source of the search
+	value   *int // of that source, nil without one
 }
 
 // playerSearch is what playerSearchSQL looks for: texts that belong to the nth
@@ -108,7 +116,7 @@ func (s *Service) addMatches(
 	if len(search.n) == 0 {
 		return nil
 	}
-	rows, err := s.pool.Query(ctx, fmt.Sprintf(playerSearchSQL, values.column(), match),
+	rows, err := s.pool.Query(ctx, fmt.Sprintf(playerSearchSQL, values.column(), match, byValueSQL(values.column())),
 		search.n, search.text, search.written, values.name, values.market, maxCandidates)
 	if err != nil {
 		return fmt.Errorf("query players: %w", err)
@@ -117,11 +125,12 @@ func (s *Service) addMatches(
 	for rows.Next() {
 		var p playerRow
 		var n int
-		var value *int
-		if err := p.scan(rows, &n, &value); err != nil {
+		var player playerMatch
+		if err := p.scan(rows, &n, &player.listed, &player.value); err != nil {
 			return err
 		}
-		found[n] = append(found[n], playerMatch{p.profile(), value})
+		player.profile = p.profile()
+		found[n] = append(found[n], player)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read players: %w", err)

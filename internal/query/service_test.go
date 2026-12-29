@@ -46,7 +46,7 @@ func TestBuildSearchPlayersQuery(t *testing.T) {
 		pos := "QB"
 		sql, params := buildSearchPlayersQuery("Allen", &pos, 10)
 		want := "WHERE (lower(p.full_name) LIKE $1 OR lower(p.search_full_name) LIKE $2 OR lower(p.last_name) LIKE $1)" +
-			" AND p.position = $3 ORDER BY p.active DESC, r.trade_value DESC NULLS LAST, p.sleeper_player_id LIMIT $4"
+			" AND p.position = $3 ORDER BY p.active DESC, r.trade_value DESC NULLS LAST, r.player_id IS NULL, p.sleeper_player_id LIMIT $4"
 		if !strings.Contains(sql, want) {
 			t.Errorf("SQL mismatch:\ngot:  %s\nwant substring: %s", sql, want)
 		}

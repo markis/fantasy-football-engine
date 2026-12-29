@@ -158,6 +158,46 @@ func TestIntegration_GetPlayerNewsByName(t *testing.T) {
 	}
 }
 
+// Dynasty Daddy lists many players without a value. They matter more than those it does not
+// list, who mostly are defenders and linemen.
+func TestIntegration_ListedPlayersWithoutAValueComeFirst(t *testing.T) {
+	pool := newNamedPlayers(t)
+	dbtest.Exec(t, pool, `
+		WITH p AS (
+			INSERT INTO player (sleeper_player_id, full_name, search_full_name, position, active) VALUES
+				('4844', 'Elijah Mitchell', 'elijahmitchell', 'CB', true), ('7561', 'Elijah Mitchell', 'elijahmitchell', 'RB', true)
+			RETURNING id, sleeper_player_id
+		)
+		INSERT INTO player_ranking (player_id) SELECT id FROM p WHERE sleeper_player_id = '7561'`)
+	s := New(pool, nil, nil)
+
+	trade, err := s.EvaluateTrade(t.Context(), []string{"Elijah Mitchell"}, []string{"Josh Allen"}, "", new(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSameJSON(t, "give", trade["give"], []map[string]any{{
+		"player_id": "7561", "full_name": "Elijah Mitchell", "position": "RB", "team": "", "found": true,
+	}})
+	if delta, ok := trade["value_delta"]; ok {
+		t.Errorf("the trade has the difference %v, want none without a value", delta)
+	}
+
+	player, err := s.GetPlayer(t.Context(), "Elijah Mitchell")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := candidateIDs(player); !slices.Equal(ids, []string{"7561", "4844"}) {
+		t.Errorf("get_player: the candidates are %v, want the listed one first", ids)
+	}
+	found, err := s.SearchPlayers(t.Context(), "mitchell", nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := values(found, colPlayerID); !slices.Equal(ids, []string{"7561"}) {
+		t.Errorf("search_players: the first is %v, want the listed one", ids)
+	}
+}
+
 func TestIntegration_TradeByIDAndName(t *testing.T) {
 	s := New(newNamedPlayers(t), nil, nil)
 	trade := func(give, get string) map[string]any {

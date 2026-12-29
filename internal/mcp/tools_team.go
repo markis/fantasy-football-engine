@@ -79,6 +79,7 @@ func (s *Server) registerTeamTools() {
 			"age_bands, win_now (the value today) and future (what is left of it as the players age). zone is the " +
 			"team's place among all teams of the league by those two: CONTENDER, WIN-NOW-AGING, FRINGE/RETOOL (the " +
 			"middle), REBUILDING or TANKING. Quote these instead of adding up players. " + descValueSource +
+			"The totals leave such players out. " +
 			"Returns data only — the agent does the reasoning.",
 		InputSchema: teamSchema[rosterValueArgs](s),
 		Annotations: readOnly,
@@ -93,7 +94,7 @@ func (s *Server) registerTeamTools() {
 		Description: "Evaluate a dynasty trade proposal. Returns structured data: both sides' players and draft " +
 			"picks with trade values, totals, value_delta, and a recommendation. " + descValueSource +
 			"A pick names the tier it is priced as: tier_assumed marks a mid pick that was given without one, and " +
-			"any is one price for the whole round. A name that fits several players with a trade value returns them " +
+			"any is one price for the whole round. A name that fits several players of the source returns them " +
 			"as candidates. If an item has no trade value, there is no value_delta and the recommendation is " +
 			"incomplete. The agent does the reasoning.",
 		InputSchema: trade,
@@ -111,7 +112,8 @@ func (s *Server) registerTeamTools() {
 		Name: "evaluate_league",
 		Description: "Evaluate several teams in a league with trade values in one call, instead of calling " +
 			"evaluate_roster once per team. Each entry has the roster_id, the totals, the zone and the " +
-			"top_players by trade value. Set include_players for what evaluate_roster returns, with every player. " +
+			"top_players by trade value. " + descNoValue + "The totals leave such players out. " +
+			"Set include_players for what evaluate_roster returns, with every player. " +
 			"Pass user_ids for only those managers; a manager without a roster reports found=false. roster_id " +
 			"returns only that team; it cannot be combined with user_ids. The zone always compares with every " +
 			"team of the league.",

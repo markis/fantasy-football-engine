@@ -228,7 +228,7 @@ func queueFantasyCalcRecord(
 		return uuid.UUID{}, false
 	}
 
-	value := toInt(rec["value"])
+	value := positive(toInt(rec["value"]))
 	trend30 := toInt(rec["trend30Day"])
 	var lastMonth *int
 	if value != nil {

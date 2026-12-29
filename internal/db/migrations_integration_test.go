@@ -362,3 +362,25 @@ func TestIntegration_UpgradeCleansLinks(t *testing.T) {
 		t.Errorf("links\n got %q\nwant %q", got, want)
 	}
 }
+
+func TestIntegration_UpgradeForgetsTradeValuesOfZero(t *testing.T) {
+	pool := dbtest.Empty(t)
+	pool.RunFirstMigrations(t, slices.Index(db.MigrationVersions(t), "020_unknown_trade_values"))
+	dbtest.Exec(t, pool, `
+		WITH p AS (
+			INSERT INTO player (sleeper_player_id) VALUES ('1'), ('2'), ('3'), ('4') RETURNING id, sleeper_player_id
+		)
+		INSERT INTO player_ranking (player_id, trade_value, sf_trade_value)
+		SELECT p.id, r.one_qb, r.superflex FROM p JOIN (VALUES
+			('1', 7000, 9000), ('2', 0, 0), ('3', 0, 1439), ('4', 5, NULL)
+		) AS r (player, one_qb, superflex) ON r.player = p.sleeper_player_id`)
+	if err := pool.RunMigrations(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got := dbtest.Rows[string](t, pool, `
+		SELECT concat_ws(' ', sleeper_player_id, COALESCE(trade_value::text, '-'), COALESCE(sf_trade_value::text, '-'))
+		FROM player_ranking JOIN player ON player.id = player_id ORDER BY 1`)
+	if want := []string{"1 7000 9000", "2 - -", "3 - 1439", "4 5 -"}; !slices.Equal(got, want) {
+		t.Errorf("the values are %q, want %q", got, want)
+	}
+}

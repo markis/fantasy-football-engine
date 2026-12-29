@@ -117,23 +117,25 @@ func (s *Service) tradeItem(ctx context.Context, values valueSource, name string
 }
 
 // tradePlayer looks up a player by Sleeper id or by name. Of the players that a name
-// fits, only those with a value count, if there are any: a namesake without one is
-// rarely what a trade is about.
+// fits, only those that the source lists count, if there are any: a namesake that it
+// leaves out is rarely what a trade is about.
 func (s *Service) tradePlayer(ctx context.Context, values valueSource, ref string) (map[string]any, *int, error) {
 	found, err := s.matchPlayers(ctx, values, []string{ref})
 	if err != nil {
 		return nil, nil, fmt.Errorf("price %q: %w", ref, err)
 	}
-	var priced []playerMatch
+	var listed []playerMatch
 	for _, match := range found[0] {
 		if match.value != nil {
 			match.profile[colTradeValue] = *match.value
-			priced = append(priced, match)
+		}
+		if match.listed {
+			listed = append(listed, match)
 		}
 	}
 	matches := found[0]
-	if len(priced) > 0 {
-		matches = priced
+	if len(listed) > 0 {
+		matches = listed
 	}
 	if len(matches) != 1 {
 		return unclearPlayer(ref, matches), nil, nil

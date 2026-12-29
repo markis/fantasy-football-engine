@@ -245,6 +245,25 @@ func TestIntegration_StudyMaterialOrdersPlayers(t *testing.T) {
 	}
 }
 
+// Of two players with one name, the one that the source of the values lists is meant, also if
+// it has no value for him.
+func TestIntegration_StudyMaterialMeansTheListedPlayer(t *testing.T) {
+	s, pool := newStudyService(t)
+	dbtest.Exec(t, pool, `
+		WITH p AS (
+			INSERT INTO player (sleeper_player_id, full_name, position, team, active) VALUES
+				('20', 'Isaiah Williams', 'WR', 'DET', true), ('30', 'Isaiah Williams', 'WR', 'NYJ', true)
+			RETURNING id, sleeper_player_id
+		)
+		INSERT INTO player_ranking (player_id) SELECT id FROM p WHERE sleeper_player_id = '30'`)
+	storeStudyArticle(t, pool, &storedArticle{title: "Isaiah Williams is out for the season", age: "1 hour"})
+	got := getStudyMaterial(t, s, &StudyOptions{MaxStories: -1, MaxNews: -1, UserID: "7"})
+	news := rowsOf(t, got, "recent_news")
+	if len(news) != 1 || fmt.Sprint(news[0]["player_ids"]) != "[30]" {
+		t.Errorf("the news is about %v, want player 30", news)
+	}
+}
+
 // Every text is in the result once: in the digest, or without one in the items.
 func TestIntegration_StudyMaterialFormats(t *testing.T) {
 	s, pool := newStudyService(t)
