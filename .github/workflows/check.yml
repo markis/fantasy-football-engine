@@ -1,0 +1,22 @@
+---
+name: "check"
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  # Runs every .config/hk.pkl step except go-test with the tools pinned in
+  # .config/mise.toml. go-test needs Postgres, so the "test" job in docker.yml
+  # runs it and gates tagging and the image build. Status check: "check / hk".
+  check:
+    uses: markis/.github/.github/workflows/hk-check.yml@51a16cc4b734158039d6cadfab47660d0c4c12fe # v1.1.0
+    with:
+      hk-args: "--all --no-fail-fast --skip-step go-test"
