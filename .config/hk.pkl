@@ -26,10 +26,9 @@ local linters = new Mapping {
   }
 
   // Go is excluded because gofumpt owns its formatting and raw strings hold
-  // space-indented SQL and JSON. Migrations that have shipped stay untouched,
-  // and LICENSE is the verbatim AGPL text.
+  // space-indented SQL and JSON. Migrations that have shipped stay untouched.
   ["editorconfig-checker"] = (Builtins.editorconfig_checker) {
-    exclude = List("**/*.go", "**/migrations/*.sql", "LICENSE")
+    exclude = List("**/*.go", "**/migrations/*.sql")
   }
 }
 
